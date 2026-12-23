@@ -788,13 +788,23 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     let c = cos_build(world.player.ang)
     let s = sin_build(world.player.ang)
 
-    if fwd != 0i32 {
-        let f_imp = ((accel.to_i64() * fwd.to_i64()) >> 8i64).to_i32()
+    // NBlood player.cpp:1671-1695 scales acceleration down to 0 over height 0..256 (z >> 8).
+    let air_scale = if underwater || world.player.on_ground {
+        0x10000i32
+    } else {
+        let zr0 = get_z_range(world, world.player.x, world.player.y, world.player.z, world.player.sect, PLAYER_RADIUS + 16i32)
+        let h0 = if zr0.floor_z > world.player.z { (zr0.floor_z - world.player.z) >> 8i32 } else { 0i32 }
+        if h0 >= 256i32 { 0i32 } else { 0x10000i32 - (h0 << 8i32) }
+    }
+    if air_scale > 0i32 && fwd != 0i32 {
+        let f_imp0 = ((accel.to_i64() * fwd.to_i64()) >> 8i64).to_i32()
+        let f_imp = if air_scale < 0x10000i32 { mulscale16(f_imp0, air_scale) } else { f_imp0 }
         world.player.vx = world.player.vx + dmulscale30r(f_imp, c, 0i32, 0i32)
         world.player.vy = world.player.vy + dmulscale30r(f_imp, s, 0i32, 0i32)
     }
-    if side != 0i32 {
-        let s_imp = ((accel.to_i64() * side.to_i64()) >> 8i64).to_i32()
+    if air_scale > 0i32 && side != 0i32 {
+        let s_imp0 = ((accel.to_i64() * side.to_i64()) >> 8i64).to_i32()
+        let s_imp = if air_scale < 0x10000i32 { mulscale16(s_imp0, air_scale) } else { s_imp0 }
         // right_gl = forward_gl x up = [-sin, 0, cos] -> Build (-sin, +cos).
         world.player.vx = world.player.vx - dmulscale30r(s_imp, s, 0i32, 0i32)
         world.player.vy = world.player.vy + dmulscale30r(s_imp, c, 0i32, 0i32)
@@ -853,9 +863,14 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         }
     }
 
-    // NBlood actor.cpp:2359,4923-4929 gDudeDrag = 0x2a00 ground friction after MoveDude z check.
-    if !underwater && world.player.on_ground {
-        let dude_drag = 0x2a00i32
+    // NBlood actor.cpp:2359,4921-4929 gDudeDrag = 0x2a00 scales down to 0 over height 0..256.
+    let height_post = if zr.floor_z > world.player.z { (zr.floor_z - world.player.z) >> 8i32 } else { 0i32 }
+    if !underwater && height_post < 256i32 {
+        let dude_drag = if height_post > 0i32 {
+            0x2a00i32 - ((0x2a00i64 * height_post.to_i64()) / 256i64).to_i32()
+        } else {
+            0x2a00i32
+        }
         world.player.vx = world.player.vx - mulscale16(world.player.vx, dude_drag)
         world.player.vy = world.player.vy - mulscale16(world.player.vy, dude_drag)
         if abs_i32(world.player.vx) + abs_i32(world.player.vy) < 0x1000i32 {

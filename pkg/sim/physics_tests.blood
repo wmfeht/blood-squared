@@ -445,4 +445,40 @@ test "player eye height from feet and steady-state walk/run speed match NBlood" 
     assert run_dx >= 170i32 && run_dx <= 215i32
 }
 
+test "repeated jumping while running does not stack horizontal speed" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -65536i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(32768i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(32768i32, 4096i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 4096i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+    w.player.x = 512i32
+    w.player.y = 2048i32
+    w.player.z = 0i32
+    w.player.ang = 0i32
+    w.player.on_ground = true
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let max_dx: i32 = 0i32
+    for _t in 0u32..60u32 {
+        let prev_x = w.player.x
+        cmds.clear()
+        step_player(mut w, SimInput { input_bits: INPUT_RUN | INPUT_JUMP, move_fwd: 127i32, move_side: 0i32, yaw_delta: 0i32, pitch_delta: 0i32 }, mut cmds)
+        let dx = w.player.x - prev_x
+        if dx > max_dx {
+            max_dx = dx
+        }
+    }
+    assert max_dx <= 215i32
+}
+
 
