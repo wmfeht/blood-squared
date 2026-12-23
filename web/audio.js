@@ -31,6 +31,7 @@ export function createAudioEngine(wasm) {
   const sfxCache = new Map();
   const channelVoices = new Map();
   const activeVoices = new Set();
+  const ambientVoices = new Map();
 
   let musicEl = null;
   let musicTracks = new Map();
@@ -80,11 +81,76 @@ export function createAudioEngine(wasm) {
     }
   }
 
+  function stopAmbientVoices() {
+    for (const amb of ambientVoices.values()) {
+      try {
+        amb.src.stop();
+      } catch {
+        // Source may already be stopped.
+      }
+      try {
+        amb.src.disconnect();
+        amb.gain.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+    ambientVoices.clear();
+  }
+
   function stopAllVoices() {
     for (const voice of Array.from(activeVoices)) {
       disconnectVoice(voice);
     }
     channelVoices.clear();
+    stopAmbientVoices();
+  }
+
+  function updateAmbientChannels(channels) {
+    if (disposed || !soundBankReady || sfxMuted || masterSfxGain <= 0 || !ctx || ctx.state !== "running") {
+      if (ambientVoices.size > 0) stopAmbientVoices();
+      return;
+    }
+    const now = ctx.currentTime;
+    const seen = new Set();
+    if (channels && channels.length > 0) {
+      for (const ch of channels) {
+        const sfxId = ch.sfxId | 0;
+        const vol = clamp(ch.vol | 0, 0, 127);
+        if (sfxId <= 0) continue;
+        seen.add(sfxId);
+        let amb = ambientVoices.get(sfxId);
+        if (!amb) {
+          if (vol <= 0) continue;
+          const meta = getCachedSfx(sfxId);
+          if (!meta) continue;
+          const src = ctx.createBufferSource();
+          src.buffer = meta.buffer;
+          // Mandatory: all 9 E1M1 ambient SFX have loopStart == -1 in SOUNDS.RFF.
+          src.loop = true;
+          const gain = ctx.createGain();
+          gain.gain.value = 0;
+          src.connect(gain);
+          gain.connect(ctx.destination);
+          src.start(0);
+          amb = { src, gain, relVol: Math.max(0, meta.relVol) };
+          ambientVoices.set(sfxId, amb);
+        }
+        const target = Math.min(1.5, (vol / 127) * (amb.relVol / 100)) * masterSfxGain;
+        if (typeof amb.gain.gain.setTargetAtTime === "function") {
+          amb.gain.gain.setTargetAtTime(target, now, 0.05);
+        } else {
+          amb.gain.gain.value = target;
+        }
+      }
+    }
+    for (const [sfxId, amb] of Array.from(ambientVoices.entries())) {
+      if (!seen.has(sfxId)) {
+        try { amb.src.stop(); } catch {}
+        try { amb.src.disconnect(); amb.gain.disconnect(); } catch {}
+        ambientVoices.delete(sfxId);
+      }
+    }
   }
 
   function clearCache() {
@@ -306,6 +372,7 @@ export function createAudioEngine(wasm) {
 
   function setSfxVolume(v) {
     masterSfxGain = clamp(Number(v) || 0, 0, 1);
+    if (masterSfxGain <= 0) stopAmbientVoices();
   }
 
   function setSfxMuted(muted) {
@@ -340,8 +407,10 @@ export function createAudioEngine(wasm) {
     setSoundBankReady,
     clearCache,
     playEvents,
+    updateAmbientChannels,
     updateListener,
     stopAllVoices,
+    stopAmbientVoices,
     setMusicTrack,
     clearMusicTracks,
     selectTrack,

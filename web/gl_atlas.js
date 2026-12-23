@@ -322,6 +322,8 @@ export function createGlAtlas(gl) {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, transTex);
   }
 
   function getTileMetrics(tileId) {

@@ -21,6 +21,12 @@ export const QAV_MAX_QUADS = 8;
 export const QAV_OUT_BYTES = QAV_QUAD_BYTES * QAV_MAX_QUADS;
 export const SFX_META_LEN = 5;
 export const SFX_META_BYTES = SFX_META_LEN * 4;
+export const MAX_AMBIENT_CHANNELS = 64;
+export const AMBIENT_CHANNEL_BYTES = 8;
+export const AMBIENT_OUT_BYTES = MAX_AMBIENT_CHANNELS * AMBIENT_CHANNEL_BYTES;
+export const SECTOR_FX_ENTRY_BYTES = 4;
+export const SECTOR_FX_MAX_SECTORS = 1024;
+export const SECTOR_FX_OUT_BYTES = SECTOR_FX_MAX_SECTORS * SECTOR_FX_ENTRY_BYTES;
 export const VERT_COPY_CHUNK_VERTS = 4096;
 
 export const B2_ERR_BAD_HANDLE = -1;
@@ -61,8 +67,11 @@ export const REQUIRED_B2_EXPORTS = [
   "b2_ror_links",
   "b2_scene_build_sprites",
   "b2_sim_reset",
+  "b2_sim_reset_skill",
   "b2_sim_tick",
   "b2_sim_pop_audio",
+  "b2_sim_ambient_state",
+  "b2_sector_fx_state",
   "b2_qav_quads",
   "b2_load_sounds_rff",
   "b2_sfx_pcm_len",
@@ -367,4 +376,17 @@ export function decodeSfxMeta(buffer, ptr) {
     loopStart: view.getInt32(12, true),
     pitchRange: view.getInt32(16, true),
   };
+}
+
+export function decodeAmbientState(buffer, ptr, count) {
+  const view = new DataView(buffer, ptr, count * AMBIENT_CHANNEL_BYTES);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const o = i * AMBIENT_CHANNEL_BYTES;
+    out.push({
+      sfxId: view.getInt32(o, true),
+      vol: view.getInt32(o + 4, true),
+    });
+  }
+  return out;
 }

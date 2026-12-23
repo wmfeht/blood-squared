@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Blood² — WebGL2 3D Host</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./hud.css">
 </head>
 <body>
   <div class="app">
     <header class="topbar">
       <div class="brand">
         <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
-        <span class="brand-sub">Phase 3 · Playable E1M1</span>
+        <span class="brand-sub">Phase 4 · Full E1M1</span>
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
@@ -82,13 +83,41 @@
           <canvas id="gl-screen" width="640" height="480" hidden aria-label="Blood 3D WebGL2 viewport"></canvas>
 
           <div id="play-hud" class="play-hud mono" hidden aria-live="polite">
-            <div id="hud-msg" class="play-hud-msg" hidden></div>
+            <div class="play-hud-top">
+              <div id="hud-msg" class="play-hud-msg" hidden></div>
+            </div>
             <div id="play-hud-bar" class="play-hud-bar">
               <span id="hud-hp">HP —</span>
               <span id="hud-weapon">—</span>
               <span id="hud-ammo">AMMO —</span>
               <span id="hud-keys">KEYS None</span>
               <span id="hud-sector">SEC —</span>
+            </div>
+          </div>
+
+          <div id="intermission-overlay" class="intermission-overlay" hidden aria-live="polite">
+            <div class="intermission-card">
+              <h2 id="intermission-title" class="intermission-title">Level Complete</h2>
+              <p class="intermission-sub">Episode 1 · Cradle to Grave</p>
+              <dl class="intermission-stats mono">
+                <div class="intermission-stat">
+                  <dt>Kills</dt>
+                  <dd id="intermission-kills">0 / 0</dd>
+                </div>
+                <div class="intermission-stat">
+                  <dt>Secrets</dt>
+                  <dd id="intermission-secrets">0 / 0</dd>
+                </div>
+                <div class="intermission-stat">
+                  <dt>Time</dt>
+                  <dd id="intermission-time">00:00</dd>
+                </div>
+              </dl>
+              <p id="intermission-super" class="intermission-super" hidden>YOU FOUND A SUPER SECRET!</p>
+              <button id="intermission-restart-btn" class="btn btn-primary" type="button">
+                Play Again (Enter / Space / R)
+              </button>
+              <p class="intermission-hint">Press Enter, Space, or R to restart at the selected skill.</p>
             </div>
           </div>
 
@@ -170,6 +199,17 @@
           <div class="panel-header">
             <h2 class="panel-title">Play E1M1</h2>
             <span id="play-map-badge" class="micro-badge mono">—</span>
+          </div>
+
+          <div class="field-stack">
+            <label for="play-skill-select" class="field-label">Difficulty</label>
+            <select id="play-skill-select" class="text-input mono skill-select">
+              <option value="0">0 · Still Kicking (10)</option>
+              <option value="1">1 · Pink on the Inside (13)</option>
+              <option value="2" selected>2 · Lightly Broiled (18)</option>
+              <option value="3">3 · Well Done (25)</option>
+              <option value="4">4 · Extra Crispy (26)</option>
+            </select>
           </div>
 
           <div class="btn-row">

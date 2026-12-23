@@ -1,7 +1,8 @@
-// blood-squared Phase 3 browser host (zero external dependencies).
+// blood-squared Phase 4 browser host (zero external dependencies).
 
 import { createAssetLoader } from "./asset_loader.js";
 import { createAudioEngine } from "./audio.js";
+import { createGameUi } from "./game_ui.js";
 import { createGlRenderer } from "./gl_renderer.js";
 import { CTRL_SAFE_PLAY_KEYS, FLY_KEYS, PAN_KEYS, PITCH_LIMIT, PLAY_KEYS, createInputController } from "./input.js";
 import { createPlayLoop } from "./play_loop.js";
@@ -35,12 +36,17 @@ const DOM_IDS = {
   sfxVolume: "sfx-volume", sfxMuteBtn: "sfx-mute-btn", sfxReadout: "sfx-readout",
   musicVolume: "music-volume", musicMuteBtn: "music-mute-btn", musicReadout: "music-readout",
   musicTrackSelect: "music-track-select",
-  playMapBadge: "play-map-badge", playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
+  playMapBadge: "play-map-badge", playSkillSelect: "play-skill-select",
+  playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
   playFps: "play-stat-fps", playHp: "play-stat-hp", playAmmo: "play-stat-ammo",
   playWeapon: "play-stat-weapon", playKeys: "play-stat-keys", playSector: "play-stat-sector",
   playMsg: "play-stat-msg", playAudio: "play-stat-audio",
   playHud: "play-hud", hudBar: "play-hud-bar", hudHp: "hud-hp", hudAmmo: "hud-ammo",
   hudWeapon: "hud-weapon", hudKeys: "hud-keys", hudSector: "hud-sector", hudMsg: "hud-msg",
+  intermissionOverlay: "intermission-overlay", intermissionTitle: "intermission-title",
+  intermissionKills: "intermission-kills",
+  intermissionSecrets: "intermission-secrets", intermissionTime: "intermission-time",
+  intermissionSuper: "intermission-super", intermissionRestartBtn: "intermission-restart-btn",
   glMapBadge: "gl-map-badge", glResetCamBtn: "gl-reset-cam-btn",
   glResGroup: "gl-res-group", glPalGroup: "gl-pal-group",
   glStatFps: "gl-stat-fps", glStatStack: "gl-stat-stack", glStatPos: "gl-stat-pos",
@@ -132,13 +138,27 @@ const wasm = createWasmClient(WASM_URL, FB_WIDTH, FB_HEIGHT, {
 
 const audio = createAudioEngine(wasm);
 
+const gameUi = createGameUi(dom, {
+  onSkillChange(skill) {
+    playLoop.setSkill(skill);
+    if (state.mode === "play" && playLoop.isActive()) {
+      playLoop.startSession(skill);
+    }
+  },
+  onRestart() {
+    if (state.mode === "play" && state.mapLoaded && state.rffLoaded) {
+      playLoop.startSession(gameUi.getSkill());
+    }
+  },
+});
+
 const playLoop = createPlayLoop({
   wasm,
   input,
   audio,
   getRenderer: () => glRenderer,
   onError: showError,
-  dom,
+  gameUi,
 });
 
 const assets = createAssetLoader({
@@ -397,7 +417,7 @@ function setMode(nextMode) {
   dom.playHud.hidden = !isPlay;
 
   if (isPlay) {
-    dom.controlHint.textContent = "Click for Pointer Lock · WASD move · LMB/RMB fire · E use · Space jump · C crouch · 1-3 weapons · G grant · R reset";
+    dom.controlHint.textContent = "Click to lock · WASD move · LMB/RMB fire · E/F use · Space jump · C crouch · 1-7 wpns · [/] Enter M/B/I pack · R reset";
     syncGlResources(!glRenderer?.isSceneReady());
     if (state.mapLoaded && state.rffLoaded && glRenderer?.isSceneReady()) {
       playLoop.startSession();
