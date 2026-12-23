@@ -384,7 +384,7 @@ fn gather_neighbor_sectors(world: World, start_sec: u64) -> Vec<u64> {
     out
 }
 
-fn clip_move_single(
+fn clip_move_single_masked(
     world: World,
     start_x: i32,
     start_y: i32,
@@ -397,6 +397,7 @@ fn clip_move_single(
     headroom_z: i32,
     max_iters: u32,
     ignore_sprite: SpriteId,
+    hit_mask: u16,
 ) -> ClipMoveResult {
     let cur_x = start_x.to_f64() + dx.to_f64()
     let cur_y = start_y.to_f64() + dy.to_f64()
@@ -467,7 +468,7 @@ fn clip_move_single(
             if ai.to_u16() == ignore_sprite.index && world.actors.gen[ai] == ignore_sprite.gen {
                 continue
             }
-            if (world.actors.cstat[ai] & CSTAT_SPR_BLOCK) == 0u16 {
+            if (world.actors.cstat[ai] & hit_mask) == 0u16 {
                 continue
             }
             let st = world.actors.stat[ai]
@@ -562,7 +563,7 @@ fn clip_move_single(
     }
 }
 
-pub fn clip_move(
+pub fn clip_move_masked(
     world: World,
     start_x: i32,
     start_y: i32,
@@ -575,6 +576,7 @@ pub fn clip_move(
     headroom_z: i32,
     max_iters: u32,
     ignore_sprite: SpriteId,
+    hit_mask: u16,
 ) -> ClipMoveResult {
     let max_delta = abs_i32(dx)
     if abs_i32(dy) > max_delta {
@@ -582,7 +584,7 @@ pub fn clip_move(
     }
     let step_limit = clip_low_i32(radius / 2i32, 16i32)
     if max_delta <= step_limit {
-        return clip_move_single(world, start_x, start_y, z_feet, dx, dy, start_sect, radius, step_up_z, headroom_z, max_iters, ignore_sprite)
+        return clip_move_single_masked(world, start_x, start_y, z_feet, dx, dy, start_sect, radius, step_up_z, headroom_z, max_iters, ignore_sprite, hit_mask)
     }
     let steps = clip_range_i32((max_delta + step_limit - 1i32) / step_limit, 1i32, 32i32)
     let cx = start_x
@@ -600,7 +602,7 @@ pub fn clip_move(
         let sdy = ty - moved_y
         moved_x = tx
         moved_y = ty
-        let res = clip_move_single(world, cx, cy, z_feet, sdx, sdy, cs, radius, step_up_z, headroom_z, max_iters, ignore_sprite)
+        let res = clip_move_single_masked(world, cx, cy, z_feet, sdx, sdy, cs, radius, step_up_z, headroom_z, max_iters, ignore_sprite, hit_mask)
         cx = res.x
         cy = res.y
         cs = res.sect
@@ -621,6 +623,26 @@ pub fn clip_move(
         hit_wall: last_wall,
         hit_sprite: last_spr,
     }
+}
+
+pub fn clip_move(
+    world: World,
+    start_x: i32,
+    start_y: i32,
+    z_feet: i32,
+    dx: i32,
+    dy: i32,
+    start_sect: SectorId,
+    radius: i32,
+    step_up_z: i32,
+    headroom_z: i32,
+    max_iters: u32,
+    ignore_sprite: SpriteId,
+) -> ClipMoveResult {
+    clip_move_masked(
+        world, start_x, start_y, z_feet, dx, dy, start_sect,
+        radius, step_up_z, headroom_z, max_iters, ignore_sprite, CSTAT_SPR_BLOCK,
+    )
 }
 
 pub fn pushmove_check(

@@ -205,10 +205,11 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         armor_fire: 0i32,
         armor_spirit: 0i32,
         keys_mask: 0u32,
-        has_weapon: [false, true, false, false],
+        has_weapon: [false, true, false, false, false, false, false, false, false, false, false, false, false, false],
         cur_weapon: WPN_PITCHFORK,
         next_weapon: WPN_NONE,
         weapon_state: 0i8,
+        weapon_ammo: AMMO_NONE,
         weapon_qav: QAV_FORK_IDLE,
         weapon_timer: 0i32,
         qav_callback: CB_NONE,
@@ -220,13 +221,23 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         pain_effect: 0i32,
         pickup_effect: 0i32,
         blind_effect: 0i32,
+        choke_effect: 0i32,
         pal_id: PAL_BLOOD,
         two_guns_timer: 0i32,
         beast_vision_timer: 0i32,
+        death_time: 0i32,
+        death_roll_rad: 0.0f32,
+        throw_power: 0i32,
+        pack_item_id: -1i32,
+        pack_item_time: 0i32,
+        pack_amounts: [0u8; 5],
+        pack_active_mask: 0u8,
         msg_id: MSG_NONE,
         msg_timer: 0u16,
+        msg_item_kind: 0i32,
         dead: false,
         level_exited: false,
+        secret_exit: false,
     }
 
     // Queue kChannelLevelStart (7) to fire automatically on tick 1.
@@ -238,6 +249,26 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
             let entry = events.rx_buckets[bi]
             ev_post(mut events, 0u32, 1u32, OBJ_SYSTEM, 0u16, entry.obj_type, entry.obj_idx, CMD_ON, SPRITE_NONE)
         }
+    }
+
+    let nsec = geo.sectors.len()
+    let sector_fx: Vec<SectorFxEntry> = Vec.with_capacity(nsec)
+    let base_floor_xpan: Vec<u8> = Vec.with_capacity(nsec)
+    let base_floor_ypan: Vec<u8> = Vec.with_capacity(nsec)
+    let base_ceil_xpan: Vec<u8> = Vec.with_capacity(nsec)
+    let base_ceil_ypan: Vec<u8> = Vec.with_capacity(nsec)
+    for si in 0u64..nsec {
+        let s = geo.sectors[si]
+        sector_fx.push(SectorFxEntry {
+            shade_delta: 0i8,
+            fx_flags: 0u8,
+            pan_x: 0u8,
+            pan_y: 0u8,
+        })
+        base_floor_xpan.push(s.floor_xpanning)
+        base_floor_ypan.push(s.floor_ypanning)
+        base_ceil_xpan.push(s.ceiling_xpanning)
+        base_ceil_ypan.push(s.ceiling_ypanning)
     }
 
     World {
@@ -260,6 +291,19 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         cascade_overflows: 0u32,
         level_exit: false,
         secret_count: 0u16,
+        kills_found: 0u16,
+        kills_total: 0u16,
+        secrets_found: 0u16,
+        secrets_total: 0u16,
+        super_secrets: 0u16,
+        level_ticks: 0u32,
+        ambient_channels: Vec.new(),
+        sector_fx: move sector_fx,
+        base_floor_xpan: move base_floor_xpan,
+        base_floor_ypan: move base_floor_ypan,
+        base_ceil_xpan: move base_ceil_xpan,
+        base_ceil_ypan: move base_ceil_ypan,
+        fx_head: 0u32,
     }
 }
 

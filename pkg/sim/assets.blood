@@ -1,0 +1,66 @@
+namespace sim
+
+pub const SIM_QAV_CAPACITY: u64 = 128u64
+
+pub struct SimAssets {
+    pub qavs: Vec<Option<formats.Qav>>,
+    pub seq_assets: SeqAssets,
+}
+
+pub fn SimAssets.empty() -> SimAssets {
+    let qavs: Vec<Option<formats.Qav>> = Vec.with_capacity(SIM_QAV_CAPACITY)
+    for _i in 0u64..SIM_QAV_CAPACITY {
+        qavs.push(.None)
+    }
+    SimAssets {
+        qavs: move qavs,
+        seq_assets: SeqAssets.empty(),
+    }
+}
+
+fn load_qav_range(rff: formats.Rff, mut qavs: Vec<Option<formats.Qav>>, start_id: i32, end_excl: i32) fails { formats.FormatError } {
+    for id in start_id..end_excl {
+        let idx = id.to_u64()
+        if idx >= qavs.len() {
+            break
+        }
+        let bytes = rff.read_by_id(id, "QAV") catch {
+            formats.FormatError.NotFound => continue,
+            formats.FormatError.BadMagic
+            | formats.FormatError.UnsupportedVersion
+            | formats.FormatError.Truncated
+            | formats.FormatError.Corrupt
+            | formats.FormatError.Overflow => fail .Corrupt,
+        }
+        let q = formats.Qav.parse(bytes.view_of())?
+        qavs[idx] = .Some(move q)
+    }
+}
+
+pub fn SimAssets.from_rff(rff: formats.Rff) -> SimAssets fails { formats.FormatError } {
+    let a = SimAssets.empty()
+    // Load all E1M1 weapon and akimbo QAVs; skip unused Tesla/Voodoo/LifeLeech/Beast ranges.
+    load_qav_range(rff, mut a.qavs, 0i32, 74i32)?
+    load_qav_range(rff, mut a.qavs, 89i32, 93i32)?
+    load_qav_range(rff, mut a.qavs, 120i32, 125i32)?
+    a.seq_assets = SeqAssets.from_rff(rff)?
+    a
+}
+
+pub fn SimAssets.has_qav(assets: SimAssets, qav_id: i16) -> bool {
+    if qav_id < 0i16 {
+        return false
+    }
+    let idx = qav_id.to_u64()
+    if idx >= assets.qavs.len() {
+        return false
+    }
+    match assets.qavs[idx] {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn SimAssets.seq_count(assets: SimAssets) -> u64 {
+    assets.seq_assets.seqs.len()
+}

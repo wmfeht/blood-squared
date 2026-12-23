@@ -166,7 +166,7 @@ fn make_synth_qav(tpf: i32, callbacks: [i32], tiles: [formats.QavTileFrame]) -> 
 test "wire struct sizes and LE serialization match phase2 spec" {
     assert std.mem.size_of<QavQuad>() == QAV_QUAD_BYTES
     assert std.mem.size_of<AudioEvent>() == AUDIO_EVENT_BYTES
-    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_EXT_BYTES
+    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES
 
     let buf: Vec<u8> = Vec.new()
     for _i in 0u64..64u64 {
@@ -308,7 +308,7 @@ test "kSwitchCombo guards data3 <= 0 and wraps modulo when data3 > 0" {
 
 test "QAV frame-0 callback, negative callback ignore, RS_YFLIP, and RS_TRANS_MASK" {
     let w = make_box_world(-16384i32, 0i32)
-    w.player.has_weapon = [false, true, true, true]
+    w.player.has_weapon = [false, true, true, true, false, false, false, false, false, false, false, false, false, false]
     w.player.ammo[AMMO_FLARES] = 5i32
     w.player.ammo[AMMO_SHELLS] = 5i32
     let assets = SimAssets.empty()
