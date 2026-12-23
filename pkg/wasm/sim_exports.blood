@@ -86,13 +86,13 @@ fn sim_reset_skill_into(mut s: Session, skill: u32) -> i32 {
     if !has_rff {
         return B2_ERR_NO_RFF
     }
-    let map_clone = match s.map {
-        .Some(m) => clone_blood_map(m),
-        .None => return B2_ERR_NO_MAP,
-    }
     let assets_rc = ensure_sim_assets(mut s)
     if assets_rc != B2_OK {
         return assets_rc
+    }
+    let map_clone = match s.map {
+        .Some(m) => clone_blood_map(m),
+        .None => return B2_ERR_NO_MAP,
     }
     let w = sim.World.from_map_skill(move map_clone, skill.to_u8(), sim.GAME_SINGLE_PLAYER)
     w.apply_tileset_dims(s.tiles)

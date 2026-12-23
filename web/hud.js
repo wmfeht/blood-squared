@@ -14,8 +14,28 @@ const TILE_DIGITS_AMMO = 2240;
 const TILE_DIGITS_PACK = 2250;
 const TILE_THROW_GAUGE = 2260;
 const TILE_PACK_FRAME = 2559;
+const TILE_INTERMISSION_TITLE = 2038;
 const PACK_ICONS = [2569, 2564, 2566, 2568, 2560];
 const MAX_ARMOR_RAW = 3200;
+
+export function buildIntermissionQuads(atlas) {
+  if (!atlas) return [];
+  const metrics = atlas.getTileMetrics(TILE_INTERMISSION_TITLE);
+  if (metrics.width <= 0 || metrics.height <= 0) return [];
+  return [
+    {
+      tileId: TILE_INTERMISSION_TITLE,
+      centerX: 160,
+      centerY: 20,
+      scaleX: 1,
+      scaleY: 1,
+      angleRad: 0,
+      shade: 0,
+      palId: 0,
+      statFlags: 0,
+    },
+  ];
+}
 
 function pushStatNumber(out, atlas, value, widthChars, baseTile, startX, centerY, shade = 0, palId = 0) {
   const baseMetrics = atlas.getTileMetrics(baseTile);
@@ -166,7 +186,7 @@ export function buildBloodHudQuads(hud, atlas, { clock120 = 0, isRunning = false
     pushStatNumber(quads, atlas, hud.ammo[11], 2, TILE_DIGITS_SMALL, 309, 194, remShade, 10);
   }
 
-  if (hud.throwPower > 0 && quads.length < MAX_UI_QUADS) {
+  if (hud.throwPower > 0 && hud.health > 0 && quads.length < MAX_UI_QUADS) {
     const ratio = Math.max(0, Math.min(1, hud.throwPower / 65536));
     quads.push({
       tileId: TILE_THROW_GAUGE,

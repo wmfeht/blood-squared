@@ -5,6 +5,7 @@ import {
   AUDIO_EVENT_BYTES,
   AUDIO_MAX_BATCH,
   B2_ERR_BUFFER_TOO_SMALL,
+  B2_ERR_INVALID_ARG,
   B2_ERR_NOT_FOUND,
   B2_ERR_OVERFLOW,
   DRAW_RANGE_BYTES,
@@ -523,6 +524,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   }
 
   function resetSkill(skill) {
+    if (!Number.isInteger(skill)) {
+      return B2_ERR_INVALID_ARG;
+    }
     return callWasm("b2_sim_reset_skill", (e, h) => e.b2_sim_reset_skill(h, skill >>> 0));
   }
 

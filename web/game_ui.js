@@ -28,7 +28,7 @@ export function createGameUi(dom, { onSkillChange, onRestart }) {
     if (dom.intermissionOverlay) dom.intermissionOverlay.hidden = true;
   }
 
-  function updateHud(h, { classicHudVisible = false, audioTotal = 0, lastSfxId = 0 } = {}) {
+  function updateHud(h, { classicHudVisible = false, intermissionTileVisible = false, audioTotal = 0, lastSfxId = 0 } = {}) {
     const weapon = h ? (WEAPON_NAMES[h.weaponId] || `#${h.weaponId}`) : "—";
     const ammo = h ? (h.ammoCur < 0 ? "∞" : `${h.ammoCur} / ${h.ammoReserve}`) : "—";
     const keys = h ? formatKeys(h.keysMask) : "—";
@@ -59,6 +59,7 @@ export function createGameUi(dom, { onSkillChange, onRestart }) {
     intermissionVisible = exited;
     if (dom.intermissionOverlay) {
       dom.intermissionOverlay.hidden = !exited;
+      if (dom.intermissionTitle) dom.intermissionTitle.hidden = exited && intermissionTileVisible;
       if (exited && h) {
         const secDen = Math.max(h.secretsFound, h.secretsTotal);
         if (dom.intermissionKills) dom.intermissionKills.textContent = `${h.killsFound} / ${h.killsTotal}`;

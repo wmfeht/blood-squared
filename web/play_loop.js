@@ -1,6 +1,6 @@
 // Fixed 30 Hz Play E1M1 simulation loop, ambient/3D audio pump, sector FX sync, and intermission flow.
 
-import { buildBloodHudQuads } from "./hud.js";
+import { buildBloodHudQuads, buildIntermissionQuads } from "./hud.js";
 import { INPUT_JUMP, INPUT_USE, INPUT_USE_ITEM } from "./input.js";
 
 const SIM_DT = 1 / 30;
@@ -20,8 +20,8 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, gameU
   let lastSfxId = 0;
   let curSkill = 2;
 
-  function renderHud(classicHudVisible = false) {
-    gameUi?.updateHud(lastHud, { classicHudVisible, audioTotal, lastSfxId });
+  function renderHud(classicHudVisible = false, intermissionTileVisible = false) {
+    gameUi?.updateHud(lastHud, { classicHudVisible, intermissionTileVisible, audioTotal, lastSfxId });
   }
 
   function drainAudio() {
@@ -167,10 +167,12 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, gameU
     glr.setPal(lastHud.palId);
 
     const isRunning = input.keysHeld.has("ShiftLeft") || input.keysHeld.has("ShiftRight");
-    const hudQuads = exited ? [] : buildBloodHudQuads(lastHud, glr.getAtlas(), { clock120, isRunning });
+    const hudQuads = exited
+      ? buildIntermissionQuads(glr.getAtlas())
+      : buildBloodHudQuads(lastHud, glr.getAtlas(), { clock120, isRunning });
     if (ticks > 0) {
       lastQavQuads = exited ? [] : wasm.qavQuads();
-      renderHud(hudQuads.length > 0);
+      renderHud(hudQuads.length > 0 && !exited, exited && hudQuads.length > 0);
     }
 
     const cam = {

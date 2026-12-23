@@ -136,6 +136,9 @@ export function createGlTrans(gl) {
     gl.clearBufferuiv(gl.COLOR, 0, bgClearBuf);
     gl.clearStencil(0);
     gl.clear(gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    // Keep TEXTURE6 bound to idxCopyTex (never idxTex) to prevent feedback loops with fboIdx.
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, idxCopyTex);
   }
 
   function copyBackdrop() {
@@ -162,6 +165,8 @@ export function createGlTrans(gl) {
     gl.uniform1i(resolveLoc.curPal, curPal);
     gl.bindVertexArray(fullscreenVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, idxCopyTex);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
   }

@@ -57,13 +57,12 @@
 
 .intermission-overlay {
   position: absolute;
-  inset: 0;
+  inset: 22% 0 0 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 20px;
-  background: rgba(10, 5, 7, 0.82);
-  backdrop-filter: blur(3px);
+  padding: 10px 20px 20px;
+  background: transparent;
   z-index: 6;
 }
 

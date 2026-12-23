@@ -48,14 +48,20 @@ test "phase4: flare hits idle 202 cultist (cstat=0x0180), sticks as STAT_FLARE p
     assert((w.actors.cstat[fi] & (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)) == 0u16)
     assert(w.actors.target[fi].index == cult.index)
 
-    // Move target and verify stuck flare follows target and burns it down.
+    // Move target and verify stuck flare follows target and burns it down on timer % 15 == 0.
     let hp_before = w.actors.hp[ci]
     w.actors.pos_x[ci] = 1024i32
     let cmds2: Vec<WorldCmd> = Vec.new()
     step_projectiles(mut w, mut cmds2)
     apply_commands(mut w, cmds2)
     assert(w.actors.pos_x[fi] >= 900i32)
-    assert(w.actors.hp[ci] <= hp_before)
+    for _t in 0u32..15u32 {
+        let cb: Vec<WorldCmd> = Vec.new()
+        step_projectiles(mut w, mut cb)
+        apply_commands(mut w, cb)
+    }
+    assert(w.actors.hp[ci] < hp_before)
+    assert(w.actors.burn_time[ci] > 0u16)
 
     // Expire flare timer -> sparks/burst and despawn.
     w.actors.timer[fi] = 0u16
@@ -75,7 +81,16 @@ test "phase4: alt flare starburst MISSILE_FLARE_ALT falls back below 8 ammo and 
     let cmds_low: Vec<WorldCmd> = Vec.new()
     let _handled = dispatch_extra_qav_callback(mut w, assets, CB_FLARE_ALT, 1i32, mut cmds_low)
     assert(w.player.ammo[AMMO_FLARES] == 6i32)
-    assert(cmds_low.len() >= 1u64)
+    let saw_reg_fallback = false
+    for c in cmds_low {
+        match c {
+            .SpawnMissile { kind, .. } => {
+                if kind == MISSILE_FLARE_REGULAR { saw_reg_fallback = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_reg_fallback)
 
     w.player.ammo[AMMO_FLARES] = 12i32
     let cmds_alt: Vec<WorldCmd> = Vec.new()
@@ -93,19 +108,22 @@ test "phase4: alt flare starburst MISSILE_FLARE_ALT falls back below 8 ammo and 
     assert(saw_alt)
 
     let cult = spawn_test_cultist(mut w, 768i32, 1024i32, -8192i32, 1600i32)
+    let ci = cult.index.to_u64()
     let alt = spawn_flare_alt_actor(mut w, 512i32, 1024i32, -8192i32, FLARE_ALT_VEL_PER_TICK, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id)
     let cmds_hit: Vec<WorldCmd> = Vec.new()
     step_projectiles(mut w, mut cmds_hit)
     apply_commands(mut w, cmds_hit)
     assert(!w.actors.is_live(alt))
     assert(w.actors.is_live(cult))
+    assert(w.actors.hp[ci] < 1600i32)
+    assert(w.actors.burn_time[ci] > 0u16)
     assert(has_audio_sfx(w, SFX_EXPLODE_FLARE))
 }
 
 test "phase4: Tommygun 42 primary, alt spread, and ammo consumption" {
     let w = make_box_world(-65536i32, 0i32)
     let assets = SimAssets.empty()
-    let cult = spawn_test_cultist(mut w, 812i32, 1024i32, -8192i32, 1600i32)
+    let cult = spawn_test_cultist(mut w, 812i32, 1024i32, -WPN_ABOVE_STAND, 1600i32)
     w.player.x = 512i32
     w.player.y = 1024i32
     w.player.z = 0i32
@@ -119,12 +137,14 @@ test "phase4: Tommygun 42 primary, alt spread, and ammo consumption" {
     assert(w.player.ammo[AMMO_BULLETS] == 49i32)
     apply_commands(mut w, cmds)
     assert(has_audio_sfx(w, SFX_TOMMY_FIRE))
-    assert(w.actors.hp[cult.index.to_u64()] <= 1600i32)
+    assert(w.actors.hp[cult.index.to_u64()] < 1600i32)
 
+    w.pending_audio.clear()
     let cmds_spread: Vec<WorldCmd> = Vec.new()
     assert(dispatch_extra_qav_callback(mut w, assets, CB_TOMMY_ALT, 1i32, mut cmds_spread))
     assert(w.player.ammo[AMMO_BULLETS] == 48i32)
-    let _k = cult
+    apply_commands(mut w, cmds_spread)
+    assert(has_audio_sfx(w, SFX_TOMMY_FIRE))
 }
 
 test "phase4: Napalm 46 primary missile and alt ball charges scaling" {
@@ -206,6 +226,23 @@ test "phase4: TNT 62 unlit impact=true vs lit impact=false and CB_TNT_BOOM reset
     assert(w.player.ammo[AMMO_TNT] == 2i32)
     assert(w.player.throw_power == 0i32)
     assert(w.player.weapon_state == 3i8)
+    let saw_zero_fuse = false
+    for ai in 0u64..w.actors.len() {
+        if w.actors.alive[ai] && w.actors.kind[ai] == THING_ARMED_TNT_BUNDLE && w.actors.timer[ai] == 0u16 {
+            saw_zero_fuse = true
+        }
+    }
+    assert(saw_zero_fuse)
+    let cmds_det_boom: Vec<WorldCmd> = Vec.new()
+    step_armed_things(mut w, mut cmds_det_boom)
+    let saw_boom_explode = false
+    for c in cmds_det_boom {
+        match c {
+            .ExplodeSprite { .. } => { saw_boom_explode = true }
+            _ => {}
+        }
+    }
+    assert(saw_boom_explode)
 }
 
 test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60" {
@@ -218,6 +255,38 @@ test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60
     let cmds_p: Vec<WorldCmd> = Vec.new()
     assert(dispatch_extra_qav_callback(mut w, assets, CB_PROX_THROW, 1i32, mut cmds_p))
     assert(w.player.ammo[AMMO_PROX] == 2i32)
+    let prox_idx: u64 = 0u64
+    let found_prox = false
+    for ai in 0u64..w.actors.len() {
+        if w.actors.alive[ai] && w.actors.kind[ai] == THING_ARMED_PROX_BOMB {
+            prox_idx = ai
+            found_prox = true
+        }
+    }
+    assert(found_prox)
+    assert((w.actors.flags[prox_idx] & 64u8) == 0u8)
+    for _t in 0u32..61u32 {
+        let cp: Vec<WorldCmd> = Vec.new()
+        step_armed_things(mut w, mut cp)
+        apply_commands(mut w, cp)
+    }
+    assert((w.actors.flags[prox_idx] & 64u8) != 0u8)
+    assert(has_audio_sfx(w, SFX_PROX_ARM))
+    let px = w.actors.pos_x[prox_idx]
+    let py = w.actors.pos_y[prox_idx]
+    let _victim = spawn_test_cultist(mut w, px + 100i32, py, w.actors.pos_z[prox_idx], 800i32)
+    let cmds_prox_det: Vec<WorldCmd> = Vec.new()
+    step_armed_things(mut w, mut cmds_prox_det)
+    let saw_prox_explode = false
+    for c in cmds_prox_det {
+        match c {
+            .ExplodeSprite { target, .. } => {
+                if target.index.to_u64() == prox_idx { saw_prox_explode = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_prox_explode)
 
     let cmds_r: Vec<WorldCmd> = Vec.new()
     assert(dispatch_extra_qav_callback(mut w, assets, CB_REMOTE_THROW, 1i32, mut cmds_r))
@@ -231,13 +300,30 @@ test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60
     assert(cmds_det.len() == 1u64)
     assert(w.actors.is_live(other_rem))
 
-    // Spray can primary fires missile & consumes 4 ammo; throw consumes 288.
+    // Spray can primary fires MISSILE_FLAME_SPRAY & consumes 4 ammo; throw spawns THING_ARMED_SPRAY & consumes 288.
     let cmds_sp: Vec<WorldCmd> = Vec.new()
     assert(dispatch_extra_qav_callback(mut w, assets, CB_SPRAY_FIRE, 1i32, mut cmds_sp))
     assert(w.player.ammo[AMMO_SPRAY] == 596i32)
+    let saw_spray_missile = false
+    for c in cmds_sp {
+        match c {
+            .SpawnMissile { kind, .. } => {
+                if kind == MISSILE_FLAME_SPRAY { saw_spray_missile = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_spray_missile)
     let cmds_st: Vec<WorldCmd> = Vec.new()
     assert(dispatch_extra_qav_callback(mut w, assets, CB_SPRAY_THROW, 1i32, mut cmds_st))
     assert(w.player.ammo[AMMO_SPRAY] == 308i32)
+    let saw_armed_spray = false
+    for ai in 0u64..w.actors.len() {
+        if w.actors.alive[ai] && w.actors.kind[ai] == THING_ARMED_SPRAY {
+            saw_armed_spray = true
+        }
+    }
+    assert(saw_armed_spray)
 }
 
 test "phase4: Guns Akimbo 117 requires >=4 shells for Shotgun and cb_id=4 fires 4 shells" {
@@ -300,10 +386,11 @@ test "phase4: pack cycling/use (prev, next, use, hotkeys) and MedKit healing" {
     assert(w.player.hp == 1600i32)
     assert(w.player.pack_amounts[PACK_MEDKIT] == 70u8)
 
-    // Hotkey Beast Vision toggles bit 3 and sets PAL_BEAST.
+    // Hotkey Beast Vision toggles bit 3 and sets PAL_BEAST in HudSnapshot.
     let cmds_bv: Vec<WorldCmd> = Vec.new()
     step_player(mut w, make_input(INPUT_USE_BEAST_VISION), mut cmds_bv)
     assert((w.player.pack_active_mask & (1u8 << 3u8)) != 0u8)
+    assert(build_hud_snapshot(w).pal_id == PAL_BEAST)
 }
 
 test "phase4: Caleb death screams (716/717/718/silent drown), dead_eye_above, and death_roll_rad" {
