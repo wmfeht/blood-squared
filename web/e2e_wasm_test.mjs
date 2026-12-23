@@ -182,12 +182,10 @@ function main() {
     const e1m1Bytes = encoder.encode("E1M1");
     assert.ok(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)) < 0);
 
-    // Load BLOOD.RFF.
     const rffBytes = new Uint8Array(fs.readFileSync(RFF_PATH));
     const lumpCount = withTempBytes(exports, rffBytes, (ptr, len) => exports.b2_load_rff(handle, ptr, len));
     assert.ok(lumpCount >= 600, `Expected BLOOD.RFF lump count >= 600, got ${lumpCount}`);
 
-    // Verify PAL, PLU, TRANS exports.
     assert.equal(exports.b2_pal_rgba_bytes(handle, statsPtr, 16), B2_ERR_BUFFER_TOO_SMALL);
     assert.equal(exports.b2_plu_bytes(handle, statsPtr, 16), B2_ERR_BUFFER_TOO_SMALL);
     assert.equal(exports.b2_trans_bytes(handle, statsPtr, 16), B2_ERR_BUFFER_TOO_SMALL);
@@ -204,7 +202,6 @@ function main() {
       assert.equal(exports.b2_trans_bytes(handle, ptr, 65536), 65536);
     });
 
-    // Load ALL TILES000.ART..TILES017.ART.
     let totalArtLoaded = 0;
     for (let i = 0; i <= 17; i++) {
       const name = `TILES${String(i).padStart(3, "0")}.ART`;
@@ -214,11 +211,9 @@ function main() {
       totalArtLoaded += loaded;
     }
 
-    // Bad/nonexistent map name checks.
     assert.ok(withTempBytes(exports, new Uint8Array([0xff, 0xfe]), (ptr, len) => exports.b2_load_map(handle, ptr, len)) < 0);
     assert.ok(withTempBytes(exports, encoder.encode("NOPE"), (ptr, len) => exports.b2_load_map(handle, ptr, len)) < 0);
 
-    // Load E1M1.
     assert.equal(withTempBytes(exports, encoder.encode("E1M1.MAP"), (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);
     assert.equal(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);
     assert.ok(exports.b2_map_stats(handle, statsPtr, 6) < 0);
@@ -237,7 +232,6 @@ function main() {
     assert.equal(stats.numWalls, 1498);
     assert.equal(stats.numSprites, 559);
 
-    // Tile info & row-major transpose checks.
     const tileCount = exports.b2_tile_count(handle) >>> 0;
     assert.ok(tileCount > 4000, `Expected full retail tileCount > 4000, got ${tileCount}`);
     let firstTile = -1;
@@ -269,7 +263,6 @@ function main() {
       assert.equal(exports.b2_tile_pixels_rowmajor(handle, firstTile, ptr, pxBytes), pxBytes);
     });
 
-    // Phase 0 render checks.
     assert.ok(exports.b2_render_tile(handle, firstTile, 2, fbPtr, 16) < 0);
     assert.equal(exports.b2_render_tile(handle, firstTile, 2, fbPtr, FB_BYTES), 0);
     const tileStats = analyzeRgba(new Uint8Array(exports.memory.buffer, fbPtr, FB_BYTES), FB_WIDTH, FB_HEIGHT);
@@ -285,7 +278,6 @@ function main() {
     assert.ok(mapStats.distinctSet.has(packRgb(130, 52, 48)));
     assert.ok(mapStats.distinctSet.has(packRgb(80, 230, 120)));
 
-    // Phase 1 scene build & verification.
     assert.equal(exports.b2_scene_build(handle), 0);
     assert.equal(exports.b2_scene_stats(handle, statsPtr, STATS_LEN), 7);
     const sv = new DataView(exports.memory.buffer, statsPtr, STATS_BYTES);
@@ -306,7 +298,6 @@ function main() {
     assert.ok(sceneStats.stackCount >= 1, `stackCount=${sceneStats.stackCount}`);
     assert.ok(sceneStats.drawRangeCount > 0, `drawRangeCount=${sceneStats.drawRangeCount}`);
 
-    // Sky info.
     withTempOut(exports, 20 * 4, (ptr) => {
       assert.equal(exports.b2_sky_info(handle, ptr, 4), B2_ERR_BUFFER_TOO_SMALL);
       const rc = exports.b2_sky_info(handle, ptr, 20);
@@ -316,19 +307,18 @@ function main() {
       assert.equal(dv.getInt32(8, true), 65536, "Expected horiz_frac == 65536");
     });
 
-    // Camera stack for E1M1 start sector 22.
     const startStack = exports.b2_camera_stack(handle, 22);
     assert.ok(startStack >= 0, `Expected valid stack for E1M1 start sector 22, got ${startStack}`);
+    assert.equal(exports.b2_camera_stack(handle, -1), startStack);
+    assert.equal(exports.b2_camera_stack(handle, -2), -1);
     assert.equal(exports.b2_camera_stack(handle, 9999), -1);
 
-    // Draw ranges.
     const drBytes = sceneStats.drawRangeCount * DRAW_RANGE_BYTES;
     withTempOut(exports, drBytes, (ptr) => {
       assert.equal(exports.b2_scene_draw_ranges(handle, ptr, Math.max(1, drBytes - 1)), B2_ERR_BUFFER_TOO_SMALL);
       assert.equal(exports.b2_scene_draw_ranges(handle, ptr, drBytes), sceneStats.drawRangeCount);
     });
 
-    // ROR links exact GL deltas (+8,+4,+8) and (+92,-32,-48).
     const rorBytes = sceneStats.rorLinkCount * ROR_LINK_BYTES;
     withTempOut(exports, rorBytes, (ptr) => {
       assert.equal(exports.b2_ror_links(handle, ptr, rorBytes - 1), B2_ERR_BUFFER_TOO_SMALL);
@@ -350,20 +340,17 @@ function main() {
       assert.ok(foundB, "Missing ROR pair GL delta (+92, -32, -48)");
     });
 
-    // Verify all 4 vertex passes have finite floats & valid tile IDs.
     verifyPassVerts(exports, handle, 0, sceneStats.opaqueVerts, tileCount);
     verifyPassVerts(exports, handle, 1, sceneStats.transVerts, tileCount);
     verifyPassVerts(exports, handle, 2, sceneStats.rorCapVerts, tileCount);
     verifyPassVerts(exports, handle, 3, sceneStats.skyVerts, tileCount);
     assert.equal(exports.b2_scene_copy_verts(handle, 99, 0, fbPtr, 36), B2_ERR_INVALID_ARG);
 
-    // Dirty ranges clear-on-read.
     withTempOut(exports, 32 * 3 * 4, (ptr) => {
       assert.equal(exports.b2_scene_dirty_ranges(handle, ptr, 32 * 3), 0);
       assert.equal(exports.b2_scene_dirty_ranges(handle, ptr, 32 * 3), 0);
     });
 
-    // Sprites across all stacks.
     const countsPtr = allocBytes(exports, 8);
     try {
       const camX = stats.startX / 64.0;

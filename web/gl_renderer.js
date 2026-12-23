@@ -5,6 +5,8 @@ import {
   DEPTH_CLEAR_VERT_SRC,
   MAIN_FRAG_SRC,
   MAIN_VERT_SRC,
+  MASK_FRAG_SRC,
+  MASK_VERT_SRC,
   SKY_FRAG_SRC,
   SKY_VERT_SRC,
   createProgram,
@@ -141,7 +143,9 @@ export function createGlRenderer(canvas) {
 
   const mainProg = createProgram(gl, MAIN_VERT_SRC, MAIN_FRAG_SRC, "main");
   const skyProg = createProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC, "sky");
+  const maskProg = createProgram(gl, MASK_VERT_SRC, MASK_FRAG_SRC, "mask");
   const depthClearProg = createProgram(gl, DEPTH_CLEAR_VERT_SRC, DEPTH_CLEAR_FRAG_SRC, "depthClear");
+  const maskViewProjLoc = gl.getUniformLocation(maskProg, "u_view_proj");
 
   const mainLoc = {
     viewProj: gl.getUniformLocation(mainProg, "u_view_proj"),
@@ -290,20 +294,46 @@ export function createGlRenderer(canvas) {
   function uploadPalettes(wasm) {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     const palBytes = wasm.palRgbaBytes();
-    if (palBytes && palBytes.byteLength === 5120) {
-      gl.bindTexture(gl.TEXTURE_2D, palTex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 5, gl.RGBA, gl.UNSIGNED_BYTE, palBytes);
-    }
+    gl.bindTexture(gl.TEXTURE_2D, palTex);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      256,
+      5,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      palBytes && palBytes.byteLength === 5120 ? palBytes : makeDefaultPalRgba()
+    );
     const pluBytes = wasm.pluBytes();
-    if (pluBytes && pluBytes.byteLength === 245760) {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 256, 64, 15, gl.RED_INTEGER, gl.UNSIGNED_BYTE, pluBytes);
-    }
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
+    gl.texSubImage3D(
+      gl.TEXTURE_2D_ARRAY,
+      0,
+      0,
+      0,
+      0,
+      256,
+      64,
+      15,
+      gl.RED_INTEGER,
+      gl.UNSIGNED_BYTE,
+      pluBytes && pluBytes.byteLength === 245760 ? pluBytes : makeDefaultPlu()
+    );
     const transBytes = wasm.transBytes();
-    if (transBytes && transBytes.byteLength === 65536) {
-      gl.bindTexture(gl.TEXTURE_2D, transTex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED_INTEGER, gl.UNSIGNED_BYTE, transBytes);
-    }
+    gl.bindTexture(gl.TEXTURE_2D, transTex);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      256,
+      256,
+      gl.RED_INTEGER,
+      gl.UNSIGNED_BYTE,
+      transBytes && transBytes.byteLength === 65536 ? transBytes : new Uint8Array(65536)
+    );
   }
 
   function buildAtlas(wasm) {
@@ -343,6 +373,9 @@ export function createGlRenderer(canvas) {
       }
       if (curY + item.height > ATLAS_SIZE) {
         layer += 1;
+        if (layer >= 16) {
+          throw new Error("Atlas exceeded 16-layer 4-bit u_tile_meta limit");
+        }
         curX = 0;
         curY = 0;
         shelfH = 0;
@@ -493,6 +526,11 @@ export function createGlRenderer(canvas) {
       gl.bindBuffer(gl.ARRAY_BUFFER, passVbos[p]);
       if (vertCounts[p] > 0) {
         const bytes = wasm.sceneCopyVerts(p, vertCounts[p]);
+        const expected = vertCounts[p] * VERTEX_BYTES;
+        if (!bytes || bytes.byteLength !== expected) {
+          sceneReady = false;
+          return -1;
+        }
         gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
       } else {
         gl.bufferData(gl.ARRAY_BUFFER, 0, gl.STATIC_DRAW);
@@ -581,12 +619,12 @@ export function createGlRenderer(canvas) {
     gl.depthFunc(gl.LESS);
 
     if (includeTransNow) {
-      drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane);
+      drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, false);
     }
     return sp;
   }
 
-  function drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane) {
+  function drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, reuploadSprites) {
     bindMainUniforms(view, viewProj, clipEnabled, clipPlane);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -595,7 +633,7 @@ export function createGlRenderer(canvas) {
 
     drawStackPass(stackId, PASS_TRANS);
     if (sp && sp.transVerts > 0) {
-      uploadSprites(sp.bytes);
+      if (reuploadSprites) uploadSprites(sp.bytes);
       gl.bindVertexArray(spriteVao);
       gl.drawArrays(gl.TRIANGLES, sp.opaqueVerts, sp.transVerts);
     }
@@ -664,7 +702,8 @@ export function createGlRenderer(canvas) {
         gl.depthMask(false);
         gl.depthFunc(gl.LESS);
         gl.enable(gl.CULL_FACE);
-        bindMainUniforms(view, viewProj, false, noClip);
+        gl.useProgram(maskProg);
+        gl.uniformMatrix4fv(maskViewProjLoc, false, viewProj);
         gl.bindVertexArray(passVaos[PASS_ROR_CAP]);
         gl.drawArrays(gl.TRIANGLES, link.capStart, link.capCount);
 
@@ -701,7 +740,7 @@ export function createGlRenderer(canvas) {
       gl.depthMask(true);
     }
 
-    drawTransStack(curStack, step7Sp, view, viewProj, false, noClip);
+    drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, activeLinks.length > 0);
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);

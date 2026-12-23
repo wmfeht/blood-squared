@@ -407,9 +407,23 @@ pub fn b2_scene_draw_ranges(handle: u64, mut out: [u8]) -> i32 {
 
 @export("b2_camera_stack")
 pub fn b2_camera_stack(handle: u64, sect_id: i32) -> i32 {
+    if sect_id < -1i32 {
+        return -1i32
+    }
     match std.hot.try_with_box<Session, i32>(handle, { s =>
         match s.scene {
-            .Some(sc) => sc.camera_stack(sect_id),
+            .Some(sc) => {
+                // sect_id == -1 queries the loaded map's start_sector stack.
+                let target = if sect_id == -1i32 {
+                    match s.map {
+                        .Some(m) => m.header.start_sector.to_i32(),
+                        .None => return -1i32,
+                    }
+                } else {
+                    sect_id
+                }
+                sc.camera_stack(target)
+            },
             .None => -1i32,
         }
     }) {

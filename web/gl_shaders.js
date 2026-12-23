@@ -69,7 +69,7 @@ void main() {
     if (u_clip_enabled != 0 && dot(vec4(v_world_pos, 1.0), u_clip_plane) < 0.0) {
         discard;
     }
-    int tid = clamp(int(v_tile), 0, 5119);
+    int tid = int(min(v_tile, 5119u));
     uvec4 meta = texelFetch(u_tile_meta, ivec2(tid & 1023, tid >> 10), 0);
     int w_px = int(meta.b & 4095u);
     int h_px = int(meta.a);
@@ -152,12 +152,14 @@ void main() {
     if (u_clip_enabled != 0 && dot(vec4(v_world_pos, 1.0), u_clip_plane) < 0.0) {
         discard;
     }
-    vec3 ray = normalize(v_world_pos - u_cam_pos);
+    vec3 to_frag = v_world_pos - u_cam_pos;
+    float to_len = length(to_frag);
+    vec3 ray = (to_len < 1e-5) ? vec3(0.0, 1.0, 0.0) : (to_frag / to_len);
     float xz_len = length(ray.xz);
     float az = (xz_len < 1e-4) ? 0.0 : fract((atan(ray.z, ray.x) + PI) / (2.0 * PI));
     int sky_count = 1 << clamp(u_sky_log, 0, 4);
     int slot = int(floor(az * float(sky_count))) & (sky_count - 1);
-    int tile_id = clamp(int(v_tile) + u_sky_offsets[slot], 0, 5119);
+    int tile_id = clamp(int(min(v_tile, 5119u)) + clamp(u_sky_offsets[slot], -5119, 5119), 0, 5119);
 
     uvec4 meta = texelFetch(u_tile_meta, ivec2(tile_id & 1023, tile_id >> 10), 0);
     int w_px = int(meta.b & 4095u);
@@ -181,6 +183,28 @@ void main() {
     int pal_row = clamp(u_cur_pal, 0, 4);
     vec3 rgb = texelFetch(u_pal, ivec2(int(raw_idx), pal_row), 0).rgb;
     frag_color = vec4(rgb, 1.0);
+}
+`;
+
+export const MASK_VERT_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 a_pos;
+
+uniform mat4 u_view_proj;
+
+void main() {
+    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+}
+`;
+
+export const MASK_FRAG_SRC = `#version 300 es
+precision highp float;
+
+out vec4 frag_color;
+
+void main() {
+    frag_color = vec4(0.0);
 }
 `;
 

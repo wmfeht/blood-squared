@@ -17,7 +17,6 @@ const FLY_SPEED_GL_PER_SEC = 16;
 const MOUSE_SENS = 0.0024;
 const PITCH_LIMIT = (80 * Math.PI) / 180;
 const EYE_OFFSET_GL = 0.7;
-const E1M1_START_SECTOR = 22;
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
 const PAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
@@ -289,7 +288,7 @@ function resetCamera3d() {
   } else {
     state.cam3d = { x: 0, y: 0.7, z: 0, yaw: 0, pitch: 0 };
   }
-  const st = wasm.cameraStack(state.mapName === "E1M1" ? E1M1_START_SECTOR : 0);
+  const st = wasm.cameraStack(-1);
   state.camStack = st >= 0 ? st : 0;
   update3dUI();
   markDirty();
@@ -356,8 +355,15 @@ function loadAsset(kind, name, u8) {
       return false;
     }
     setAssetStatus(kind, name, true, rc, null);
-    if (kind === "rff") state.palDirty = true;
-    else state.atlasDirty = true;
+    if (kind === "rff") {
+      state.palDirty = true;
+      state.mapLoaded = false;
+      state.mapName = "";
+      state.mapStats = null;
+      glRenderer?.clearScene();
+    } else {
+      state.atlasDirty = true;
+    }
     return true;
   } catch (err) {
     const msg = errText(err);
@@ -440,6 +446,7 @@ async function ingestEntries(entries, { persist = true } = {}) {
   }
 
   clearError();
+  const prevMapName = state.mapLoaded ? state.mapName : "";
   artEntries.sort((a, b) => a.name.localeCompare(b.name));
   const loadGroup = (kind, list) => list.filter((e) => loadAsset(kind, e.name, new Uint8Array(e.data)));
   const loadedRff = loadGroup("rff", rffEntries);
@@ -450,7 +457,9 @@ async function ingestEntries(entries, { persist = true } = {}) {
   updateAssetUI();
   updateTileUI();
   if (loadedRff.length > 0) {
-    loadMap(state.mapLoaded ? state.mapName : dom.mapName.value.trim() || DEFAULT_MAP);
+    loadMap(prevMapName || dom.mapName.value.trim() || DEFAULT_MAP);
+    updateMapUI();
+    update3dUI();
   } else if (loadedArt.length > 0 && state.mapLoaded && !glInitError) {
     syncGlResources(true);
     if (state.mode !== "3d" && glRenderer?.isSceneReady()) setMode("3d");
@@ -694,7 +703,8 @@ function bindEvents() {
     state.glDragLastY = e.clientY;
     dom.glCanvas.setPointerCapture(e.pointerId);
     if (document.pointerLockElement !== dom.glCanvas && dom.glCanvas.requestPointerLock) {
-      dom.glCanvas.requestPointerLock();
+      const lockRes = dom.glCanvas.requestPointerLock();
+      if (lockRes && typeof lockRes.catch === "function") lockRes.catch(() => {});
     }
   });
   dom.glCanvas.addEventListener("pointermove", (e) => {

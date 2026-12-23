@@ -334,6 +334,8 @@ test "b2 phase 1 scene exports on synthetic RFF/ART/MAP" {
     assert(sstats[5u64] >= 1i32)
     assert(sstats[6u64] > 0i32)
     assert(b2_camera_stack(h, 0i32) >= 0i32)
+    assert(b2_camera_stack(h, -1i32) == b2_camera_stack(h, 0i32))
+    assert(b2_camera_stack(h, -2i32) == -1i32)
     assert(b2_camera_stack(h, 99i32) == -1i32)
 
     let sky: [i32; 20] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
