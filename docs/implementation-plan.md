@@ -10,7 +10,7 @@ Phase 0 (the spike) is complete on `main` (`dfbe903`): `pkg/formats` parses `BLO
 
 Rather than porting NBlood's classic software rasterizer (`engine.cpp` + `a-c.cpp`), **Phases 1–3 use a modern split architecture**:
 
-- **Indexed-Palette WebGL2 Renderer** (`web/gl_renderer.js`): JS shelf-packs raw 8-bit tile pixels into a `2048×2048×N` `R8UI` `TEXTURE_2D_ARRAY`, uploads `PLU[15]`, `PAL[5]`, and `TRANS.TLU`, and executes classic Blood distance shading, tile animation LUT lookup, and palette resolution in GLSL into a crisp `640×480` offscreen FBO (nearest-neighbor upscaled; optional native-resolution toggle).
+- **Indexed-Palette WebGL2 Renderer** (`web/gl_renderer.js`): JS shelf-packs raw 8-bit tile pixels into a `2048×2048×N` `R8UI` `TEXTURE_2D_ARRAY`, builds the JS-only `u_tile_meta` (`1024×5` `RGBA16UI`) texture, uploads `PLU[15]`, `PAL[5]`, and `TRANS.TLU`, and executes classic Blood distance shading, tile animation LUT lookup, and palette resolution in GLSL into a crisp `640×480` offscreen FBO (nearest-neighbor upscaled; optional native-resolution toggle).
 - **Pure-Blood Scene Builder** (`pkg/scene`, `caps: []`, zero `unsafe`): converts Build sectors/walls/sprites into indexed triangle meshes (with multi-loop hole bridging, `heinum` slopes, exact Build UVs, sky pass geometry, and dirty-sector incremental rebuilds) emitted into flat `@repr(C)` buffers.
 - **Typed-ID SoA Simulation** (`pkg/sim`, `caps: []`, zero `unsafe`): owns all mutable gameplay state (`World`) separate from immutable `Assets`, temporary `RenderScratch`, and `Camera`. Uses generational `@derive(Copy, Eq)` integer IDs instead of aliasing pointers.
 - **Two-Phase `WorldCmd` Queue**: `simulate` reads/updates kinematics and emits `Vec<WorldCmd>` without mutating unrelated actors/sectors mid-iteration; `apply_commands` validates target liveness/generation and executes commands deterministically with a cascade depth cap for `txID`/`rxID` chains, emitting `AudioEvent` and `HudSnapshot`.
@@ -94,7 +94,7 @@ web/  (ES modules, every .js file < 600 lines)
 
 1. **`caps: []` and zero `unsafe`** in `pkg/formats`, `pkg/render2d`, `pkg/scene`, and `pkg/sim`. Native unit/integration tests run via `blood test` without a browser.
 2. **No mutable globals or aliasing pointers.** `Session` (inside `pkg/wasm`) owns four distinct structs:
-   - `assets: Assets` (immutable after load: `Rff`, `SoundsRff`, `PaletteSet`, `PluSet`, `TransTable`, `TileSet`, `TileAtlasMeta`, `QavSet`, `SeqSet`, `BloodMap` baseline).
+   - `assets: Assets` (immutable after load: `Rff`, `SoundsRff`, `PaletteSet`, `PluSet`, `TransTable`, `TileSet`, `QavSet`, `SeqSet`, `BloodMap` baseline).
    - `world: World` (mutable simulation state: `MapGeo`, `ActorStore`, `PlayerState`, `EventQueue`, `SectorMotion`, `Rng`, `tick: u32`).
    - `scratch: RenderScratch` (reusable output buffers for dirty mesh chunks, sprite quads, QAV quads, audio events, HUD snapshot — avoids per-frame heap churn).
    - `camera: Camera` (free-cam in Phase 1; bound to `PlayerState` eye position + pitch/yaw in Phases 2–3).
@@ -166,15 +166,15 @@ if (stat & 2) == 0:
 
 w0 = wall[sec.wall_ptr]
 w1 = wall[w0.point2]
-dx = (w1.x - w0.x) as f64
-dy = (w1.y - w0.y) as f64
+dx = (w1.x - w0.x).to_f64()
+dy = (w1.y - w0.y).to_f64()
 len = sqrt(dx * dx + dy * dy)
 if len == 0.0:
     return base_z
 
-perp = (dx * (py - w0.y) - dy * (px - w0.x)) / len
+perp = (dx * (py - w0.y).to_f64() - dy * (px - w0.x).to_f64()) / len
 // dmulscale3 divides by 8, nsqrtasm<<5 multiplies len by 32 -> divisor = 256
-delta_z = (heinum as f64 * perp) / 256.0
+delta_z = (heinum.to_f64() * perp) / 256.0
 return base_z + round_i32(delta_z)
 ```
 
@@ -210,9 +210,9 @@ For each wall `wi` from `p0 = wall[wi]` to `p1 = wall[p0.point2]`:
       - `t = wal.xrepeat * 8.0 + src_xpan * 2.0`
       - `u_px_0 = t - u_px_0` (`= wal.xrepeat * 8.0 + src_xpan`)
       - `u_px_1 = t - u_px_1` (`= src_xpan`)
-    - Normalize by tile width: `u_tex = u_px / tile_w` (`tile_w` from `TileAtlasMeta`).
+    - Normalize by tile width: `u_tex = u_px / tile_w` (`tile_w` from `TileSet`).
   - **Vertical (`v_tex`)** — `ypanning` is `0..255` fraction of tile height (`polymost.cpp:5094`):
-    - `v_tex = ((z - ref_z) * wal.yrepeat) / (128.0 * tile_h) + src_ypan / 256.0` (verified: `2048 = 128 * 16` in `polymost.cpp:5070`).
+    - `v_tex = ((z - ref_z) * wal.yrepeat) / (2048.0 * tile_h) + src_ypan / 256.0` (verified against `polymost.cpp:5070`: `2048 = 128 * 16`. Sanity check on a `1024 XY × 16384 Z` square wall with `xrepeat=8, yrepeat=8, tile_w=64, tile_h=64`: `u_tex = 64/64 = 1.0`, `v_tex = (16384*8)/(2048*64) = 1.0`!).
     - If `src_cstat & CSTAT_WALL_YFLIP (256)`: negate `v_tex = -v_tex`.
 
 #### Floor & Ceiling UVs (Including Sloped Relative Alignment)
@@ -221,9 +221,9 @@ Verified against `polymost.cpp:4872-4960, 5019-5023`:
 
 - Start from Build world coords `(bx, by)`.
 - If `stat & 64` (`align_to_first_wall`): translate by `-(w0.x, w0.y)`, rotate into first wall's local frame `(along, perp)` using unit vector `(dx, dy) / |d|`, and XOR `flip_bit = (stat & 4) ? 16 : 32`.
-- Scale: `s = (stat & 8) ? (1.0 / 8.0) : (1.0 / 16.0)` (double-smoosh bit `3`). Divide by `pow2_floor(tile_w)` / `pow2_floor(tile_h)` matching Build's `picsiz` (`tiles.cpp:281-293`):
-  - `u_tile = (fx * s) / pow2_w`
-  - `v_tile = (-fy * s) / pow2_h`
+- Scale: `s = (stat & 8) ? (1.0 / 8.0) : (1.0 / 16.0)` (double-smoosh bit `3`). Divide by exact unpadded atlas dims `tile_w` / `tile_h` so `fract(v_uv)` wraps cleanly without stretching NPOT textures (note: Blood/Build classic pads `picsiz` to `pow2_floor` in `tiles.cpp:281-293`; standard Blood floor/ceiling tiles are power-of-2, so this matches identically for all POT tiles and prevents gutter clipping on any NPOT floor/ceiling):
+  - `u_tile = (fx * s) / tile_w`
+  - `v_tile = (-fy * s) / tile_h`
 - If `stat & 4` (`swapxy`): swap `(u_tile, v_tile)`.
 - If `stat & 16` (`xflip`): `u_tile = -u_tile`.
 - If `stat & 32` (`yflip`): `v_tile = -v_tile`.
@@ -243,11 +243,12 @@ E1M1 has `30` parallax ceiling sectors (`sky_log=4`, `16` tiles, `sky_offs=[0..1
   2. In the **sky pass** (drawn after opaque world, `depthFunc = LEQUAL`, `depthMask = true`), draw all parallax ceiling/floor polygons (`pass = 3`) using `sky_prog`.
   3. `sky_prog` passes world position to fragment shader, computes normalized camera ray `ray = normalize(v_world_pos - u_cam_pos)`, and samples the multi-tile sky directly:
      - `az = fract((atan(ray.z, ray.x) + PI) / (2.0 * PI))` (`0..1` full 360° horizon wrap).
-     - `slot = int(floor(az * float(1 << u_sky_log))) & ((1 << u_sky_log) - 1)`.
-     - `tile_id = u_base_sky_tile + u_sky_offsets[slot]` (uniform array `int u_sky_offsets[16]`, sourced from `b2_sky_info`).
-     - `u_local = fract(az * float(1 << u_sky_log))`.
+     - `sky_count = 1 << clamp(u_sky_log, 0, 4)` (max `16` slots; `b2_sky_info` clamps `sky_log_num_tiles > 4` or returns `B2_ERR_OVERFLOW` — see §6.1).
+     - `slot = int(floor(az * float(sky_count))) & (sky_count - 1)`.
+     - Carry `a_tile` on sky vertices so maps with distinct parallax ceiling/floor base tiles work seamlessly: `tile_id = clamp(int(v_tile) + u_sky_offsets[slot], 0, 5119)`.
+     - `u_local = fract(az * float(sky_count))`.
      - Elevation for Blood's tall sky strips (`64×400`, `horiz_frac = 65536`): `v_local = clamp(0.5 - (ray.y / max(length(ray.xz), 0.001)) * u_sky_v_scale, 0.0, 1.0)` (default `u_sky_v_scale = 0.5`, tuned to match NBlood's horizon line on E1M1).
-     - Look up `tile_id` in `u_tile_meta` (`RGBA16UI`), fetch `u_atlas` (unshaded, `shade_row = 0`, `plu = 0`), resolve via `u_pal[u_cur_pal]`.
+     - Look up `tile_id` in `u_tile_meta` (`RGBA16UI`), fetch `u_atlas` with **clamped texel coords** `clamp(ivec2(floor(vec2(u_local, v_local) * vec2(float(w_px), float(h_px)))), ivec2(0), ivec2(w_px - 1, h_px - 1))` (so `v_local == 1.0` never reads the 1-px atlas gutter!), unshaded (`shade_row = 0`, `plu = 0`), resolve via `u_pal[u_cur_pal]`.
   4. Result: zero seams across arbitrary camera pitch/yaw/slopes, exact depth occlusion by surrounding walls/buildings, and a clean main shader.
 
 #### Sprite Emission & `picanm.yofs` Convention
@@ -255,15 +256,15 @@ E1M1 has `30` parallax ceiling sectors (`sky_log=4`, `16` tiles, `sky_offs=[0..1
 All `559` sprites in E1M1 have `CSTAT_SPRITE_YCENTER (128)` set. Skip `CSTAT_SPRITE_INVISIBLE (32768)`, `xrepeat == 0`, `yrepeat == 0`, and non-renderable editor markers (`kMarkerSPStart..kMarkerEarthQuake`, `kGen*`, `kSound*`).
 
 - World dimensions from Build repeat: `w_xy = (tile_w * xrepeat) / 4.0`, `h_xy = (tile_h * yrepeat) / 4.0` in Build XY units (Z height = `h_xy * 16.0`).
-- **Offsets (`polymost.cpp:7801-7802`)**:
+- **Offsets (`polymost.cpp:7775-7803`)**:
   - Combine `x_ofs = picanm.x_ofs + sprite.xoffset`, `y_ofs = picanm.y_ofs + sprite.yoffset`.
   - **Positive `picanm.yofs` shifts sprites UP** (toward smaller Build Z / larger `gl_y`)!
-  - Odd-dimension half-texel centering: add `(tile_w & 1) * 0.5 * (xflip ? -1.0 : 1.0)` to `x_ofs`, and `((ycenter && (tile_h & 1)) ? 0.5 : 0.0)` to `y_ofs`.
-  - Apply scaled offsets: `dx_xy = x_ofs * xrepeat / 4.0`, `dz_build = y_ofs * yrepeat * 4.0` (so `y_center_z = sprite.z - dz_build` when `ycenter` is set, else bottom sits at `sprite.z - dz_build`).
+  - Odd-dimension half-texel centering (`polymost.cpp:7801-7802`): add `(tile_w & 1) * 0.5 * (xflip ? 1.0 : -1.0)` to `x_ofs`, and `((ycenter && (tile_h & 1)) ? 0.5 : 0.0)` to `y_ofs`.
+  - Apply scaled offsets: `dx_xy = 0.2 * xrepeat * x_ofs` (`polymost.cpp:7801`), `dz_build = 4.0 * yrepeat * y_ofs` (so `y_center_z = sprite.z - dz_build` when `ycenter` is set, else bottom sits at `sprite.z - dz_build`).
 - Alignment (`cstat & 48`):
-  - `0` (`FACING`, `364` in E1M1): camera-facing cylindrical billboard emitted in `pkg/scene` from camera yaw `(sin, cos)`.
+  - `0` (`FACING`, `364` in E1M1): camera-facing cylindrical billboard emitted in `pkg/scene` from camera yaw `(sin, cos)`; multiply horizontal width by **`256.0 / 320.0` (`0.8×`)** matching `polymost.cpp:7779`.
   - `16` (`WALL`, `148` in E1M1): oriented along `sprite.ang` (respect `CSTAT_SPRITE_ONE_SIDED` `64`, `XFLIP` `4`, `YFLIP` `8`).
-  - `32` (`FLOOR`, `47` in E1M1): flat horizontal quad at `sprite.z` rotated by `sprite.ang`.
+  - `32` (`FLOOR`, `47` in E1M1): flat horizontal quad at `sprite.z` rotated by `sprite.ang` (**ignores `CSTAT_SPRITE_YFLIP`**, `polymost.cpp:7793`).
 - Translucency: route `CSTAT_SPRITE_TRANSLUCENT (2)` and `CSTAT_SPRITE_TRANSLUCENT_INVERT (512)` into the back-to-front depth-sorted translucent buffer.
 
 #### Room-Over-Room (ROR) — Verified Snapped E1M1 Offsets & Full Stencil Spec
@@ -278,24 +279,25 @@ Verified directly from NBlood `source/blood/src/warp.cpp:117-137` (`warpInit`): 
   - GL offset `up - low = (+92.0, -32.0, -48.0)`.
 
 **Stack Isolation & Stencil-Portal Rendering Pass (`web/gl_renderer.js`, max recursion = `1`)**:
-1. **Stack isolation (`pkg/scene`)**: For each ROR link (`link_id` in `1..N`, `0` reserved for cleared stencil), BFS outward across portal walls starting from `up_sec` (stopping at any other ROR marker or sector boundary) to assign a `stack_id` range for the upper stack and similarly for the lower stack. Emit each stack's opaque/sky geometry as its own draw range (so unrelated main-room geometry lying between the camera and the portal cannot bleed into the shifted pass!).
-2. **Main pass**: Clear color, depth, stencil (`0`). Draw camera's current stack opaque pass + sky pass.
-3. **Portal mask write** (for each ROR portal cap visible from the camera's current stack):
+1. **Stack partitioning (`pkg/scene`)**: Initialize `stack_id[sec] = 0xFFFF` for all sectors. Assign sequential IDs (`0, 1, ...`) by BFS over portal walls (`next_sector >= 0`) starting from each ROR link endpoint (`up_sec`, `low_sec`), stopping at walls with `next_sector < 0` or walls entering a sector that owns an opposite-kind ROR marker. Remaining unvisited sectors form the base stack. If a non-E1M1 map connects an upper and lower stack via ordinary side portals (same `stack_id`), fall back to portal-plane clipping only (`u_clip_enabled = 1`). Emit contiguous `DrawRange { stack_id, pass, start_vert, count_vert }` records (via `b2_scene_draw_ranges`) so JS draws strictly one stack per pass.
+2. **Main pass**: Clear color, depth, stencil (`0`). Query `cur_stack = b2_camera_stack(h, cam_sect)`. Draw `cur_stack` opaque (`pass=0`), sky (`pass=3`), and main-stack translucent sprites/walls (with `u_clip_enabled = 0`).
+3. **Portal mask write** (for each ROR link whose cap belongs to `cur_stack`, using per-link cap range and direction `Up→Low` or `Low→Up` from `b2_ror_links`):
    - `gl.enable(gl.STENCIL_TEST)`, `gl.stencilMask(0xff)`, `gl.stencilFunc(gl.ALWAYS, link_id, 0xff)`, `gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)`.
    - `gl.colorMask(false, false, false, false)`, `gl.depthMask(false)`, `gl.depthFunc(gl.LESS)`.
-   - Draw the portal cap quad (upper sector floor when viewing down into `LowStack`; lower sector ceiling when viewing up into `UpStack`). Only visible, unoccluded pixels of the portal aperture get stamped with `link_id`.
+   - Draw the link's portal cap range (`pass = 2`). Only visible, unoccluded pixels of the portal aperture get stamped with `link_id`.
 4. **Depth clear inside stencil aperture**:
    - `gl.stencilFunc(gl.EQUAL, link_id, 0xff)`, `gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)`.
    - `gl.depthMask(true)`, `gl.depthFunc(gl.ALWAYS)`.
    - Draw a full-screen quad at NDC `z = +1.0` (far plane) with `colorMask(false, false, false, false)` to reset depth to `1.0` strictly inside the portal silhouette.
-5. **Shifted linked-stack draw**:
+5. **Shifted linked-stack draw + explicit clip plane**:
    - Re-enable `gl.colorMask(true, true, true, true)`, `gl.depthFunc(gl.LESS)`, `gl.stencilMask(0x00)` (no recursion inside portal pass).
    - **Exact view shift sign**:
-     - Viewing **`UpStack → LowStack`**: move camera to **`cam_shifted = cam - (up - low)`** (equivalently shift `LowStack` world geometry by **`+(up - low)`**).
-     - Viewing **`LowStack → UpStack`**: move camera to **`cam_shifted = cam + (up - low)`** (equivalently shift `UpStack` world geometry by **`-(up - low)`**).
-   - Draw the linked stack's opaque + sky + sprites (clipped against the portal plane or depth-limited to the stack's isolated draw range).
-6. **State restore**: Disable `gl.STENCIL_TEST`, restore `gl.stencilMask(0xff)`, `gl.colorMask(true, true, true, true)`, `gl.depthFunc(gl.LESS)`, `gl.depthMask(true)`.
-7. **Translucent pass**: Render main-stack translucent walls/sprites back-to-front after main opaque pass (and linked-stack translucent walls/sprites inside step 5 before restoring stencil state, so translucent surfaces inside the portal respect portal depth and aperture).
+     - Viewing **`UpStack → LowStack`**: `cam_shifted = cam - (up - low)` (equivalently shift `LowStack` world by `+(up - low)`).
+     - Viewing **`LowStack → UpStack`**: `cam_shifted = cam + (up - low)` (equivalently shift `UpStack` world by `-(up - low)`).
+   - Enable **`u_clip_enabled = 1`** and **`uniform vec4 u_clip_plane`** in both `main_prog` and `sky_prog` (`if (u_clip_enabled != 0 && dot(vec4(v_world_pos, 1.0), u_clip_plane) < 0.0) discard;`) where the plane sits at the linked cap (`y_gl <= low_ceil_y` for `Up→Low`, `y_gl >= up_floor_y` for `Low→Up`). Using an explicit `u_clip_enabled` toggle keeps portals crossing the origin (`w == 0.0`) correct.
+   - Draw the linked stack's opaque + sky + linked-stack sprites + linked-stack translucent pass.
+6. **State restore**: Reset `u_clip_enabled = 0`, disable `gl.STENCIL_TEST`, restore `gl.stencilMask(0xff)`, `gl.colorMask(true, true, true, true)`, `gl.depthFunc(gl.LESS)`, `gl.depthMask(true)`.
+7. **Main translucent pass**: Render `cur_stack` translucent walls/sprites back-to-front after step 6 (or right after step 2 if no translucent surfaces cross the portal aperture).
 
 #### Dirty-Sector Incremental Mesh Rebuilds
 
@@ -303,16 +305,16 @@ Each sector stores chunk ranges inside the pass VBOs. When `apply_commands` modi
 
 ### 3.3 WebGL2 Atlas, Tile Animation LUT & Indexed-Palette Shaders
 
-#### Atlas Ownership & Lifecycle Order (Single Source of Truth = JS)
+#### Atlas Ownership & Lifecycle Order (Single Source of Truth = JS, Zero Round-Trip)
 
-**No circular dependency**: **JS owns shelf-packing** into `2048×2048×N` `R8UI` layers, then pushes the resulting `TileAtlasMeta` array into WASM **once** via `b2_set_atlas_meta` **before** calling `b2_scene_build`:
+`pkg/scene` only emits `a_tile: u32` and reads `tile_dims` + `picanm` directly from `TileSet` in WASM — **JS never needs to send atlas rects back into WASM**:
 
 1. JS calls `b2_load_rff(h, bloodRffBytes)` and `b2_load_art(h, artBytes)` for `TILES000`–`TILES017.ART`.
 2. JS queries `b2_tile_count(h)` and `b2_tile_info(h, i, metaBuf)` for each tile `0..count-1`.
 3. JS shelf-packs all non-empty tiles sorted by height descending into `2048 × 2048 × N` `Uint8Array` pages (`1 px` gutter). Verified full retail Blood 1.21 (`4,417` tiles, `24.81 MiB`): **`N = 7` layers (`28.00 MiB` GPU RAM)**, zero overflow.
 4. JS transposes each column-major ART tile into row-major bytes via `b2_tile_pixels_rowmajor(h, i, tmpBuf)` directly into its assigned shelf rect and uploads each layer to `u_atlas` (`gl.R8UI`, `gl.NEAREST`, `CLAMP_TO_EDGE`, no mipmaps).
-5. JS builds the `4,608 × 16`-byte `TileAtlasMeta` table (`73,728` bytes), uploads it to the GPU **`u_tile_meta` `RGBA16UI` texture (`1024 × 5`, `40 KiB`)**, AND sends it to WASM via **`b2_set_atlas_meta(h, metaBytes)`**.
-6. JS calls **`b2_scene_build(h)`** (WASM now has exact `tile_w`/`tile_h` for UV normalization, sprite sizing, and `picanm` offsets!).
+5. JS builds the **JS-only `u_tile_meta` `Uint16Array(1024 * 5 * 4)` (`40,960` bytes)** packing `[x_px, y_px, w_px | (layer << 12), h_px]` per tile ID and uploads it as a `1024 × 5` `RGBA16UI` texture.
+6. JS calls **`b2_scene_build(h)`** (completely decoupled from JS atlas packing!).
 
 #### Supporting Lookup Textures
 
@@ -328,7 +330,7 @@ Each sector stores chunk ranges inside the pass VBOs. When `apply_commands` modi
 
 Because `SceneVertex` stores `a_tile: u32` and the fragment shader looks up `(x_px, y_px, w_px, h_px, layer)` dynamically in `u_tile_meta`:
 - JS maintains a small list of animated tile IDs (where `picanm.num_frames > 0 && picanm.anim_type != 0`, typically `< 150` tiles across the entire game).
-- On each `120 Hz` clock step (matching `tiles.cpp` / `engine.cpp:2501-2516`: `i = totalclock >> anim_speed`, `OSC`/`FWD`/`BACK`), JS resolves the target frame `tile_id + frame_offset` and updates **only those changed slots** inside `u_tile_meta` with `gl.texSubImage2D`.
+- On each `120 Hz` clock step (matching `engine.cpp:2501-2516`: `i = totalclock >> anim_speed`, `OSC`/`FWD`/`BACK`), compute `target_id = tile_id + frame_offset`. For **`PICANM_ANIMTYPE_BACK (192)`** (`offs = -(i % (animnum + 1))`), clamp `target_id` to `[0, tile_count - 1]`; if the target frame is empty (`w_px == 0 || h_px == 0`), fall back to the base `tile_id`. Update **only changed slots** inside `u_tile_meta` with `gl.texSubImage2D`.
 - Every animated wall, floor, water/lava surface, torch, and switch animates smoothly with **zero WASM calls and zero VBO rebuilds**.
 
 #### GLSL ES 3.00 Main Vertex Shader (Matches `SceneVertex` 36-byte Layout)
@@ -348,6 +350,7 @@ layout(location = 5) in float a_vis;     // offset 32: sector visibility (0..255
 uniform mat4 u_view_proj;
 uniform mat4 u_view;
 
+out vec3 v_world_pos;
 out vec2 v_uv;
 flat out uint v_tile;
 flat out uint v_plu;
@@ -358,6 +361,7 @@ out float v_view_dist;
 
 void main() {
     vec4 view_pos = u_view * vec4(a_pos, 1.0);
+    v_world_pos = a_pos;
     v_view_dist = -view_pos.z;
     v_uv = a_uv;
     v_tile = a_tile;
@@ -388,7 +392,10 @@ uniform int u_atlas_layers;       // e.g. 7
 uniform float u_global_vis;       // map.header.visibility (E1M1 = 800)
 uniform float u_vis_scale;        // tuned against NBlood classic (~1.0 / 3276800.0)
 uniform int u_cur_pal;            // 0=BLOOD, 1=WATER, 2=BEAST, 3=SEWER, 4=INVULN1
+uniform int u_clip_enabled;       // 1 inside ROR portal pass, 0 otherwise
+uniform vec4 u_clip_plane;        // dot(vec4(v_world_pos, 1.0), u_clip_plane) < 0.0 -> discard
 
+in vec3 v_world_pos;
 in vec2 v_uv;
 flat in uint v_tile;
 flat in uint v_plu;
@@ -400,6 +407,9 @@ in float v_view_dist;
 out vec4 frag_color;
 
 void main() {
+    if (u_clip_enabled != 0 && dot(vec4(v_world_pos, 1.0), u_clip_plane) < 0.0) {
+        discard;
+    }
     int tid = clamp(int(v_tile), 0, 5119);
     uvec4 meta = texelFetch(u_tile_meta, ivec2(tid & 1023, tid >> 10), 0);
     int w_px = int(meta.b & 4095u);
@@ -448,7 +458,7 @@ Existing `web/host.js` is `1,348` lines (predates the 1,000-line code cap). Spli
 |---|---|---|
 | `web/idb.js` | `~110` | `openAssetDB`, `idbPutFiles`, `idbGetAllFiles`, `idbClearFiles` |
 | `web/wasm_client.js` | `~280` | WASM load/instantiate, `blood_alloc`/`free`, `withTempBytes`, `memory.grow`-safe views, typed `b2_*` wrappers |
-| `web/gl_renderer.js` | `~560` | WebGL2 context, JS shelf-packer (`2048×2048×N` `R8UI`) + `b2_set_atlas_meta`, `u_tile_meta` anim updates, `PLU`/`PAL`/`TRANS`, main + sky shaders, `640×480` FBO, stencil ROR, 2D QAV pass |
+| `web/gl_renderer.js` | `~560` | WebGL2 context, JS shelf-packer (`2048×2048×N` `R8UI`), JS-only `u_tile_meta` anim updates, `PLU`/`PAL`/`TRANS`, main + sky shaders, `640×480` FBO, stencil ROR + clip plane, 2D QAV pass |
 | `web/audio.js` | `~220` | WebAudio `AudioContext`, unsigned 8-bit PCM → `AudioBuffer` cache, stereo/3D `PannerNode`, optional `blood02..09.ogg` music |
 | `web/hud.js` | `~140` | Minimal HUD DOM/Canvas overlay (health, armor, ammo, keys, crosshair, FPS/pos debug) |
 | `web/host.js` | `~420` | Mode switching (`Tiles` / `Map 2D` / `3D Free-Cam` / `Play`), drag-and-drop & IndexedDB orchestration, Pointer Lock + input, RAF loop |
@@ -477,7 +487,7 @@ pub struct SpriteId {
 
 - **Simulation cadence**: **`30 Hz` fixed logic step** (`kTicsPerFrame = 4` @ Blood's `120 Hz` clock, `dt = 1/30 s`). All coordinates in `pkg/sim` stay integer Build units (`x/y/z: i32`, angles `0..2047` as `i32`, `busy` `0..65536` as `u32`); `pkg/scene` converts to `f32` GL coords at emission time only.
 - **`ActorStore` (SoA)**: `alive: Vec<bool>`, `gen: Vec<u16>`, `pos_x/y/z: Vec<i32>`, `vel_x/y/z: Vec<i32>`, `ang: Vec<i16>`, `sect: Vec<SectorId>`, `stat: Vec<u8>`, `kind: Vec<i16>`, `picnum: Vec<i16>`, `cstat: Vec<u16>`, `shade: Vec<i8>`, `pal: Vec<u8>`, `xrepeat/yrepeat: Vec<u8>`, `clipdist: Vec<u8>`, `hp: Vec<i32>`, `ai_state: Vec<AiState>`, `ai_timer: Vec<u16>`, `ai_target: Vec<SpriteId>`, `seq_id: Vec<i16>`, `seq_frame: Vec<u8>`, `seq_timer: Vec<u16>`, `xspr_idx: Vec<XIdx>`, `free_list: Vec<u16>`.
-- Validation helper `ActorStore.is_live(id: SpriteId) -> bool`: checks `id.index < alive.len() && alive[idx] && gen[idx] == id.gen`. When despawning a slot, set `alive[idx] = false`, increment `gen[idx]` with `@overflow(wrap)` (skipping `0` so `SpriteId { 0, 0 }` is always invalid), and push `idx` onto `free_list`.
+- Validation helper `ActorStore.is_live(id: SpriteId) -> bool`: checks `id.index < alive.len() && alive[idx] && gen[idx] == id.gen`. Initialize every newly allocated slot's `gen` to **`1u16`** (so slot `0` never receives `{ index: 0, gen: 0 }`, which is reserved as `SpriteId.NONE`). On despawn, set `alive[idx] = false`, increment `gen[idx]` with `@overflow(wrap)` (skipping `0`), and push `idx` onto `free_list`.
 
 ### 4.2 Two-Phase Simulation Tick
 
@@ -574,6 +584,7 @@ Priority sector types (exact 6 present in E1M1): `600` `kSectorZMotion` (`10`), 
   - `kQavOrientationLeft (16384)`: left-aligned screen reference (`stat |= 256`).
   - `kQavOrientationQ16 (32768)`: `origin_x`/`origin_y` are already Q16 fixed-point (otherwise shift left `16`).
 - Clamp `shade + tile.shade` to `[-128, 127]`. Draw up to `8` `QavQuad`s in WebGL2 with `DEPTH_TEST` disabled, sharing `u_atlas`, `u_tile_meta`, `u_plu`, and `u_pal`.
+- **Virtual `320×200 → 640×480` FBO mapping**: `sx = 640.0 / 320.0 = 2.0`, `sy = 480.0 / 200.0 = 2.4`. Convert each quad's center `(cx, cy)` and tile size `(tile_w * z_q16, tile_h * z_q16)` (pivot at tile center, shifted by `picanm.x_ofs/y_ofs`!) into FBO pixels `(px = cx * sx, py = cy * sy)` and NDC `x = (px / 320.0) - 1.0`, `y = 1.0 - (py / 240.0)`.
 
 #### Verified `SEQ` Binary Layout (`NBlood seq.h` + `BLOOD.RFF`)
 
@@ -655,14 +666,15 @@ New Phase 1–3 exports (caller allocates all output buffers via `blood_alloc(by
 | `b2_trans_bytes` | `(h: u64, mut out: [u8]) -> i32` | Writes `65,536` bytes (`TRANS.TLU` R8UI); returns `65536` or `B2_ERR_BUFFER_TOO_SMALL` |
 | `b2_tile_info` | `(h: u64, idx: u32, mut out: [i32]) -> i32` | Writes `8 × i32`: `[w, h, x_ofs, y_ofs, num_frames, anim_type, anim_speed, extra]`; returns `8` |
 | `b2_tile_pixels_rowmajor` | `(h: u64, idx: u32, mut out: [u8]) -> i32` | Transposes column-major ART tile to row-major; returns byte count `w * h` |
-| `b2_set_atlas_meta` | `(h: u64, data: [u8]) -> i32` | **Called by JS before `b2_scene_build`.** Expects `N × 16` bytes (`TileAtlasMeta`), `N >= tile_count` (or sparse `tile_id` check). Validates bounds (`x_px + w_px <= 2048`, `y_px + h_px <= 2048`, `layer < 16`). Returns `N` or `B2_ERR_INVALID_ARG` |
-| `b2_sky_info` | `(h: u64, mut out: [i32]) -> i32` | Writes `[parallax_type, sky_log_num_tiles, horiz_frac (65536), base_sky_tile, sky_offsets[0..count-1]]` (`count = 1 << sky_log_num_tiles`, max `16`); returns total `i32`s written |
-| `b2_scene_build` | `(h: u64) -> i32` | Requires `b2_set_atlas_meta` first (else `B2_ERR_INVALID_ARG`). Builds full mesh + stack draw ranges + ROR link table |
-| `b2_scene_stats` | `(h: u64, mut out: [i32]) -> i32` | Writes `[opaque_verts, trans_verts, ror_cap_verts, sky_verts, ror_link_count, stack_count]`; returns `6` |
+| `b2_sky_info` | `(h: u64, mut out: [i32]) -> i32` | Writes `[parallax_type, sky_log_clamped, horiz_frac (65536), base_sky_tile, sky_offsets[0..count-1]]` (`count = 1 << min(sky_log_num_tiles, 4)`, max `16` offsets → max `20` `i32`s); returns `B2_ERR_OVERFLOW (-10)` if `sky_log_num_tiles > 4`, else total `i32`s written |
+| `b2_scene_build` | `(h: u64) -> i32` | Builds full mesh + per-stack `DrawRange`s + ROR link/cap tables directly from `TileSet` + `BloodMap` (no atlas-meta upload needed) |
+| `b2_scene_stats` | `(h: u64, mut out: [i32]) -> i32` | Writes `[opaque_verts, trans_verts, ror_cap_verts, sky_verts, ror_link_count, stack_count, draw_range_count]`; returns `7` |
+| `b2_scene_draw_ranges` | `(h: u64, mut out: [u8]) -> i32` | Copies `DrawRange` records (`16` B each: `stack_id, pass, start_vert, count_vert`) for stack-isolated opaque/trans/sky draws; returns count copied or `B2_ERR_BUFFER_TOO_SMALL` |
+| `b2_camera_stack` | `(h: u64, sect_id: i32) -> i32` | Returns `stack_id` containing `sect_id`, or `-1` if invalid |
 | `b2_scene_copy_verts` | `(h: u64, pass: u32, start: u32, mut out: [u8]) -> i32` | Copies `SceneVertex` bytes (`36` B each) for pass (`0=opaque`, `1=trans`, `2=ror_cap`, `3=sky`); returns vertex count copied |
 | `b2_scene_dirty_ranges` | `(h: u64, mut out: [i32]) -> i32` | Writes `(pass, start_vert, count_vert)` triples and **clears** dirty queue on read. If overflow (`> cap` triples), returns **`B2_ERR_OVERFLOW` (`-10`)** and JS falls back to full VBO re-upload. Else returns triple count `>= 0` |
-| `b2_ror_links` | `(h: u64, mut out: [f32]) -> i32` | Writes **`[gl_dx, gl_dy, gl_dz, link_id, up_stack_id, low_stack_id]`** (`6 × f32` per link, **GL units** `up - low`); returns link count |
-| `b2_scene_build_sprites` | `(h: u64, cam_x: f32, cam_y: f32, cam_z: f32, cam_yaw: f32, mut out: [u8]) -> i32` | Writes opaque then sorted translucent `SpriteQuad` vertices (`36` B each). Returns **vertex count** written (`>= 0`) or `B2_ERR_BUFFER_TOO_SMALL` |
+| `b2_ror_links` | `(h: u64, mut out: [u8]) -> i32` | Copies `RorLinkRecord` structs (`40` B each, **GL units** `up - low`, plus cap vertex range & direction); returns link count or `B2_ERR_BUFFER_TOO_SMALL (-8)` if `out.len() < link_count * 40` |
+| `b2_scene_build_sprites` | `(h: u64, cam_x: f32, cam_y: f32, cam_z: f32, cam_yaw: f32, stack_id: i32, mut counts_out: [u32], mut out: [u8]) -> i32` | Emits opaque then sorted translucent `SpriteQuad` vertices (`36` B each) strictly for `stack_id` (`-1` = all). Writes `[opaque_verts, trans_verts]` into `counts_out` (`len >= 2`). Returns total vertex count written (`>= 0`) or `B2_ERR_BUFFER_TOO_SMALL` |
 | `b2_sim_reset` | `(h: u64) -> i32` | Resets `World` to map start state; clears pending audio & dirty lists |
 | `b2_sim_tick` | `(h: u64, input_bits: u32, move_fwd: i32, move_side: i32, yaw_delta: i32, pitch_delta: i32, mut hud_out: [u8]) -> i32` | Runs one `30 Hz` tick. `input_bits`: `bit0=fire`, `bit1=alt_fire`, `bit2=use`, `bit3=jump`, `bit4=crouch`, `bit5=run`, `bit6=prev_wpn`, `bit7=next_wpn`, `bits8..11=weapon_slot(1..3)`. `move_fwd`/`move_side`: `-127..127`. `yaw_delta`/`pitch_delta`: Build angle units (`2048 = 360°`). Requires `hud_out.len() >= 64` (else `B2_ERR_BUFFER_TOO_SMALL`). Returns pending `AudioEvent` count `>= 0` |
 | `b2_sim_pop_audio` | `(h: u64, mut out: [u8]) -> i32` | Drains `AudioEvent` structs (`28` B each) up to buffer capacity; returns event count drained |
@@ -686,18 +698,31 @@ offset  size  type     field
 TOTAL:  36 bytes
 ```
 
-#### `TileAtlasMeta` — **16 bytes** (align 4, JS → `b2_set_atlas_meta` & `u_tile_meta` upload)
+#### `DrawRange` — **16 bytes** (align 4)
 ```text
 offset  size  type     field
-0       2     u16      x_px        // 0..2047
-2       2     u16      y_px        // 0..2047
-4       2     u16      w_px        // 0..4095 (0 = empty)
-6       2     u16      h_px        // 0..4095 (0 = empty)
-8       2     u16      layer       // 0..15 (packed with w_px in RGBA16UI.b)
-10      2     i8[2]    ofs         // (x_ofs, y_ofs) from picanm
-12      4     u32      anim_packed // num_frames(8) | anim_type(8) | anim_speed(8) | extra(8)
+0       4     u32      stack_id
+4       4     u32      pass        // 0=opaque, 1=trans, 2=ror_cap, 3=sky
+8       4     u32      start_vert
+12      4     u32      count_vert
 TOTAL:  16 bytes
 ```
+
+#### `RorLinkRecord` — **40 bytes** (align 4, GL units `up - low`)
+```text
+offset  size  type     field
+0       12    f32[3]   offset_gl   // (up - low) in GL units
+12      4     u32      link_id     // 1..N (0 reserved for cleared stencil)
+16      4     u32      src_stack   // stack owning this cap quad
+20      4     u32      dst_stack   // linked target stack
+24      4     u32      direction   // 0=Up->Low (shift cam -offset_gl), 1=Low->Up (+offset_gl)
+28      4     u32      cap_start   // start_vert inside pass 2 (ror_cap)
+32      4     u32      cap_count   // vertex count of cap aperture
+36      4     f32      clip_y      // world GL Y of target cap plane for u_clip_plane
+TOTAL:  40 bytes
+```
+
+*(Note: `u_tile_meta` is **JS-only** — a `Uint16Array(1024 * 5 * 4)` = `40,960` bytes packing `[x_px, y_px, w_px | (layer << 12), h_px]` per tile ID, uploaded as `RGBA16UI` without crossing the WASM ABI.)*
 
 #### `SpriteQuad` — **6 × `SceneVertex` = 216 bytes** (two triangles, reuses main VAO layout!)
 
@@ -710,7 +735,7 @@ offset  size  type     field
 20      4     f32      angle_rad
 24      1     i8       shade
 25      1     u8       pal_id      // PLU index
-26      2     u16      stat_flags  // flipx, translucent, etc.
+26      2     u16      stat_flags  // bit0=xflip, bit1=yflip, bit2=trans33, bit3=trans67, bit4=origin_left
 28      4     u32      _pad
 TOTAL:  32 bytes
 ```
@@ -775,7 +800,7 @@ Run `mise run ci` sequentially (single-writer lock on `.blood/` — see §8). Pa
 | **Wave 1a** | Parallel with 1b, 1c | `feat/formats-pal-plu` | `pkg/formats/{pal,plu,tlu,art}.blood` + `*_tests.blood` | `PAL[5]`, `PLU[15]`, `TRANS.TLU`, `picanm` decoding verified on real `BLOOD.RFF` & `TILES000.ART`. Gate: `blood test pkg/formats`. |
 | **Wave 1b** | Parallel with 1a, 1c | `feat/scene-core` | `workspace.blood`, `pkg/scene/package.blood`, `pkg/scene/*` | Slope math, hole-bridging triangulation (tested on all `13` E1M1 hole sectors + inward normals!), wall/floor/ceil UVs (incl. `xpanning`, `xflip`, `BOTTOM_SWAP`, `MASKED`/`1WAY`, sloped align), sky pass geom, sprites (`picanm.yofs`), ROR stack BFS & snapped offsets. Gate: `blood test pkg/scene` + zero `unsafe` + `caps: []`. |
 | **Wave 1c** | Parallel with 1a, 1b **(before 1d!)** | `feat/web-split` | `web/{idb,wasm_client,host,index.html}` | Modularize `web/host.js` (`1,348` → `< 600` LOC/file). Keep Phase 0 Tile + Map2D modes working identically. Gate: Node E2E + browser smoke test. |
-| **Wave 1d** | **After 1a + 1b + 1c** | `feat/phase1-webgl` | `pkg/wasm/{package,exports}.blood`, `web/{gl_renderer,host}.js`, `web/e2e_wasm_test.mjs` | Wire `b2_set_atlas_meta`, `b2_sky_info`, `b2_scene_*`, WebGL2 `R8UI` atlas + `u_tile_meta` anim LUT + `PLU`/`PAL` + `vertexAttribIPointer` + `640×480` FBO + sky pass + stencil ROR + Pointer Lock free-cam. Gate: `mise run ci` + visual E1M1 check. |
+| **Wave 1d** | **After 1a + 1b + 1c** | `feat/phase1-webgl` | `pkg/wasm/{package,exports}.blood`, `web/{gl_renderer,host}.js`, `web/e2e_wasm_test.mjs` | Wire `b2_sky_info`, `b2_scene_*`, `b2_camera_stack`, `b2_ror_links`, WebGL2 `R8UI` atlas + JS-only `u_tile_meta` anim LUT + `PLU`/`PAL` + `vertexAttribIPointer` + `640×480` FBO + sky pass + stencil ROR + `u_clip_plane` + Pointer Lock free-cam. Gate: `mise run ci` + visual E1M1 check. |
 | **Wave 2a** | **Before 2b** | `feat/formats-qav-seq` | `pkg/formats/{qav,seq,map}.blood` + `*_tests.blood` | `QAV`/`SEQ` parsers (tested on `FORKUP`, `FLARFIR2`, `SHOTF1`, `SKULL`), full `XSector`/`XWall`/`XSprite` bitfields (incl. `marker0`/`marker1`, 12-bit `health`), `validate_map_crc32`. Gate: `blood test pkg/formats`. |
 | **Wave 2b** | After 2a | `feat/sim-core` | `workspace.blood`, `pkg/sim/package.blood`, `pkg/sim/{world,collision,triggers,weapons}.blood` + `*_tests.blood` | Generational `SpriteId` SoA `World`, two-phase `WorldCmd`, Build collision (slopes, ROR traversal, `30 Hz` gravity/jump/crush), `eventq` + `busy` curves for E1M1's 6 sector types + `kChannelLevelExitNormal`, QAV weapon state & raycast. Gate: `blood test pkg/sim`. |
 | **Wave 2c** | After 2b | `feat/phase2-wire` | `pkg/wasm/{package,exports}.blood`, `web/{gl_renderer,wasm_client,host}.js`, `web/e2e_wasm_test.mjs` | Wire `b2_sim_*` + `b2_qav_quads` + incremental `bufferSubData`. Gate: `mise run ci` + walk E1M1, open doors, shoot Pitchfork/Flare/Shotgun. |
