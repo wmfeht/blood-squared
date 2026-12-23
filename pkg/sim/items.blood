@@ -7,8 +7,7 @@ pub const ARMOR_SPIRIT: i32 = 2i32
 
 /// Exact NBlood spawn filter (blood.cpp:695-705). Runs on all sprites with statnum < 16 && extra > 0.
 pub fn should_filter_sprite_spawn(xsp: formats.XSprite, skill: u8, game_type: u8) -> bool {
-    let skill_bit = 1u8 << skill
-    if (xsp.l_skill & skill_bit) != 0u8 {
+    if skill < 8u8 && (xsp.l_skill & (1u8 << skill)) != 0u8 {
         return true
     }
     if xsp.l_s && game_type == GAME_SINGLE_PLAYER {
@@ -124,7 +123,9 @@ fn item_picnum(kind: i16) -> i16 {
         559i16
     } else if kind == ITEM_WEAPON_FLARE {
         524i16
-    } else if kind == ITEM_AMMO_SHELLS_FEW || kind == ITEM_AMMO_SHELLS {
+    } else if kind == ITEM_AMMO_SHELLS_FEW {
+        619i16
+    } else if kind == ITEM_AMMO_SHELLS {
         812i16
     } else if kind == ITEM_AMMO_FLARES {
         816i16

@@ -239,7 +239,7 @@ test "AI FSMs: 205 emerge, ZombieHack/BatBite despawn guards, RatBite, burning t
     cmds.clear()
     ai_damage_sprite(mut w, assets, c.index.to_u64(), 4i32, DMG_BURN, w.player.sprite_id, mut cmds)
     assert w.actors.kind[c.index.to_u64()] == DUDE_BURNING_CULTIST
-    assert w.actors.hp[c.index.to_u64()] == 488i32 || w.actors.hp[c.index.to_u64()] == 480i32
+    assert w.actors.hp[c.index.to_u64()] == 480i32
 
     w.actors.hp[zi] = 12i32
     cmds.clear()
@@ -311,5 +311,192 @@ test "real E1M1 TNT barrel spr=81 explosion chain triggers WallCrack spr=79 and 
         run_ticks(mut w, assets, 30u32)
         assert !w.actors.alive[79]
         assert w.geo.x_sectors[x25].state == 1u32 || w.geo.x_sectors[x25].busy > 0u32
+        let any_exploder_fired = false
+        for ei in 82u64..87u64 {
+            if w.actors.stat[ei] == STAT_EXPLOSION || !w.actors.alive[ei] {
+                any_exploder_fired = true
+            }
+        }
+        assert any_exploder_fired
     }
+}
+
+test "ai_alert_radius keeps live target lock and act_explode_sprite alerts nearby dudes" {
+    let w = make_box_world(-16384i32, 0i32)
+    let assets = SimAssets.empty()
+    let c = w.actors.spawn(1000i32, 512i32, 0i32, 1024i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let ci = c.index.to_u64()
+    w.actors.ai_state[ci] = AiState.CultistChase
+    ai_set_target_sprite(mut w, ci, w.player.sprite_id)
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    ai_alert_radius(mut w, assets, 1800i32, 1800i32, 0i32, 10240i32, mut cmds)
+    assert w.actors.is_live(w.actors.target[ci])
+    assert w.actors.target[ci].index == w.player.sprite_id.index
+
+    // Idle dude alerted by act_explode_sprite via WorldCmd.PlaySfx.
+    let z = w.actors.spawn(1200i32, 512i32, 0i32, 1024i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_ZOMBIE_AXE, 1170i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 960i32)
+    let zi = z.index.to_u64()
+    w.actors.ai_state[zi] = AiState.ZombieAIdle
+    let barrel = w.actors.spawn(1400i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_TNT_BARREL, 907i16, 0x0181u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 400i32)
+    cmds.clear()
+    cmds.push(WorldCmd.ExplodeSprite { target: barrel, causer: w.player.sprite_id })
+    apply_commands_assets(mut w, assets, cmds)
+    assert w.actors.ai_state[zi] == AiState.ZombieAChase
+}
+
+test "cansee_geom sees through hitscan-blocking and trigger_vector portals" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
+    secs.push(make_empty_sector(4i16, 4i16, -32768i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, 7i16, 1i16, CSTAT_WALL_BLOCK_HITSCAN))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 4i16, 1i16, 0i16, 0u16))
+    walls[1].extra = 1i16
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xw1 = formats.empty_xwall()
+    xw1.trigger_vector = true
+    xw.push(xw1)
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    // Hitscan blocks on wall 1, but LOS via cansee_geom passes right through.
+    let h_hit = raycast_world(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 2000.0f64, w.player.sprite_id, false)
+    assert h_hit.hit_type == HIT_WALL && h_hit.wall_idx == 1i32
+    assert cansee_geom(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1536i32, 512i32, -8192i32, SectorId { raw: 1u16 })
+}
+
+test "cultist normalized spread hits near and far and skips allied cultists" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(12000i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(12000i32, 4096i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 4096i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let w = World.from_map_skill(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp), 4u8, GAME_SINGLE_PLAYER)
+
+    let shooter = w.actors.spawn(512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let ally = w.actors.spawn(1512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let si = shooter.index.to_u64()
+
+    // Ally check: shooting an allied 202 emits no DamageActor commands.
+    w.actors.target[si] = ally
+    let cmds: Vec<WorldCmd> = Vec.new()
+    seq_cb_cultist_shot(mut w, shooter, mut cmds)
+    assert cmds.len() == 0u64
+
+    // Close range (dist=1000) hits player.
+    w.player.x = 1512i32
+    w.player.y = 2048i32
+    w.actors.pos_x[w.player.sprite_id.index.to_u64()] = 1512i32
+    w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 2048i32
+    let _da = w.actors.despawn(ally)
+    w.actors.target[si] = w.player.sprite_id
+    cmds.clear()
+    seq_cb_cultist_shot(mut w, shooter, mut cmds)
+    assert cmds.len() > 0u64
+
+    // Long range (dist=8000) still reaches and hits player with normalized spread.
+    w.player.x = 8512i32
+    w.actors.pos_x[w.player.sprite_id.index.to_u64()] = 8512i32
+    cmds.clear()
+    seq_cb_cultist_shot(mut w, shooter, mut cmds)
+    assert cmds.len() > 0u64
+}
+
+test "armor pickups 140..144, secret pickup tx=2, and act_kill_dude lethal burn" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let sec_xs = formats.empty_xsprite()
+    sec_xs.pickup = true
+    sec_xs.tx_id = CHANNEL_SECRET_FOUND.to_u32()
+    sec_xs.command = CMD_NUMBERIC_MIN.to_u32()
+    xsp.push(sec_xs)
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_ARMOR_BASIC), ITEM_ARMOR_BASIC)
+    assert w.player.armor_body == 800i32 && w.player.armor_fire == 800i32 && w.player.armor_spirit == 800i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_ARMOR_BODY), ITEM_ARMOR_BODY)
+    assert w.player.armor_body == 1600i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_ARMOR_FIRE), ITEM_ARMOR_FIRE)
+    assert w.player.armor_fire == 1600i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_ARMOR_SPIRIT), ITEM_ARMOR_SPIRIT)
+    assert w.player.armor_spirit == 1600i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_ARMOR_SUPER), ITEM_ARMOR_SUPER)
+    assert w.player.armor_body == 3200i32 && w.player.armor_fire == 3200i32 && w.player.armor_spirit == 3200i32
+
+    // Secret pickup fires tx=2 and increments secret_count.
+    let sec_item = w.actors.spawn(512i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_ITEM, ITEM_AMMO_FLARES, 816i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 1u16 }, 0i32)
+    apply_pickup_item(mut w, sec_item, ITEM_AMMO_FLARES)
+    assert w.secret_count == 1u16
+
+    // Lethal burn in act_kill_dude mutates 202 -> 240, but leaves 203 as 203 (dead).
+    let assets = SimAssets.empty()
+    let c = w.actors.spawn(700i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+    let z = w.actors.spawn(800i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_ZOMBIE_AXE, 1170i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BURN, 100i32, w.player.sprite_id, mut cmds)
+    act_kill_dude(mut w, assets, z.index.to_u64(), DMG_BURN, 100i32, w.player.sprite_id, mut cmds)
+    assert w.actors.kind[c.index.to_u64()] == DUDE_BURNING_CULTIST
+    assert w.actors.kind[z.index.to_u64()] == DUDE_ZOMBIE_AXE
+    assert w.actors.ai_state[z.index.to_u64()] == AiState.Dead
+}
+
+test "XSprite-less explosion deals one-shot DMG_FALL only once" {
+    let w = make_box_world(-16384i32, 0i32)
+    let assets = SimAssets.empty()
+    let d = w.actors.spawn(600i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_ZOMBIE_AXE, 1170i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 2000i32)
+    let exp = w.actors.spawn(550i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_TNT_BARREL, 907i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    act_explode_sprite(mut w, assets, exp, w.player.sprite_id, mut cmds)
+
+    let fall_count = 0u32
+    for _tick in 0u32..3u32 {
+        cmds.clear()
+        step_explosions(mut w, mut cmds)
+        for cmd in cmds {
+            match cmd {
+                .DamageActor { target, dmg_type, .. } => {
+                    if target.index == d.index && dmg_type == DMG_FALL {
+                        fall_count = fall_count + 1u32
+                    }
+                }
+                .DamagePlayer { dmg_type, .. } => {
+                    if dmg_type == DMG_FALL {
+                        fall_count = fall_count + 1u32
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert fall_count == 1u32
 }

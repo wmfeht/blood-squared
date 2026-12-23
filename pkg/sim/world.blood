@@ -417,8 +417,8 @@ pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     step_weapons(mut world, assets, input, mut cmds)
     step_projectiles(mut world, mut cmds)
     step_seq_actors(mut world, assets, mut cmds)
-    step_ai(mut world, assets, mut cmds)
     step_explosions(mut world, mut cmds)
+    step_ai(mut world, assets, mut cmds)
     step_burning_dudes(mut world, mut cmds)
     step_pickups_and_proximity(mut world, mut cmds)
 

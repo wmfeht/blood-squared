@@ -252,6 +252,11 @@ pub fn ai_new_state(mut world: World, assets: SimAssets, ai: u64, state: AiState
     }
 }
 
+pub fn dude_eye_above(world: World, ai: u64) -> i32 {
+    let info = dude_info(world.actors.kind[ai])
+    (info.eye_height * world.actors.yrepeat[ai].to_i32()) << 2i32
+}
+
 pub fn ai_think_target(mut world: World, assets: SimAssets, ai: u64, mut cmds: Vec<WorldCmd>) {
     if world.player.dead {
         return
@@ -267,7 +272,7 @@ pub fn ai_think_target(mut world: World, assets: SimAssets, ai: u64, mut cmds: V
     if dist > info.see_dist && dist > info.hear_dist {
         return
     }
-    let eye_z_dude = world.actors.pos_z[ai] - (info.eye_height << 8i32)
+    let eye_z_dude = world.actors.pos_z[ai] - dude_eye_above(world, ai)
     let eye_z_player = world.player.z - player_eye_above(world.player.posture)
     // cansee runs before both sight-cone and hearDist checks (ai.cpp:1273-1310).
     if !cansee_geom(world, world.actors.pos_x[ai], world.actors.pos_y[ai], eye_z_dude, world.actors.sect[ai], world.player.x, world.player.y, eye_z_player, world.player.sect) {
@@ -327,7 +332,7 @@ pub fn ai_alert_radius(mut world: World, assets: SimAssets, ox: i32, oy: i32, oz
             continue
         }
         let d = approx_dist(world.actors.pos_x[ai] - ox, world.actors.pos_y[ai] - oy)
-        if d <= radius_xy {
+        if d <= radius_xy && !world.actors.is_live(world.actors.target[ai]) {
             ai_set_target_pos(mut world, ai, ox, oy, oz)
             ai_activate_dude(mut world, assets, ai, mut cmds)
         }
@@ -491,7 +496,7 @@ pub fn ai_damage_sprite(mut world: World, assets: SimAssets, ai: u64, raw_dmg: i
         return
     }
 
-    if world.actors.target[ai].gen == 0u16 && world.actors.is_live(causer) {
+    if !world.actors.is_live(world.actors.target[ai]) && world.actors.is_live(causer) {
         ai_set_target_sprite(mut world, ai, causer)
         ai_activate_dude(mut world, assets, ai, mut cmds)
     }

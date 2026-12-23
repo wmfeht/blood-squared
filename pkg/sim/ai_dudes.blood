@@ -11,28 +11,40 @@ pub fn seq_cb_cultist_shot(mut world: World, target: SpriteId, mut cmds: Vec<Wor
     }
     let ox = world.actors.pos_x[ai]
     let oy = world.actors.pos_y[ai]
-    let oz = world.actors.pos_z[ai] - (dude_info(world.actors.kind[ai]).eye_height << 8i32)
-    let tx = world.actors.pos_x[tgt.index.to_u64()]
-    let ty = world.actors.pos_y[tgt.index.to_u64()]
-    let tz = world.actors.pos_z[tgt.index.to_u64()] - player_eye_above(world.player.posture)
-    let skill_err = (5i32 - world.skill.to_i32()) * 1000i32 - 500i32
-    let base_dx = tx - ox + world.rng.random2(clip_low_i32(skill_err, 1i32))
-    let base_dy = ty - oy + world.rng.random2(clip_low_i32(skill_err, 1i32))
-    let base_dz = tz - oz + world.rng.random2(clip_low_i32((5i32 - world.skill.to_i32()) * 500i32, 1i32))
+    let oz = world.actors.pos_z[ai] - dude_eye_above(world, ai)
+    let ti = tgt.index.to_u64()
+    let tx = world.actors.pos_x[ti]
+    let ty = world.actors.pos_y[ti]
+    let tgt_eye_above = if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
+        player_eye_above(world.player.posture)
+    } else if is_dude_kind(world.actors.kind[ti]) {
+        dude_eye_above(world, ti)
+    } else {
+        0i32
+    }
+    let tz = world.actors.pos_z[ti] - tgt_eye_above
+    let raw_dx = (tx - ox).to_f64()
+    let raw_dy = (ty - oy).to_f64()
+    let raw_dz = (tz - oz).to_f64()
+    let xy_len = std.f64.sqrt(raw_dx * raw_dx + raw_dy * raw_dy)
+    if xy_len < 1.0f64 {
+        return
+    }
+    let skill_err = clip_low_i32((5i32 - world.skill.to_i32()) * 1000i32 - 500i32, 1i32)
+    let skill_z_err = clip_low_i32((5i32 - world.skill.to_i32()) * 500i32, 1i32)
+    let ux = raw_dx / xy_len + world.rng.random2(skill_err).to_f64() / 16384.0f64
+    let uy = raw_dy / xy_len + world.rng.random2(skill_err).to_f64() / 16384.0f64
+    let uz = raw_dz / xy_len + world.rng.random2(skill_z_err).to_f64() / 1024.0f64
     let sfx = SFX_CULTIST_FIRE_1 + world.rng.random(2i32)
     emit_audio(mut world, sfx, -1i32, ox, oy, oz, AUDIO_FLAG_3D, 255u8, 0i32)
 
     for _p in 0i32..8i32 {
-        let dx = (base_dx + world.rng.random3(1000i32)).to_f64()
-        let dy = (base_dy + world.rng.random3(1000i32)).to_f64()
-        let dz = (base_dz + world.rng.random3(500i32)).to_f64()
-        let len = std.f64.sqrt(dx * dx + dy * dy)
-        if len < 1.0f64 {
-            continue
-        }
+        let dx = ux + world.rng.random3(1000i32).to_f64() / 16384.0f64
+        let dy = uy + world.rng.random3(1000i32).to_f64() / 16384.0f64
+        let dz = uz + world.rng.random3(500i32).to_f64() / 1024.0f64
         let hit = raycast_world(
             world, ox, oy, oz, world.actors.sect[ai],
-            dx / len, dy / len, dz / len, 8192.0f64, target, false,
+            dx, dy, dz, 8192.0f64, target, false,
         )
         if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
             let hi = hit.sprite_id.index.to_u64()
@@ -172,9 +184,17 @@ fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut c
     }
     ai_move_turn(mut world, ai, goal_ang)
     if dist < 0x3200i32 && d_ang < 28i32 {
-        let eye_z = world.actors.pos_z[ai] - (dude_info(DUDE_CULTIST_SHOTGUN).eye_height << 8i32)
-        let tgt_z = world.actors.pos_z[tgt.index.to_u64()] - player_eye_above(world.player.posture)
-        if cansee_geom(world, world.actors.pos_x[ai], world.actors.pos_y[ai], eye_z, world.actors.sect[ai], world.actors.pos_x[tgt.index.to_u64()], world.actors.pos_y[tgt.index.to_u64()], tgt_z, world.actors.sect[tgt.index.to_u64()]) {
+        let eye_z = world.actors.pos_z[ai] - dude_eye_above(world, ai)
+        let ti = tgt.index.to_u64()
+        let tgt_eye_above = if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
+            player_eye_above(world.player.posture)
+        } else if is_dude_kind(world.actors.kind[ti]) {
+            dude_eye_above(world, ti)
+        } else {
+            0i32
+        }
+        let tgt_z = world.actors.pos_z[ti] - tgt_eye_above
+        if cansee_geom(world, world.actors.pos_x[ai], world.actors.pos_y[ai], eye_z, world.actors.sect[ai], world.actors.pos_x[ti], world.actors.pos_y[ti], tgt_z, world.actors.sect[ti]) {
             ai_new_state(mut world, assets, ai, AiState.CultistSFire, mut cmds)
             return
         }

@@ -1,5 +1,7 @@
 namespace sim
 
+const FLAG_EXPLOSION_ONESHOT_DONE: u8 = 8u8
+
 @derive(Copy)
 pub struct ExplodeInfo {
     pub repeat: u8,
@@ -84,7 +86,7 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
     world.actors.xrepeat[ai] = info.repeat
     world.actors.yrepeat[ai] = info.repeat
     world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_INVISIBLE))
-    world.actors.flags[ai] = world.actors.flags[ai] & (255u8 ^ 3u8)
+    world.actors.flags[ai] = world.actors.flags[ai] & (255u8 ^ (3u8 | FLAG_EXPLOSION_ONESHOT_DONE))
     world.actors.owner[ai] = causer
     let xi = world.actors.xspr_idx[ai].raw.to_u64()
     if xi > 0u64 && xi < world.geo.x_sprites.len() {
@@ -96,11 +98,17 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
         // Fallback for sprites without an XSprite: pack remaining ticks in timer.
         world.actors.timer[ai] = info.ticks.to_u16()
     }
-    emit_audio(
-        mut world, sfx_id, -1i32,
-        world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai],
-        AUDIO_FLAG_3D, 255u8, 0i32,
-    )
+    // Emit via WorldCmd.PlaySfx so apply_commands_assets triggers ai_alert_radius (16384).
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: sfx_id,
+        chan_id: -1i32,
+        x: world.actors.pos_x[ai],
+        y: world.actors.pos_y[ai],
+        z: world.actors.pos_z[ai],
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
     seq_spawn(mut world, assets, ai, SEQ_EXPL_C2, SeqCallback.None, mut cmds)
 }
 
@@ -128,12 +136,12 @@ pub fn concuss_sprite(mut world: World, target: SpriteId, ox: i32, oy: i32, oz: 
             0i32
         }
         if mass > 0i32 {
-            let tw = world.actors.tile_w[ti].to_i32()
-            let th = world.actors.tile_h[ti].to_i32()
-            let xr = world.actors.xrepeat[ti].to_i32()
-            let yr = world.actors.yrepeat[ti].to_i32()
-            let size = (tw * xr * th * yr) >> 1i32
-            let t = scale_i32(dmg, size, mass)
+            let tw = world.actors.tile_w[ti].to_i64()
+            let th = world.actors.tile_h[ti].to_i64()
+            let xr = world.actors.xrepeat[ti].to_i64()
+            let yr = world.actors.yrepeat[ti].to_i64()
+            let size = (tw * xr * th * yr) >> 1i64
+            let t = ((dmg.to_i64() * size) / mass.to_i64()).to_i32()
             world.actors.vel_x[ti] = world.actors.vel_x[ti] + mulscale16(t, dx.to_i32())
             world.actors.vel_y[ti] = world.actors.vel_y[ti] + mulscale16(t, dy.to_i32())
             world.actors.vel_z[ti] = world.actors.vel_z[ti] + mulscale16(t, dz.to_i32())
@@ -223,8 +231,12 @@ pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8,
     if world.actors.hp[ai] <= 0i32 {
         let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
         if kind == THING_TNT_BARREL {
-            tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
-            cmds.push(WorldCmd.ExplodeSprite { target: id, causer: causer })
+            let xi_b = world.actors.xspr_idx[ai].raw.to_u64()
+            if xi_b > 0u64 && xi_b < world.geo.x_sprites.len() {
+                tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
+            } else {
+                cmds.push(WorldCmd.ExplodeSprite { target: id, causer: causer })
+            }
         } else if kind == THING_FLAMMABLE_TREE {
             tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
             cmds.push(WorldCmd.PlaySfx {
@@ -267,7 +279,11 @@ pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
         let prox_r = (info.radius << 4i32).to_f64()
         let prox_r2 = prox_r * prox_r
         if data1 > 0i32 {
-            let dealt_oneshot = has_xspr && world.geo.x_sprites[xi].target != 0i16
+            let dealt_oneshot = if has_xspr {
+                world.geo.x_sprites[xi].target != 0i16
+            } else {
+                (world.actors.flags[ai] & FLAG_EXPLOSION_ONESHOT_DONE) != 0u8
+            }
             for ti in 0u64..na {
                 if !world.actors.alive[ti] || ti == ai {
                     continue
@@ -287,6 +303,8 @@ pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
                         dealt_oneshot = true
                         if has_xspr {
                             world.geo.x_sprites[xi].target = 1i16
+                        } else {
+                            world.actors.flags[ai] = world.actors.flags[ai] | FLAG_EXPLOSION_ONESHOT_DONE
                         }
                         let os_dmg = (info.dmg + world.rng.random(info.dmg_rng)) << 4i32
                         if tid.index == world.player.sprite_id.index && tid.gen == world.player.sprite_id.gen {
