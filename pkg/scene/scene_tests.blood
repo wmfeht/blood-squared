@@ -838,3 +838,48 @@ test "5-way directional sprite rotation and SceneVertex.flags packing" {
     assert ((wf >> 6u32) & 0xFFFu32) == 42u32
     assert ((wf >> 18u32) & 7u32) == SURFACE_WALL
 }
+
+test "STAT_EXPLOSION with lotag=1 renders while STAT_MARKER with lotag=1 is culled" {
+    let ts = make_art_tileset([32i16], [32i16], [0u32])?
+    let sec = formats.Sector {
+        wall_ptr: 0i16, wall_num: 4i16,
+        ceiling_z: -16384i32, floor_z: 0i32,
+        ceiling_stat: 0u16, floor_stat: 0u16,
+        ceiling_picnum: 0i16, ceiling_heinum: 0i16, ceiling_shade: 0i8, ceiling_pal: 0u8,
+        ceiling_xpanning: 0u8, ceiling_ypanning: 0u8,
+        floor_picnum: 0i16, floor_heinum: 0i16, floor_shade: 0i8, floor_pal: 0u8,
+        floor_xpanning: 0u8, floor_ypanning: 0u8,
+        visibility: 0u8, fogpal: 0u8,
+        lotag: 0i16, hitag: 0i16, extra: -1i16,
+    }
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(sec)
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(formats.Wall { x: -1024i32, y: -1024i32, point2: 1i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: 1024i32, y: -1024i32, point2: 2i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: 1024i32, y: 1024i32, point2: 3i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: -1024i32, y: 1024i32, point2: 0i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    let expl_sp = formats.Sprite {
+        x: 0i32, y: 0i32, z: 0i32,
+        cstat: 0u16, picnum: 0i16, shade: -128i8, pal: 0u8, clipdist: 32u8, blend: 0u8,
+        xrepeat: 80u8, yrepeat: 80u8, xoffset: 0i8, yoffset: 0i8,
+        sectnum: 0i16, statnum: 2i16, ang: 0i16, owner: -1i16,
+        xvel: 0i16, yvel: 0i16, zvel: 0i16, lotag: 1i16, hitag: 0i16, extra: -1i16,
+    }
+    let marker_sp = formats.Sprite {
+        x: 0i32, y: 0i32, z: 0i32,
+        cstat: 0u16, picnum: 0i16, shade: 0i8, pal: 0u8, clipdist: 32u8, blend: 0u8,
+        xrepeat: 80u8, yrepeat: 80u8, xoffset: 0i8, yoffset: 0i8,
+        sectnum: 0i16, statnum: 10i16, ang: 0i16, owner: -1i16,
+        xvel: 0i16, yvel: 0i16, zvel: 0i16, lotag: 1i16, hitag: 0i16, extra: -1i16,
+    }
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    sprites.push(expl_sp)
+    sprites.push(marker_sp)
+    let m = make_map(move secs, move walls, move sprites)
+    let stack = [0u16]
+    let out: Vec<SceneVertex> = Vec.new()
+    let counts = build_sprite_quads(m, ts, stack, 16.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut out)
+    assert counts.opaque_verts == 12u32
+    assert counts.trans_verts == 0u32
+}

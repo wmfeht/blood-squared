@@ -80,6 +80,8 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
     let sfx_id = 303i32
     let seq_id = SEQ_EXPL_C2
     let gib_type = GIB_FIRE_SPARK
+    let floor_z = scene.get_floor_z_of_slope(world.geo, world.actors.sect[ai].raw.to_u64(), world.actors.pos_x[ai], world.actors.pos_y[ai])
+    let on_floor = world.actors.pos_z[ai] >= floor_z - 512i32
     if kind == THING_TNT_BARREL {
         n_type = EXPLOSION_LARGE
         sfx_id = SFX_EXPLODE_LARGE
@@ -108,12 +110,12 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
     } else if kind == THING_ARMED_TNT_STICK {
         n_type = EXPLOSION_SMALL
         sfx_id = 303i32
-        seq_id = SEQ_EXPL_C2
+        seq_id = if on_floor { SEQ_EXPL_FLOOR } else { SEQ_EXPL_C2 }
         gib_type = GIB_FIRE_SPARK
     } else if kind == THING_ARMED_PROX_BOMB || kind == THING_ARMED_REMOTE_BOMB || kind == THING_ARMED_TNT_BUNDLE {
         n_type = EXPLOSION_STANDARD
         sfx_id = SFX_EXPLODE_MED
-        seq_id = SEQ_EXPL_C2
+        seq_id = if on_floor { SEQ_EXPL_FLOOR } else { SEQ_EXPL_C2 }
         gib_type = GIB_FIRE_SPARK
     }
     let info = explode_info(n_type)
@@ -122,8 +124,6 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
     world.actors.vel_x[ai] = 0i32
     world.actors.vel_y[ai] = 0i32
     world.actors.vel_z[ai] = 0i32
-    world.actors.xrepeat[ai] = info.repeat
-    world.actors.yrepeat[ai] = info.repeat
     world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_INVISIBLE))
     world.actors.flags[ai] = world.actors.flags[ai] & (255u8 ^ (3u8 | FLAG_EXPLOSION_ONESHOT_DONE))
     world.actors.owner[ai] = causer
@@ -152,6 +152,8 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
         gib_sprite(mut world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], world.actors.sect[ai], gib_type)
     }
     seq_spawn(mut world, assets, ai, seq_id, SeqCallback.None, mut cmds)
+    world.actors.xrepeat[ai] = info.repeat
+    world.actors.yrepeat[ai] = info.repeat
 }
 
 /// Exact NBlood ConcussSprite inverse-square falloff (actor.cpp:2635-2677).

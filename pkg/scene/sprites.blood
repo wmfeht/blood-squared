@@ -6,7 +6,10 @@ struct SpriteSortKey {
     dist2: f32,
 }
 
-fn is_non_renderable_marker(lotag: i16) -> bool {
+fn is_non_renderable_marker(statnum: i16, lotag: i16) -> bool {
+    if statnum == 1i16 || statnum == 2i16 {
+        return false
+    }
     if lotag >= 1i16 && lotag <= 19i16 {
         return true
     }
@@ -141,7 +144,7 @@ fn emit_sprite_quad(
     if sp.xrepeat == 0u8 || sp.yrepeat == 0u8 {
         return
     }
-    if is_non_renderable_marker(sp.lotag) {
+    if is_non_renderable_marker(sp.statnum, sp.lotag) {
         return
     }
     if sp.sectnum < 0i16 || sp.sectnum.to_u64() >= map.sectors.len() {

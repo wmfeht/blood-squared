@@ -339,3 +339,37 @@ test "buried zombie starts buried and burning dudes play fire run and charred de
         assert w.actors.picnum[azi] == 2938i16
     }
 }
+
+test "TNT explosion selects floor vs airburst SEQ and preserves explodeInfo repeat" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        let cmds: Vec<WorldCmd> = Vec.new()
+
+        let g_tnt = spawn_tnt_actor(mut w, 512i32, 512i32, w.geo.sectors[0].floor_z, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id, 0u16, false)
+        let gi = g_tnt.index.to_u64()
+        act_explode_sprite(mut w, assets, g_tnt, w.player.sprite_id, mut cmds)
+        assert w.actors.stat[gi] == STAT_EXPLOSION
+        assert w.actors.seq_id[gi] == SEQ_EXPL_FLOOR
+        assert w.actors.picnum[gi] == 2378i16
+        assert w.actors.xrepeat[gi] == 80u8
+        assert w.actors.yrepeat[gi] == 80u8
+
+        let a_tnt = spawn_tnt_actor(mut w, 512i32, 512i32, w.geo.sectors[0].floor_z - 8192i32, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id, 0u16, false)
+        let ai = a_tnt.index.to_u64()
+        act_explode_sprite(mut w, assets, a_tnt, w.player.sprite_id, mut cmds)
+        assert w.actors.stat[ai] == STAT_EXPLOSION
+        assert w.actors.seq_id[ai] == SEQ_EXPL_C2
+        assert w.actors.picnum[ai] == 984i16
+        assert w.actors.xrepeat[ai] == 80u8
+        assert w.actors.yrepeat[ai] == 80u8
+
+        let fb = w.actors.spawn(512i32, 512i32, w.geo.sectors[0].floor_z - 4096i32, 0i16, SectorId { raw: 0u16 }, STAT_PROJECTILE, MISSILE_FLARE_ALT, FLARE_PICNUM, 0u16, 0i8, 0u8, 4u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32)
+        let fbi = fb.index.to_u64()
+        act_explode_sprite(mut w, assets, fb, w.player.sprite_id, mut cmds)
+        assert w.actors.seq_id[fbi] == SEQ_EXPL_FIREBALL
+        assert w.actors.xrepeat[fbi] == 80u8
+        assert w.actors.yrepeat[fbi] == 80u8
+    }
+}

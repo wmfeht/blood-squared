@@ -152,6 +152,16 @@ fn apply_seq_frame(mut world: World, ai: u64, fr: formats.SeqFrame, seq: formats
     } else {
         cs = cs & (65535u16 ^ CSTAT_SPR_XFLIP)
     }
+    if fr.transparent {
+        cs = cs | CSTAT_SPR_TRANS
+    } else {
+        cs = cs & (65535u16 ^ CSTAT_SPR_TRANS)
+    }
+    if fr.transparent2 {
+        cs = cs | CSTAT_SPR_TRANS_REV
+    } else {
+        cs = cs & (65535u16 ^ CSTAT_SPR_TRANS_REV)
+    }
     world.actors.cstat[ai] = cs
     let is_player = ai.to_u16() == world.player.sprite_id.index && world.actors.gen[ai] == world.player.sprite_id.gen
     let kind = world.actors.kind[ai]
