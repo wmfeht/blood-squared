@@ -160,8 +160,8 @@ fn emit_sprite_quad(
         let sc = std.f32.sin_cos(build_ang_rad(sp.ang))
         let rx = sc.0
         let ry = -sc.1
-        let fx = sc.1
-        let fy = sc.0
+        let fx = -sc.1
+        let fy = -sc.0
         let hw = w_xy * 0.5f32
         let hh = h_xy * 0.5f32
         let cx = sp.x.to_f32() + rx * dx_xy

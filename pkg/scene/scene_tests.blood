@@ -503,3 +503,276 @@ test "mark_sector_dirty, rebuild_dirty, and take_dirty_ranges update geometry in
     let empty_after = sc.take_dirty_ranges()
     assert empty_after.len() == 0u64
 }
+
+test "BOTTOM_SWAP reads CSTAT_WALL_YFLIP from next_wall, not wal" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    sectors.push(default_sector(4i16, 4i16, -16384i32, -4096i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, 4i16, 1i16, CSTAT_WALL_BOTTOM_SWAP))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    walls.push(default_wall(1024i32, 0i32, 5i16, 0i16, 0i16, CSTAT_WALL_YFLIP))
+    walls.push(default_wall(0i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, -512i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, -512i32, 4i16, -1i16, -1i16, 0u16))
+
+    let m = make_map(move sectors, move walls, Vec.new())
+    let op_a: Vec<SceneVertex> = Vec.new()
+    let tr_a: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut op_a, mut tr_a)
+    let bot_v_a = op_a[0].uv[1]
+    assert bot_v_a < 0.0f32
+
+    m.walls[0].cstat = CSTAT_WALL_BOTTOM_SWAP | CSTAT_WALL_YFLIP
+    m.walls[4].cstat = 0u16
+    let op_b: Vec<SceneVertex> = Vec.new()
+    let tr_b: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut op_b, mut tr_b)
+    let bot_v_b = op_b[0].uv[1]
+    assert bot_v_b > 0.0f32
+    assert approx_eq(bot_v_b, -bot_v_a, 1e-5f32)
+}
+
+test "rebuild_dirty propagates to portal neighbors and falls back on vertex count change" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    sectors.push(default_sector(4i16, 4i16, -16384i32, -4096i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, 4i16, 1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 5i16, 0i16, 0i16, 0u16))
+    walls.push(default_wall(0i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, -512i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, -512i32, 4i16, -1i16, -1i16, 0u16))
+
+    let m = make_map(move sectors, move walls, Vec.new())
+    let sc = build_scene(m, ts)
+    let init_len = sc.opaque.len()
+
+    m.sectors[1].floor_z = -2048i32
+    sc.mark_sector_dirty(1u32)
+    let rebuilt_same = sc.rebuild_dirty(m, ts)
+    assert rebuilt_same == 2u32
+    let dirty_same = sc.take_dirty_ranges()
+    assert dirty_same.len() == 2u64
+
+    m.sectors[1].ceiling_z = -12288i32
+    sc.mark_sector_dirty(1u32)
+    let rebuilt_grow = sc.rebuild_dirty(m, ts)
+    assert rebuilt_grow == 2u32
+    assert sc.opaque.len() == init_len + 6u64
+    let dirty_grow = sc.take_dirty_ranges()
+    assert dirty_grow.len() == 1u64
+    assert dirty_grow[0].0 == PASS_OPAQUE
+    assert dirty_grow[0].1 == 0u32
+    assert dirty_grow[0].2 == sc.opaque.len().to_u32()
+}
+
+test "parallax sky, matched ROR caps, orphan ROR marker, camera_stack, and draw_ranges" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    let s0 = default_sector(0i16, 4i16, -16384i32, 0i32)
+    s0.ceiling_stat = CSTAT_SEC_PARALLAX
+    sectors.push(s0)
+    let s1 = default_sector(4i16, 4i16, -32768i32, -16384i32)
+    sectors.push(s1)
+    let s2 = default_sector(8i16, 4i16, -16384i32, 0i32)
+    sectors.push(s2)
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    walls.push(default_wall(2048i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(3072i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(3072i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(2048i32, 1024i32, 4i16, -1i16, -1i16, 0u16))
+
+    walls.push(default_wall(4096i32, 0i32, 9i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(5120i32, 0i32, 10i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(5120i32, 1024i32, 11i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(4096i32, 1024i32, 8i16, -1i16, -1i16, 0u16))
+
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    let up = default_sprite(512i32, 512i32, 0i32, CSTAT_SPR_INVISIBLE, 0i16, 0i16)
+    up.lotag = MARKER_UP_STACK
+    up.extra = 1i16
+    sprites.push(up)
+    let low = default_sprite(2560i32, 512i32, -32768i32, CSTAT_SPR_INVISIBLE, 0i16, 1i16)
+    low.lotag = MARKER_LOW_STACK
+    low.extra = 2i16
+    sprites.push(low)
+    let orphan = default_sprite(4608i32, 512i32, 0i32, CSTAT_SPR_INVISIBLE, 0i16, 2i16)
+    orphan.lotag = MARKER_UP_STACK
+    orphan.extra = 3i16
+    sprites.push(orphan)
+
+    let m = make_map(move sectors, move walls, move sprites)
+    m.x_sprites.push(formats.XSprite {
+        reference: -1i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
+        trigger_on: 0u32, trigger_off: 0u32, data1: 0i32, data2: 0i32, data3: 0i32, data4: 0u32,
+    })
+    m.x_sprites.push(formats.XSprite {
+        reference: 0i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
+        trigger_on: 0u32, trigger_off: 0u32, data1: 7i32, data2: 0i32, data3: 0i32, data4: 0u32,
+    })
+    m.x_sprites.push(formats.XSprite {
+        reference: 1i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
+        trigger_on: 0u32, trigger_off: 0u32, data1: 7i32, data2: 0i32, data3: 0i32, data4: 0u32,
+    })
+    m.x_sprites.push(formats.XSprite {
+        reference: 2i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
+        trigger_on: 0u32, trigger_off: 0u32, data1: 99i32, data2: 0i32, data3: 0i32, data4: 0u32,
+    })
+
+    let sc = build_scene(m, ts)
+    assert sc.sky.len() == 6u64
+    assert sc.ror_cap.len() == 12u64
+    assert sc.sector_chunks[0].opaque.count == 24u32
+    assert sc.sector_chunks[0].ror_cap.count == 6u32
+    assert sc.sector_chunks[0].sky.count == 6u32
+    assert sc.sector_chunks[1].opaque.count == 30u32
+    assert sc.sector_chunks[1].ror_cap.count == 6u32
+    assert sc.sector_chunks[2].opaque.count == 36u32
+    assert sc.sector_chunks[2].ror_cap.count == 0u32
+    assert sc.ror_links.len() == 2u64
+
+    assert sc.camera_stack(0i32) == 0i32
+    assert sc.camera_stack(1i32) == 1i32
+    assert sc.camera_stack(2i32) == 2i32
+    assert sc.camera_stack(-1i32) == -1i32
+    assert sc.camera_stack(3i32) == -1i32
+
+    let prev_stack = 0u32
+    let op_cursor = 0u32
+    let rc_cursor = 0u32
+    let sk_cursor = 0u32
+    for dr in sc.draw_ranges {
+        assert dr.stack_id >= prev_stack
+        prev_stack = dr.stack_id
+        assert dr.count_vert > 0u32
+        if dr.pass == PASS_OPAQUE {
+            assert dr.start_vert == op_cursor
+            op_cursor = op_cursor + dr.count_vert
+        } else if dr.pass == PASS_ROR_CAP {
+            assert dr.start_vert == rc_cursor
+            rc_cursor = rc_cursor + dr.count_vert
+        } else if dr.pass == PASS_SKY {
+            assert dr.start_vert == sk_cursor
+            sk_cursor = sk_cursor + dr.count_vert
+        }
+    }
+    assert op_cursor == sc.opaque.len().to_u32()
+    assert rc_cursor == sc.ror_cap.len().to_u32()
+    assert sk_cursor == sc.sky.len().to_u32()
+}
+
+test "plane_uv handles align, swapxy, xflip, yflip, double smoosh, and sloped scaling" {
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(100i32, 200i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1124i32, 200i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1124i32, 1224i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(100i32, 1224i32, 0i16, -1i16, -1i16, 0u16))
+    let m = make_map(move sectors, move walls, Vec.new())
+    let sec = m.sectors[0]
+
+    let base = plane_uv(m, sec, 0u16, 0i16, 0u8, 0u8, 1024i32, 512i32, 64.0f32, 64.0f32)
+    assert approx_eq(base.0, 1.0f32, 1e-5f32)
+    assert approx_eq(base.1, -0.5f32, 1e-5f32)
+
+    let exp_uv = plane_uv(m, sec, CSTAT_SEC_EXPAND, 0i16, 0u8, 0u8, 1024i32, 512i32, 64.0f32, 64.0f32)
+    assert approx_eq(exp_uv.0, 2.0f32, 1e-5f32)
+    assert approx_eq(exp_uv.1, -1.0f32, 1e-5f32)
+
+    let swapped = plane_uv(m, sec, CSTAT_SEC_SWAPXY, 0i16, 0u8, 0u8, 1024i32, 512i32, 64.0f32, 64.0f32)
+    assert approx_eq(swapped.0, base.1, 1e-5f32)
+    assert approx_eq(swapped.1, base.0, 1e-5f32)
+
+    let flipped = plane_uv(m, sec, CSTAT_SEC_XFLIP | CSTAT_SEC_YFLIP, 0i16, 0u8, 0u8, 1024i32, 512i32, 64.0f32, 64.0f32)
+    assert approx_eq(flipped.0, -base.0, 1e-5f32)
+    assert approx_eq(flipped.1, -base.1, 1e-5f32)
+
+    let aligned = plane_uv(m, sec, CSTAT_SEC_REL_ALIGN, 0i16, 0u8, 0u8, 1124i32, 1224i32, 64.0f32, 64.0f32)
+    assert approx_eq(aligned.0, 1.0f32, 1e-5f32)
+    assert approx_eq(aligned.1, 1.0f32, 1e-5f32)
+
+    let sloped = plane_uv(m, sec, CSTAT_SEC_SLOPED | CSTAT_SEC_REL_ALIGN, 4096i16, 0u8, 128u8, 1124i32, 1224i32, 64.0f32, 64.0f32)
+    let sf = std.f32.sqrt(2.0f32)
+    assert approx_eq(sloped.0, 1.0f32, 1e-5f32)
+    assert approx_eq(sloped.1, sf + 0.5f32, 1e-5f32)
+
+    let sloped_sw = plane_uv(m, sec, CSTAT_SEC_SLOPED | CSTAT_SEC_REL_ALIGN | CSTAT_SEC_SWAPXY, 4096i16, 128u8, 0u8, 1124i32, 1224i32, 64.0f32, 64.0f32)
+    assert approx_eq(sloped_sw.0, sf + 0.5f32, 1e-5f32)
+    assert approx_eq(sloped_sw.1, 1.0f32, 1e-5f32)
+}
+
+test "sprites sort translucent back-to-front, have valid ONE_SIDED normals, and respect stack_filter" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    sectors.push(default_sector(4i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(2048i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(3072i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(3072i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(2048i32, 1024i32, 4i16, -1i16, -1i16, 0u16))
+
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    let wall_sp = default_sprite(512i32, 512i32, 0i32, CSTAT_SPR_ALIGN_WALL | CSTAT_SPR_ONE_SIDED, 0i16, 0i16)
+    wall_sp.ang = 0i16
+    sprites.push(wall_sp)
+    let floor_sp = default_sprite(512i32, 512i32, 0i32, CSTAT_SPR_ALIGN_FLOOR | CSTAT_SPR_ONE_SIDED, 0i16, 0i16)
+    floor_sp.ang = 0i16
+    sprites.push(floor_sp)
+    let tr_near = default_sprite(128i32, 0i32, 0i32, CSTAT_SPR_TRANSLUCENT | CSTAT_SPR_ONE_SIDED | CSTAT_SPR_ALIGN_WALL, 0i16, 0i16)
+    sprites.push(tr_near)
+    let tr_far = default_sprite(896i32, 0i32, 0i32, CSTAT_SPR_TRANSLUCENT | CSTAT_SPR_ONE_SIDED | CSTAT_SPR_ALIGN_WALL, 0i16, 0i16)
+    sprites.push(tr_far)
+    let sec1_sp = default_sprite(2560i32, 512i32, 0i32, CSTAT_SPR_ALIGN_WALL | CSTAT_SPR_ONE_SIDED, 0i16, 1i16)
+    sprites.push(sec1_sp)
+
+    let m = make_map(move sectors, move walls, move sprites)
+    let stack_arr: Vec<u16> = Vec.new()
+    stack_arr.push(0u16)
+    stack_arr.push(1u16)
+
+    let verts: Vec<SceneVertex> = Vec.new()
+    let counts0 = build_sprite_quads(m, ts, stack_arr.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert counts0.opaque_verts == 12u32
+    assert counts0.trans_verts == 12u32
+
+    let wn = tri_normal(verts[0].pos, verts[1].pos, verts[2].pos)
+    assert wn[0] > 0.0f32
+    assert approx_eq(wn[1], 0.0f32, 1e-4f32)
+    assert approx_eq(wn[2], 0.0f32, 1e-4f32)
+
+    let fn0 = tri_normal(verts[6].pos, verts[7].pos, verts[8].pos)
+    assert fn0[1] > 0.0f32
+    assert approx_eq(fn0[0], 0.0f32, 1e-4f32)
+    assert approx_eq(fn0[2], 0.0f32, 1e-4f32)
+
+    let first_tr_x = verts[12].pos[0]
+    let second_tr_x = verts[18].pos[0]
+    assert first_tr_x > second_tr_x
+
+    let counts1 = build_sprite_quads(m, ts, stack_arr.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1i32, mut verts)
+    assert counts1.opaque_verts == 6u32
+    assert counts1.trans_verts == 0u32
+}

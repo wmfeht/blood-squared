@@ -515,7 +515,6 @@ pub fn triangulate_loops(raw_loops: Vec<Vec<Pt2i>>) -> Vec<Tri2i> {
             }
         }
 
-        // Insertion sort holes descending by rightmost X so inner bridges never cross unbridged holes.
         let nh = hole_indices.len()
         for a in 0u64..nh {
             let max_pos = a

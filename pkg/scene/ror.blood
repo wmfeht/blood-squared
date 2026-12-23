@@ -201,11 +201,9 @@ pub fn build_ror_partition(map: formats.BloodMap) -> RorPartition {
         if sp.lotag == MARKER_UP_STACK {
             let sz = get_floor_z_of_slope(map, si, sp.x, sp.y)
             ups.push(RorMarker { sec_idx: si, x: sp.x, y: sp.y, snap_z: sz, data1: data1 })
-            is_up_stack_sec[si] = true
         } else {
             let sz = get_ceil_z_of_slope(map, si, sp.x, sp.y)
             lows.push(RorMarker { sec_idx: si, x: sp.x, y: sp.y, snap_z: sz, data1: data1 })
-            is_low_stack_sec[si] = true
         }
     }
 
@@ -236,6 +234,11 @@ pub fn build_ror_partition(map: formats.BloodMap) -> RorPartition {
                 break
             }
         }
+    }
+
+    for p in pairs {
+        is_up_stack_sec[p.up_sec] = true
+        is_low_stack_sec[p.low_sec] = true
     }
 
     let next_stack: u32 = 0u32
