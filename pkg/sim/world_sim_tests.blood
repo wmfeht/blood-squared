@@ -208,3 +208,39 @@ test "sector_fx wave table and real E1M1 panning/lighting/drag" {
         assert saw_shade_change
     }
 }
+
+test "thrown impact TNT does not self-collide on tick 1 and explodes on floor/wall impact" {
+    let w = make_box_world(-32768i32, 0i32)
+    let tnt = spawn_tnt_actor(mut w, 512i32, 1024i32, -16384i32, 128i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id, 90u16, true)
+    let ti = tnt.index.to_u64()
+    assert (w.actors.cstat[ti] & CSTAT_SPR_BLOCK_HITSCAN) != 0u16
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    for _tick in 0u32..3u32 {
+        cmds.clear()
+        step_armed_things(mut w, mut cmds)
+        assert cmds.len() == 0u64
+        assert (w.actors.cstat[ti] & CSTAT_SPR_BLOCK_HITSCAN) != 0u16
+    }
+    assert w.actors.pos_x[ti] > 512i32
+
+    let hit_explode = false
+    for _tick in 0u32..60u32 {
+        cmds.clear()
+        step_armed_things(mut w, mut cmds)
+        for cmd in cmds {
+            match cmd {
+                .ExplodeSprite { target, .. } => {
+                    if target.index == tnt.index {
+                        hit_explode = true
+                    }
+                }
+                _ => {}
+            }
+        }
+        if hit_explode {
+            break
+        }
+    }
+    assert hit_explode
+}

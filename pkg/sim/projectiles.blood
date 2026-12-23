@@ -480,7 +480,10 @@ pub fn step_armed_things(mut world: World, mut cmds: Vec<WorldCmd>) {
         let sect = world.actors.sect[ai]
         let rad = world.actors.clipdist[ai].to_i32() << 2i32
 
+        let bak_cstat = world.actors.cstat[ai]
+        world.actors.cstat[ai] = bak_cstat & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
         let cm = clip_move_masked(world, ox, oy, oz, vx, vy, sect, rad, 0i32, 512i32, 1u32, owner, CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)
+        world.actors.cstat[ai] = bak_cstat
         let nz = oz + (vz >> 8i32)
         let zr = get_z_range(world, cm.x, cm.y, nz, cm.sect, rad)
         let hit_surface = cm.hit_type == HIT_WALL || cm.hit_type == HIT_SPRITE
