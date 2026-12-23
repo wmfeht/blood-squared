@@ -356,7 +356,7 @@ Replace NBlood's `AISTATE*` function pointers with flat `enum AiState` stored pe
 - **Sight & Hearing (`aiThinkTarget`, `ai.cpp:1273-1310`):**
   - Check `Chance(alertChance)` (`32768 = 50%`), player alive & not invisible.
   - Horizontal distance `nDist = approxDist(dx, dy)`. Reject if `nDist > seeDist && nDist > hearDist`.
-  - **`cansee` runs BEFORE both sight-cone and `hearDist` checks** (reuses `raycast_world` wall/slope check without hitting sprites).
+  - **`cansee` runs BEFORE both sight-cone and `hearDist` checks** (reuses `raycast_world` wall/slope check without hitting sprites — requires adding a `skip_sprites: bool` parameter or geometry-only helper in `pkg/sim/raycast.blood`, since current `raycast_world` always tests sprites!).
   - *NBlood quirk:* `aiThinkTarget` itself does **NOT** check `dudeDeaf`/`dudeGuard`/`dudeAmbush` (those flags are handled by callers/activation paths; `E1M1` has `0` dudes with any of those flags set anyway).
   - If `nDist < seeDist && abs(deltaAngle) <= periphery` → lock `target = player` & activate.
   - Else if `nDist < hearDist` (or alerted by player weapon fire via `aiAlertRadius`) → set `target_x/y/z` & activate.
@@ -368,7 +368,7 @@ Replace NBlood's `AISTATE*` function pointers with flat `enum AiState` stored pe
   - `205` starts in `ZombieEIdle` (`+12` `ZOMB1I2`), hears player within `hearDist = 5120`, plays SFX `1100` (`AZOMRISE`), transitions to `ZombieEUp` (`+9`, `180` tics) → `ZombieEUp2` (`+0`, `entryEZombie` sets `kind = 203` and **`flags |= 1` (`kPhysMove`)** — NOT `CSTAT_SPR_BLOCK`! Set `CSTAT_SPR_BLOCK` at spawn/emerge if missing for blocking semantics) → `ZombieASearch` (`+8`).
   - `203` states: `ZombieAIdle` (`+0`) → `ZombieAChase` (`+8`) / `ZombieAPonder` (`+0`) / `ZombieAGoto` (`+8`, `1800` tics) / `ZombieASearch` (`+8`, `1800` tics) → `ZombieAHack` (`+6`, `80` tics, `cb=ZombieHack`) → `ZombieARecoil` (`+5`) / `ZombieARecoil2` (`+1`, `360` tics → `ZombieAStand` `+11` SFX `1102`).
   - Attack condition: `nDist < 0x400` (`1,024`) and `abs(deltaAngle) < 85`.
-  - `ZombieHack` callback: `kVectorAxe` (`vec[10]`, **`dmg=18<<4 = 288`**, `maxDist=1024`), SFX `1101` (`AZOMSWIP`). Alert/roam/pain/death SFX: `1103..1109`.
+  - `ZombieHack` callback: `kVectorAxe` (`vec[10]`, **`dmg=18<<4 = 288`**, `maxDist=1024`), SFX `1101` (`AZOMSWIP`). **Guard `!actors.is_live(target)`** (returning early): vanilla `HackSeqCallback` (`aizomba.cpp:77-78`) indexes `sprite[target]` with no `target == -1` guard. Alert/roam/pain/death SFX: `1103..1109`.
 - **`219` Bat (`aibat.cpp:54-100, 195-215, 318`):**
   - Flying enemy at player eye Z (`MoveFly`/`MoveSwoop` vertical steering). Attack at `nDist < 0x200` (`512`) and `abs(height2 - height) < 0x2000`.
   - `BatBite` callback: `kVectorBatBite` (`vec[6]`, **`dmg=4<<4 = 64`**, `maxDist=921`). **Guard `target == SPRITE_NONE` (`-1`):** transition back to `BatSearch` per NBlood's workaround at `aibat.cpp:84-88`. SFX: `2000..2005`.
@@ -430,9 +430,10 @@ if pool > 0i32 {
 At `pool = 0`: `0%` absorbed. At `pool = 1600` (`100` armor): `~56%` absorbed. At `pool = 3200` (`200` armor): **`87.5%` absorbed**.
 
 **Existing Phase 2 Bugs in `pkg/sim` That Wave 3b MUST Fix:**
+- **`STAT_*` constants (`pkg/sim/types.blood:26`):** Rename nonexistent **`STAT_FLESH: u8 = 2u8`** → **`STAT_EXPLOSION: u8 = 2u8`** (matching `common_game.h:155`: `kStatExplosion = 2`) and add **`STAT_TRAPS: u8 = 11u8`** (`common_game.h:164`: `kStatTraps = 11`).
 - **`DMG_*` constants (`pkg/sim/types.blood:127-130`) are misaligned with NBlood `DAMAGE_TYPE`:** Currently `DMG_PIERCE = 4` (collides with `kDamageDrown = 4`!) and `DMG_FLAME = 5` (collides with `kDamageSpirit = 5`, which would wrongly drain **Spirit** armor `armor[2]` instead of **Fire** armor `armor[1]`!). Replace with exact NBlood enum: `DMG_FALL = 0`, `DMG_BURN = 1`, `DMG_BULLET = 2`, `DMG_EXPLODE = 3`, `DMG_DROWN = 4`, `DMG_SPIRIT = 5`, `DMG_TESLA = 6`. Audit all callers (`pkg/sim/weapons.blood:95, 132, 208, 597`, `pkg/sim/motion.blood:739, 745, 757, 762, 975`).
 - **`ITEM_*` constants (`pkg/sim/types.blood:116-118`) are swapped:** Currently `ITEM_LIFE_ESSENCE = 107` and `ITEM_FIRST_AID = 109`! Fix to `ITEM_DOCTOR_BAG = 107`, `ITEM_MED_POUCH = 108`, `ITEM_LIFE_ESSENCE = 109`, `ITEM_LIFE_SEED = 110`.
-- **Outdated pickup amounts/caps (`pkg/sim/triggers.blood:900-967`):** Current code grants `+4` shells for Shotgun `41` (should be `+8`) and Box `68` (should be `+15`; add `67` Few = `+4`), `+8` flares for Flare Gun `43` (should be `+9`), `+320` / cap `3200` for `107`, `+320` / cap `1600` for `108`, `+800` / cap `1600` for `109`. Move and correct all pickup logic into `pkg/sim/items.blood`.
+- **Outdated pickup amounts/caps (`pkg/sim/triggers.blood:900-967`):** Current code grants `+4` shells for Shotgun `41` (should be `+8`) and Box `68` (should be `+15`; add `67` Few = `+4`), `+8` flares for Flare Gun `43` (should be `+9`), `+320` / cap `3200` for `107`, `+320` / cap `1600` for `108`, `+800` / cap `1600` for `109`, and sets `world.player.hp = 3200i32` directly for `ITEM_LIFE_SEED (110)` instead of `clip_range_i32(world.player.hp + 1600i32, 0i32, 3200i32)` (`player.cpp:82`: `{ -1, 0, 100, 200 }`). Move and correct all pickup logic into `pkg/sim/items.blood`.
 
 ### 5.2 Complete `E1M1` Pickup Table (`actor.cpp:1147-1430`, `player.cpp:71-111, 160-173, 1242-1435`)
 
@@ -444,15 +445,17 @@ At `pool = 0`: `0%` absorbed. At `pool = 1600` (`100` armor): `~56%` absorbed. A
 | `68` | Box of Shells | `+15` shells (`ammo[2]`, max `100`) | `782` | |
 | `76` | Flares | `+8` flares (`ammo[1]`, max `100`) | `782` | `spr=91,388` fire `tx=2` secret! |
 | `100..106` | Keys (`100` Skull, `103` Dagger) | `keys_mask \|= 1 << (lotag - 100)` | `781` | Reject if already held |
-| `107` | Doctor's Bag | Heal `+100` HP (cap `100`) — Phase 3 immediate heal or pack | `780` | Pack slot in vanilla |
-| `108` | Medicine Pouch | Heal `+50` HP (cap `100`) | `780` | |
-| `109` | Life Essence | Heal `+20` HP (cap `100`) | `780` | Drops from `spr=200,226,401` |
-| `110` | Life Seed | Heal `+100` HP (cap **`200`**) | `780` | Secret `sec=88` |
+| `107` | Doctor's Bag | Heal `+100` HP (cap `100`) — Phase 3 immediate heal (`packAddItem` in vanilla) | `780`\* | Pack slot in vanilla |
+| `108` | Medicine Pouch | Heal `+50` HP (cap `100`) | `780`\* | |
+| `109` | Life Essence | Heal `+20` HP (cap `100`) | `780`\* | Drops from `spr=200,226,401` |
+| `110` | Life Seed | Heal `+100` HP (cap **`200`**) | `780`\* | Secret `sec=88` |
 | `141` | Body Armor | `armor[0] += 1600` (cap `1600`) | `779` | `spr=225, 316` |
 | `142` | Fire Armor | `armor[1] += 1600` (cap `1600`) | `779` | `spr=376` |
 | `144` | Super Armor | All 3 pools `+3200` (cap `3200`) | `779` | `spr=22` (BB/Coop) |
 | `117/125` | Guns Akimbo / Beast Vision | Powerup timer `3600` tics (stub toast + `tx=2` secret trigger!) | `776` | `spr=331` fires `tx=2` secret! |
 | `42/46/60..65/70/72/79` | Deferred-weapon pickups | Grant ammo/message gracefully (`pickup` toast, fire `XSprite.Pickup` if set) | `782`/`777` | Full weapon firing deferred |
+
+*(\*NBlood note: `PickupItem` at `player.cpp:1285-1300` returns `1` early for `108`/`109`/`110` **without** playing `SFX 780`, and `107` delegates to `packAddItem`. Wave 3b intentionally plays `SFX 780` (`PICKHEAL`, verified present in `SOUNDS.RFF`) for immediate audio feedback on heal pickups — omit it if strict vanilla silence is desired.)*
 
 **On every successful pickup:**
 1. If `xsp.pickup` is set, fire `trTriggerSprite(..., kCmdSpritePickup)` (triggers secrets `spr=91, 388, 331`!).
@@ -469,10 +472,10 @@ Verified from `NBlood/source/blood/src/actor.cpp:2268-2355, 2635-2677, 2716-2785
 | `0` | `kExplosionSmall` (TNT stick) | `40` | `10` | `10` | `75` | `450` | `0` | `60` | `80` | `40` |
 | `1` | `kExplosionStandard` (TNT bundle / **`459` Exploder**) | `80` | `20` | `10` | `150` | `900` | `0` | `60` | `160` | `60` |
 | `2` | `kExplosionLarge` (**`400` TNT Barrel**) | `120` | `40` | `15` | `225` | `1350` | `0` | `60` | `240` | `80` |
-| `3` | `kExplosionFire1` | `80` | `5` | `10` | `120` | `20` | `10` | `60` | `0` | `40` |
+| `3` | `kExplosionFireball` | `80` | `5` | `10` | `120` | `20` | `10` | `60` | `0` | `40` |
 | `4` | `kExplosionSpray` | `120` | `10` | `10` | `180` | `40` | `10` | `60` | `0` | `80` |
-| `5` | `kExplosionFire2` | `160` | `15` | `10` | `240` | `60` | `10` | `60` | `0` | `120` |
-| `6` | `kExplosionFireball` | `40` | `20` | `10` | `120` | `0` | `10` | `30` | `60` | `40` |
+| `5` | `kExplosion5` | `160` | `15` | `10` | `240` | `60` | `10` | `60` | `0` | `120` |
+| `6` | `kExplosion6` | `40` | `20` | `10` | `120` | `0` | `10` | `30` | `60` | `40` |
 | `7` | `kExplosionNapalm` | `80` | `20` | `10` | `150` | `800` | `5` | `60` | `160` | `60` |
 
 **Two Distinct Damage Mechanisms (do NOT conflate!):**
@@ -488,6 +491,7 @@ Verified from `NBlood/source/blood/src/actor.cpp:2268-2355, 2635-2677, 2716-2785
        ```
        Applies velocity impulse scaled by `size / mass` (if `kPhysMove`), then calls `actDamageSprite(..., kDamageExplode, concuss_dmg)`.
      - **Shake/flash:** Adds `divscale16(data2, (dx>>4)^2 + (dy>>4)^2 + (dz>>8)^2 + 0x40000)` to player `flickerEffect` (`actor.cpp:5630-5641`).
+   - **Tick decay & despawn (`actor.cpp:5702-5711`):** Decrement `data1`, `data2`, and `data3` by **`kTicsPerFrame` (`4`)** per `30 Hz` tick (clamped `>= 0`). Despawn/free the explosion sprite **only when `data1 == 0 && data2 == 0 && data3 == 0 && seq_done`** (`seqGetStatus < 0`).
 2. **`actRadiusDamage` (`actor.cpp:2716-2785`):** Separate **linear** falloff helper (`baseDmg + ((nDist - dist) * distDmg) / nDist`, shifted `<< 4`) used by special weapons/effects (NOT by `actExplodeSprite`!).
 
 - **Chain reactions & `E1M1` props:**
@@ -609,7 +613,7 @@ Six existing code files are at or near the 1,000-line hard cap and **must** be s
 
 | Current File (LOC) | Phase 3 Split Modules | Target LOC Each |
 |---|---|---:|
-| `pkg/sim/types.blood` (`896`) | `constants.blood` (stat/cmd/item/sfx/qav/dude IDs — **fix swapped `ITEM_*` & misaligned `DMG_*`!**) + `wire.blood` (`QavQuad`, `AudioEvent`, `HudSnapshot` `80` B, LE writers) + `types.blood` (`ActorStore` + AI/burn fields, `World`, `PlayerState`, `Rng`, `SimAssets`) | `~260` + `~180` + `~540` |
+| `pkg/sim/types.blood` (`896`) | `constants.blood` (stat/cmd/item/sfx/qav/dude IDs — **rename `STAT_FLESH`→`STAT_EXPLOSION`, add `STAT_TRAPS`, fix swapped `ITEM_*` & misaligned `DMG_*`!**) + `wire.blood` (`QavQuad`, `AudioEvent`, `HudSnapshot` `80` B, LE writers) + `types.blood` (`ActorStore` + AI/burn fields, `World`, `PlayerState`, `Rng`, `SimAssets`) | `~260` + `~180` + `~540` |
 | `pkg/sim/collision.blood` (`947`) | `math.blood` (trig/fixed-point/`approx_dist`/`mulscale`) + `collision.blood` (`inside`, `update_sector`, `get_z_range`, `clip_move`) + `player.blood` (`step_player`, `POSTURE`, `armor`, flashes, `check_link`) | `~180` + `~480` + `~420` |
 | `pkg/sim/motion.blood` (`988`) | `motion.blood` (`trInit`, `DragPoint`, `600/602/614/616/617/604`) + `motion_ops.blood` (`TranslateSector`, `RotatePoint`, `ZTranslateSector`, crush/bounce) | `~540` + `~480` |
 | `pkg/sim/triggers.blood` (`967`) | `triggers.blood` (`eventq`, `rx` buckets, `Set*State`, `ev_post`/`ev_kill`) + `trigger_ops.blood` (switches `20/21/22`, `kWallGib`, locked/key checks, `handle_fire_event`) | `~500` + `~520` |
@@ -631,7 +635,7 @@ Every `.blood` and `.js` file in the repo will remain comfortably **`<= 650` lin
 | Wave | Branch | Parallel? | Exact File Ownership | Deliverables |
 |---|---|---|---|---|
 | **Wave 3a** | `feat/formats-sounds` | **Yes** (with 3b) | `pkg/formats/sound.blood`, `pkg/formats/sound_tests.blood` | `SoundBank`, `SfxHeader`, `snd_get_rate`, 8-byte/NUL `rawName` cap, graceful `NotFound` for `14` dangling refs, unit + real `SOUNDS.RFF` tests. |
-| **Wave 3b** | `feat/sim-ai` | **Yes** (with 3a) | `pkg/sim/{constants,wire,types,math,collision,player,motion,motion_ops,triggers,trigger_ops,seq_runtime,ai,ai_dudes,explosions,items,weapons,world}.blood`, `pkg/sim/*_tests.blood` | Proactive splits (§7), `SimAssets` `131` `SEQ` loader, `AiState` FSMs (`202/203/205/219/220/240/241`), `lS`/`lB`/`lC`/`lSkill` spawn filter, key drops (`544`/`546`), 3-pool `armorData[5]`, full `E1M1` pickups, `explodeInfo` chains, `HudSnapshot` `80` B flashes/pal. |
+| **Wave 3b** | `feat/sim-ai` | **Yes** (with 3a) | `pkg/sim/{constants,wire,types,math,collision,player,motion,motion_ops,triggers,trigger_ops,raycast,seq_runtime,ai,ai_dudes,explosions,items,weapons,world}.blood`, `pkg/sim/*_tests.blood` | Proactive splits (§7), `raycast.blood` `skip_sprites` helper for `cansee`, `SimAssets` `131` `SEQ` loader, `AiState` FSMs (`202/203/205/219/220/240/241`), `lS`/`lB`/`lC`/`lSkill` spawn filter, key drops (`544`/`546`), 3-pool `armorData[5]`, full `E1M1` pickups, `explodeInfo` chains, `HudSnapshot` `80` B flashes/pal. |
 | **Wave 3c** | `feat/phase3-play` | **No** (after 3a+3b) | `pkg/wasm/{exports,sound_exports,sim_exports}.blood`, `pkg/wasm/exports_tests.blood`, `web/{asset_loader,audio,hud,gl_qav,gl_renderer,gl_shaders,wasm_buffers,wasm_client,play_loop,host,index.html}`, `web/e2e_wasm_test.mjs` | `3` new `b2_*` exports (`31` total), `80` B `HudSnapshot`, 3 Wave 2c R2 hardening fixes (§1.1), `web/audio.js`, `web/hud.js` (with `MAX_UI_QUADS = 96` + UV crop), dual-sign screen tint pass, JS splits (§7). *(`web/idb.js` already stores arbitrary `{ name, ... }` records with `keyPath: "name"` and needs NO changes!)* |
 
 ### 8.2 Verification Gates
