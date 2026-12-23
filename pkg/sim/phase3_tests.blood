@@ -263,7 +263,6 @@ test "real E1M1 cultist spr=544 drops Skull Key 100 on death" {
         assert w.actors.alive[544]
         let cx = w.actors.pos_x[544]
         let cy = w.actors.pos_y[544]
-        let before_len = w.actors.len()
         let cmds: Vec<WorldCmd> = Vec.new()
         let c_id = SpriteId { index: 544u16, gen: w.actors.gen[544] }
         cmds.push(WorldCmd.DamageActor { target: c_id, dmg: 2000i32, dmg_type: DMG_BULLET, causer: w.player.sprite_id })
@@ -279,7 +278,6 @@ test "real E1M1 cultist spr=544 drops Skull Key 100 on death" {
                 }
             }
         }
-        let _bl = before_len
         assert saw_skull
     }
 }
@@ -392,15 +390,34 @@ test "cultist normalized spread hits near and far and skips allied cultists" {
     xsp.push(formats.empty_xsprite())
     let w = World.from_map_skill(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp), 4u8, GAME_SINGLE_PLAYER)
 
-    let shooter = w.actors.spawn(512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
-    let ally = w.actors.spawn(1512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let shooter = w.actors.spawn(512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0100u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let ally = w.actors.spawn(1512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0100u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
     let si = shooter.index.to_u64()
+    w.actors.tile_h[si] = 100u16
+    w.actors.tile_h[ally.index.to_u64()] = 100u16
+
+    // Verify direct hitscan ray hits ally cleanly before checking ally-skip.
+    let oz = -dude_eye_above(w, si)
+    let h_ally = raycast_world(w, 512i32, 2048i32, oz, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 4096.0f64, shooter, false)
+    assert h_ally.hit_type == HIT_SPRITE && h_ally.sprite_id == ally
 
     // Ally check: shooting an allied 202 emits no DamageActor commands.
     w.actors.target[si] = ally
     let cmds: Vec<WorldCmd> = Vec.new()
     seq_cb_cultist_shot(mut w, shooter, mut cmds)
     assert cmds.len() == 0u64
+
+    // YCENTER cylinder check: lower half hits, upper overshoot misses.
+    let yc = w.actors.spawn(1512i32, 3000i32, -8000i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_TNT_BARREL, 907i16, 0x0180u16, 0i8, 0u8, 32u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 400i32)
+    w.actors.tile_h[yc.index.to_u64()] = 64u16
+    let spr_h = (64i32 * 40i32 * 4i32).to_f64()
+    let z_low = (-8000.0f64 + spr_h * 0.35f64).to_i32()
+    let z_hi = (-8000.0f64 - spr_h * 0.65f64).to_i32()
+    let h_low = raycast_world(w, 512i32, 3000i32, z_low, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 4096.0f64, shooter, false)
+    assert h_low.hit_type == HIT_SPRITE && h_low.sprite_id == yc
+    let h_hi = raycast_world(w, 512i32, 3000i32, z_hi, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 4096.0f64, shooter, false)
+    assert h_hi.hit_type != HIT_SPRITE
+    let _dyc = w.actors.despawn(yc)
 
     // Close range (dist=1000) hits player.
     w.player.x = 1512i32
