@@ -1,0 +1,51 @@
+namespace formats
+
+const PLU_BYTE_SIZE: u64 = 16384u64
+const PLU_SET_COUNT: u64 = 15u64
+const PLU_PACKED_SIZE: u64 = 245760u64
+
+fn plu_name(plu_id: u64) -> str {
+    match plu_id {
+        0u64 => "NORMAL",
+        1u64 => "SATURATE",
+        2u64 => "BEAST",
+        3u64 => "TOMMY",
+        4u64 => "SPIDER3",
+        5u64 => "GRAY",
+        6u64 => "GRAYISH",
+        7u64 => "SPIDER1",
+        8u64 => "SPIDER2",
+        9u64 => "FLAME",
+        10u64 => "COLD",
+        11u64 => "P1",
+        12u64 => "P2",
+        13u64 => "P3",
+        _ => "P4",
+    }
+}
+
+pub struct PluSet {
+    data: Vec<u8>,
+}
+
+pub fn PluSet.load_from_rff(rff: Rff) -> PluSet fails { FormatError } {
+    let packed: Vec<u8> = Vec.with_capacity(PLU_PACKED_SIZE)
+    for plu_id in 0u64..PLU_SET_COUNT {
+        let .Some(idx) = rff.lookup_name(plu_name(plu_id), "PLU") else {
+            fail .NotFound
+        }
+        let raw = rff.read_lump(idx)?
+        if raw.len() < PLU_BYTE_SIZE {
+            fail .Truncated
+        }
+        if raw.len() > PLU_BYTE_SIZE {
+            fail .Corrupt
+        }
+        packed.push_bytes(raw.view_of())
+    }
+    PluSet { data: move packed }
+}
+
+pub fn PluSet.as_bytes(p: PluSet) -> [u8] {
+    p.data.view_of()
+}

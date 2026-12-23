@@ -1,0 +1,88 @@
+namespace formats
+
+fn build_synthetic_tlu_rff(lump_size: u64, name: str, id: i32, include_lump: bool) -> Vec<u8> {
+    let count: u32 = if include_lump { 1u32 } else { 0u32 }
+    let payload: u64 = if include_lump { lump_size } else { 0u64 }
+    let dict_offset: u32 = (32u64 + payload).to_u32()
+
+    let rff: Vec<u8> = Vec.new()
+    rff.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    rff.push_u16_le(0x0200u16)
+    rff.push_u16_le(0u16)
+    rff.push_u32_le(dict_offset)
+    rff.push_u32_le(count)
+    for _i in 0u64..16u64 { rff.push_byte(0u8) }
+
+    if include_lump {
+        let buf: Vec<u8> = Vec.zeroed_u8(lump_size)
+        if lump_size > 0u64 {
+            buf[0] = 42u8
+            buf[lump_size - 1u64] = 99u8
+        }
+        rff.push_bytes(buf.view_of())
+
+        for _i in 0u64..16u64 { rff.push_byte(0u8) }
+        rff.push_u32_le(32u32)
+        rff.push_u32_le(lump_size.to_u32())
+        for _i in 0u64..8u64 { rff.push_byte(0u8) }
+        rff.push_byte(0u8)
+        rff.push_bytes([0x54u8, 0x4Cu8, 0x55u8])
+        let nb = std.bytes.of_str(name)
+        for i in 0u64..8u64 {
+            rff.push_byte(if i < nb.len() { nb[i] } else { 0u8 })
+        }
+        rff.push_u32_le(id.to_u32())
+    }
+    rff
+}
+
+test "trans_table loads exact 65536 bytes by name and id fallback" {
+    let raw_named = build_synthetic_tlu_rff(65536u64, "TRANS", 7i32, true)
+    let rff_named = Rff.parse(raw_named.view_of())?
+    let t1 = TransTable.load_from_rff(rff_named)?
+    let b1 = t1.as_bytes()
+    assert b1.len() == 65536u64
+    assert b1[0] == 42u8
+    assert b1[65535] == 99u8
+
+    let raw_id = build_synthetic_tlu_rff(65536u64, "ALT", 0i32, true)
+    let rff_id = Rff.parse(raw_id.view_of())?
+    let t2 = TransTable.load_from_rff(rff_id)?
+    assert t2.as_bytes().len() == 65536u64
+    assert t2.as_bytes()[0] == 42u8
+}
+
+test "trans_table rejects bad size and missing lump" {
+    let raw_short = build_synthetic_tlu_rff(65535u64, "TRANS", 0i32, true)
+    let rff_short = Rff.parse(raw_short.view_of())?
+    let e1 = try {
+        let _t = TransTable.load_from_rff(rff_short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e1
+
+    let raw_long = build_synthetic_tlu_rff(65537u64, "TRANS", 0i32, true)
+    let rff_long = Rff.parse(raw_long.view_of())?
+    let e2 = try {
+        let _t = TransTable.load_from_rff(rff_long)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+
+    let raw_missing = build_synthetic_tlu_rff(65536u64, "TRANS", 0i32, false)
+    let rff_missing = Rff.parse(raw_missing.view_of())?
+    let e3 = try {
+        let _t = TransTable.load_from_rff(rff_missing)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert e3
+}

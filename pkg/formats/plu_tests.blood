@@ -1,0 +1,104 @@
+namespace formats
+
+fn push_plu_rff_entry(mut rff: Vec<u8>, offset: u32, size: u32, name: str, id: i32) {
+    for _i in 0u64..16u64 { rff.push_byte(0u8) }
+    rff.push_u32_le(offset)
+    rff.push_u32_le(size)
+    for _i in 0u64..8u64 { rff.push_byte(0u8) }
+    rff.push_byte(0u8)
+    rff.push_bytes([0x50u8, 0x4Cu8, 0x55u8])
+    let nb = std.bytes.of_str(name)
+    for i in 0u64..8u64 {
+        rff.push_byte(if i < nb.len() { nb[i] } else { 0u8 })
+    }
+    rff.push_u32_le(id.to_u32())
+}
+
+fn build_synthetic_plu_rff(lump_size: u64, omit_idx: i32) -> Vec<u8> {
+    let names = [
+        "NORMAL", "SATURATE", "BEAST", "TOMMY", "SPIDER3",
+        "GRAY", "GRAYISH", "SPIDER1", "SPIDER2", "FLAME",
+        "COLD", "P1", "P2", "P3", "P4",
+    ]
+    let count: u64 = if omit_idx >= 0i32 { 14u64 } else { 15u64 }
+    let dict_offset: u32 = (32u64 + count * lump_size).to_u32()
+
+    let rff: Vec<u8> = Vec.new()
+    rff.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    rff.push_u16_le(0x0200u16)
+    rff.push_u16_le(0u16)
+    rff.push_u32_le(dict_offset)
+    rff.push_u32_le(count.to_u32())
+    for _i in 0u64..16u64 { rff.push_byte(0u8) }
+
+    for i in 0u64..15u64 {
+        if i.to_i32() == omit_idx {
+            continue
+        }
+        let buf: Vec<u8> = Vec.zeroed_u8(lump_size)
+        if lump_size > 0u64 {
+            buf[0] = (1u64 + i).to_u8()
+            buf[lump_size - 1u64] = (200u64 + i).to_u8()
+        }
+        rff.push_bytes(buf.view_of())
+    }
+
+    let cur_off: u64 = 32u64
+    for i in 0u64..15u64 {
+        if i.to_i32() == omit_idx {
+            continue
+        }
+        push_plu_rff_entry(mut rff, cur_off.to_u32(), lump_size.to_u32(), names[i], i.to_i32())
+        cur_off = cur_off + lump_size
+    }
+    rff
+}
+
+test "plu_set loads and packs all 15 lumps contiguously" {
+    let raw = build_synthetic_plu_rff(16384u64, -1i32)
+    let rff = Rff.parse(raw.view_of())?
+    let plus = PluSet.load_from_rff(rff)?
+    let bytes = plus.as_bytes()
+
+    assert bytes.len() == 245760u64
+    for i in 0u64..15u64 {
+        let start = i * 16384u64
+        assert bytes[start] == (1u64 + i).to_u8()
+        assert bytes[start + 16383u64] == (200u64 + i).to_u8()
+    }
+}
+
+test "plu_set rejects bad size and missing lump" {
+    let raw_short = build_synthetic_plu_rff(16383u64, -1i32)
+    let rff_short = Rff.parse(raw_short.view_of())?
+    let e1 = try {
+        let _p = PluSet.load_from_rff(rff_short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e1
+
+    let raw_long = build_synthetic_plu_rff(16385u64, -1i32)
+    let rff_long = Rff.parse(raw_long.view_of())?
+    let e2 = try {
+        let _p = PluSet.load_from_rff(rff_long)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+
+    let raw_missing = build_synthetic_plu_rff(16384u64, 9i32)
+    let rff_missing = Rff.parse(raw_missing.view_of())?
+    let e3 = try {
+        let _p = PluSet.load_from_rff(rff_missing)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert e3
+}

@@ -1,6 +1,30 @@
 namespace formats
 
 const MAX_ART_TILE_ID: u64 = 65536u64
+const MAX_I32_U64: u64 = 2147483647u64
+
+@derive(Copy, Eq)
+pub struct PicAnim {
+    pub num_frames: u8,
+    pub anim_type: u8,
+    pub x_ofs: i8,
+    pub y_ofs: i8,
+    pub anim_speed: u8,
+    pub extra: u8,
+}
+
+// Matches NBlood source/build/src/tiles.cpp:tileConvertAnimFormat;
+// shift counts stay u32 to work around BUG-002.
+pub fn decode_picanm(raw: u32) -> PicAnim {
+    PicAnim {
+        num_frames: (raw & 63u32).to_u8(),
+        anim_type: (raw & 192u32).to_u8(),
+        x_ofs: ((raw >> 8u32) & 255u32).to_u8().to_i8(),
+        y_ofs: ((raw >> 16u32) & 255u32).to_u8().to_i8(),
+        anim_speed: ((raw >> 24u32) & 15u32).to_u8(),
+        extra: ((raw >> 28u32) & 15u32).to_u8(),
+    }
+}
 
 @derive(Copy, Eq)
 struct TileEntry {
@@ -153,6 +177,10 @@ pub fn TileSet.tile_picanm(ts: TileSet, idx: u32) -> u32 {
     ts.tiles[i].picanm
 }
 
+pub fn TileSet.tile_picanm_decoded(ts: TileSet, idx: u32) -> PicAnim {
+    decode_picanm(ts.tile_picanm(idx))
+}
+
 pub fn TileSet.tile_pixels(ts: TileSet, idx: u32) -> [u8] {
     let i = idx.to_u64()
     if i >= ts.tiles.len() {
@@ -163,4 +191,33 @@ pub fn TileSet.tile_pixels(ts: TileSet, idx: u32) -> [u8] {
         return ts.pixels.view_range(0u64, 0u64)
     }
     ts.pixels.view_range(e.offset, e.offset + e.size)
+}
+
+pub fn TileSet.copy_tile_pixels_rowmajor(ts: TileSet, idx: u32, mut out: [u8]) -> i32 {
+    let i = idx.to_u64()
+    if i >= ts.tiles.len() {
+        return 0i32
+    }
+    let e = ts.tiles[i]
+    if e.size == 0u64 || e.width == 0u32 || e.height == 0u32 {
+        return 0i32
+    }
+    let w = e.width.to_u64()
+    let h = e.height.to_u64()
+    if h > MAX_I32_U64 / w {
+        return -2i32
+    }
+    let total = w * h
+    if out.len() < total {
+        return -1i32
+    }
+    let px = ts.pixels.view_range(e.offset, e.offset + e.size)
+    // Build ART stores pixels column-major (x * h + y); transpose to row-major (y * w + x).
+    for y in 0u64..h {
+        let row_base = y * w
+        for x in 0u64..w {
+            out[row_base + x] = px[x * h + y]
+        }
+    }
+    total.to_i32()
 }

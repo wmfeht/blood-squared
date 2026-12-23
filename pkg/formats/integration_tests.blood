@@ -92,3 +92,65 @@ test "real TILES000.ART loads tiles with valid dims and pixel lengths" {
         assert non_empty > 0u32
     }
 }
+
+test "real BLOOD.RFF loads PaletteSet, PluSet, and TransTable" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let rff = Rff.parse(rff_bytes.view_of())?
+
+        let pal0 = Palette.load_from_rff(rff)?
+        let ps = PaletteSet.load_from_rff(rff)?
+        assert PaletteSet.palette_count() == 5u64
+        let atlas = ps.rgba_atlas_bytes()
+        assert atlas.len() == 5120u64
+        assert ps.rgb_at(0u64, 0u8) == pal0.rgb_at(0u8)
+        assert ps.rgb_at(0u64, 1u8) == pal0.rgb_at(1u8)
+        for pal_id in 0u64..5u64 {
+            assert ps.rgb_at(pal_id, 255u8) == (0u8, 0u8, 0u8)
+            assert atlas[(pal_id * 256u64) * 4u64 + 3u64] == 255u8
+            assert atlas[(pal_id * 256u64 + 255u64) * 4u64 + 3u64] == 0u8
+        }
+
+        let plus = PluSet.load_from_rff(rff)?
+        assert plus.as_bytes().len() == 245760u64
+
+        let trans = TransTable.load_from_rff(rff)?
+        assert trans.as_bytes().len() == 65536u64
+    }
+}
+
+test "real TILES000.ART decodes PicAnim and transposes row-major pixels" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 16u64 * 1024u64 * 1024u64
+        let art_bytes = std.sys.Fs.read_regular_bounded("assets/TILES000.ART", max_bytes)?
+        let ts = TileSet.new()
+        let _loaded = ts.load_art(art_bytes.view_of())?
+
+        let checked: u32 = 0u32
+        for i in 0u32..ts.tile_count() {
+            let raw_anim = ts.tile_picanm(i)
+            let pa = ts.tile_picanm_decoded(i)
+            assert pa == decode_picanm(raw_anim)
+            assert pa.num_frames <= 63u8
+            assert pa.anim_speed <= 15u8
+            assert pa.extra <= 15u8
+
+            let dims = ts.tile_dims(i)
+            let w = dims.0.to_u64()
+            let h = dims.1.to_u64()
+            if w > 0u64 && h > 0u64 && checked < 16u32 {
+                let col = ts.tile_pixels(i)
+                let row: Vec<u8> = Vec.zeroed_u8(w * h)
+                let written = ts.copy_tile_pixels_rowmajor(i, mut row.view_of_mut())
+                assert written.to_u64() == w * h
+                assert row[0] == col[0]
+                assert row[w - 1u64] == col[(w - 1u64) * h]
+                assert row[(h - 1u64) * w] == col[h - 1u64]
+                assert row[w * h - 1u64] == col[w * h - 1u64]
+                checked = checked + 1u32
+            }
+        }
+        assert checked > 0u32
+    }
+}

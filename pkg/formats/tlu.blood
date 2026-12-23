@@ -1,0 +1,37 @@
+namespace formats
+
+const TLU_BYTE_SIZE: u64 = 65536u64
+
+pub struct TransTable {
+    data: Vec<u8>,
+}
+
+pub fn TransTable.from_bytes(bytes: [u8]) -> TransTable fails { FormatError } {
+    if bytes.len() < TLU_BYTE_SIZE {
+        fail .Truncated
+    }
+    if bytes.len() > TLU_BYTE_SIZE {
+        fail .Corrupt
+    }
+    let data: Vec<u8> = Vec.with_capacity(TLU_BYTE_SIZE)
+    data.push_bytes(bytes[0u64..TLU_BYTE_SIZE])
+    TransTable { data: move data }
+}
+
+pub fn TransTable.load_from_rff(rff: Rff) -> TransTable fails { FormatError } {
+    let idx = match rff.lookup_name("TRANS", "TLU") {
+        .Some(i) => i,
+        .None => {
+            let .Some(i) = rff.lookup_id(0i32, "TLU") else {
+                fail .NotFound
+            }
+            i
+        },
+    }
+    let raw = rff.read_lump(idx)?
+    TransTable.from_bytes(raw.view_of())?
+}
+
+pub fn TransTable.as_bytes(t: TransTable) -> [u8] {
+    t.data.view_of()
+}
