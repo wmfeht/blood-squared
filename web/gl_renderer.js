@@ -453,6 +453,7 @@ export function createGlRenderer(canvas) {
 
   function updateSectorFx(fxData) {
     if (disposed) return;
+    gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, sectorFxTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     if (fxData && fxData.bytes && fxData.count > 0) {
@@ -518,6 +519,8 @@ export function createGlRenderer(canvas) {
     }
     ensureFbo(targetW, targetH);
 
+    const useIdx = trans.ensure(fboWidth, fboHeight, fboDepthStencil);
+
     atlas.updateTileAnims(Math.floor(timeSec * 120));
     atlas.bindTextures();
     gl.activeTexture(gl.TEXTURE5);
@@ -530,7 +533,6 @@ export function createGlRenderer(canvas) {
     const viewProj = mat4Mul(proj, view);
     const noClip = [0, 0, 0, 0];
 
-    const useIdx = trans.ensure(fboWidth, fboHeight, fboDepthStencil);
     const activeMaskProg = useIdx ? trans.maskProg : maskProg;
     const activeMaskVpLoc = useIdx ? trans.maskViewProjLoc : maskViewProjLoc;
     const activeDepthClearProg = useIdx ? trans.depthClearProg : depthClearProg;

@@ -97,6 +97,8 @@ export function createGlTrans(gl) {
     if (fboIdx && fboIdxCopyFbo && curW === w && curH === h) return true;
     destroyTargets();
 
+    // Allocate and leave idxCopyTex on TEXTURE6 so other texture units are never clobbered.
+    gl.activeTexture(gl.TEXTURE6);
     idxTex = createNearestR8uiTex(gl, w, h);
     fboIdx = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fboIdx);
@@ -116,6 +118,7 @@ export function createGlTrans(gl) {
       supported = false;
       return false;
     }
+    gl.bindTexture(gl.TEXTURE_2D, idxCopyTex);
     curW = w;
     curH = h;
     return true;
