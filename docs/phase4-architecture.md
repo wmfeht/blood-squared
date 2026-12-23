@@ -38,7 +38,7 @@ Every record below was parsed directly from retail `BLOOD.RFF` → `E1M1.MAP` (`
 | `3` | Well Done | `10` | `6` | `9` | `0` | `15` | `40` | **`25`** |
 | `4` | Extra Crispy | `10` | `7` | `9` | `1` | `17` | `44` | **`26`** |
 
-6. **ALL `9` `E1M1` ambient SFX (`710`) have `loopStart = -1` in `SOUNDS.RFF`:** `asound.cpp:89` explicitly plays them looped via `FX_PlayLoopedRaw` — the engine must **force-loop** ambient channels regardless of `SfxHeader.loop_start`.
+6. **ALL `9` `E1M1` ambient SFX (`710`) have `loopStart = -1` in `SOUNDS.RFF`:** `asound.cpp:90` explicitly plays them looped via `FX_PlayLoopedRaw` — the engine must **force-loop** ambient channels regardless of `SfxHeader.loop_start`.
 7. **Flare collision bug confirmed in `pkg/sim/collision.blood:454`:** `clip_move_single` skips every sprite without `CSTAT_SPR_BLOCK (0x0001)`. Idle enemies in `E1M1` have `cstat = 0x0180` (`CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_YCENTER`) — **zero `CSTAT_SPR_BLOCK`!** So flares fly right through idle enemies and non-solid breakables (`0x01d0`/`0x0180`).
 8. **`SimAssets.qavs` capacity too small:** `pkg/sim/types.blood:525` allocates only **`64`** slots, whereas Tommygun (`64..73`), Napalm (`89..92, 120..124`), TNT (`16..24`), Prox (`25..29`), Remote (`30..40`), and Spray Can (`4..15`) require up to index **`124`** (expand to **`128`**).
 9. **5-way directional sprites exist on ALL `E1M1` enemies** (`picanm.extra & 7 == 1`): Zombie Axe (`1170..`, `14` base tiles), Rat (`1745..`, `4`), Bat (`1950..`, `9`), Cultist (`2825..`, `15`), Buried Zombie (`3060..`, `8`). Currently **zero** directional rotation is implemented in `pkg/scene/sprites.blood`.
@@ -397,7 +397,8 @@ Already implemented in `web/gl_atlas.js:273-315` (`updateTileAnims(Math.floor(ti
      - Store `sector_shade_delta: [i8]` (`num_sectors` bytes, **`155` B** for `E1M1`!) updated each tick.
      - Export `b2_sector_fx_state(handle, mut out: [u8])` (§6.2) → upload to a tiny **`1024×1` `RGBA8UI`** WebGL2 texture `u_sector_fx` once per frame (Build v7 `kMaxSectors = 1024` fits cleanly under WebGL2's guaranteed `MAX_TEXTURE_SIZE >= 2048`; do **not** size as `kMaxXSectors = 4096`).
      - **Byte encoding (unambiguous):** `RGBA8UI` texel `(r, g, b, a)` stores `(shade_delta_i8 as u8, fx_flags, pan_dx, pan_dy)`. In GLSL (`usampler2D u_sector_fx`), decode `int shade_delta = int(fx.r) - ((fx.r >= 128u) ? 256 : 0)` (`-128..127`), and apply `float(fx.b) / 256.0`, `float(fx.a) / 256.0` as UV deltas.
-     - **Zero-`scene_exports.blood` change for sprites:** Repurpose unused high bits of `SceneVertex.flags` (`bits 6..17`, 12 bits → `0..4095` sector ID; `bits 18..20`: floor/ceil/wall/sprite surface mask) in `walls.blood`, `planes.blood`, **and** `build_sprite_quads_slice` (`pkg/scene/sprites.blood:246`), keeping `SceneVertex` at `36` B unchanged and sampling `u_sector_fx` directly on the GPU — **zero `pkg/wasm/scene_exports.blood` signature change needed!**
+     - **`fx_flags` bits (per-sector, see §6.2):** `0 = pan_floor`, `1 = pan_ceil`, `2 = shade_floor`, `3 = shade_ceil`, `4 = shade_walls`.
+     - **Zero-`scene_exports.blood` change for sprites:** Repurpose unused high bits of `SceneVertex.flags` (`bits 6..17`, 12 bits → `0..4095` sector ID; `bits 18..20` surface enum: **`0 = none, 1 = floor, 2 = ceil, 3 = wall`** — sprites emit `1` or `2` matching `effective_sprite_shade` in `pkg/scene/sprites.blood:50-54`). Apply in `walls.blood`, `planes.blood`, and `new_vertex` inside `emit_sprite_quad` (`pkg/scene/sprites.blood:188-191, 234-237`), called by `build_sprite_quads_slice` (`line 246`), keeping `SceneVertex` at `36` B unchanged and sampling `u_sector_fx` directly on the GPU — **zero `pkg/wasm/scene_exports.blood` signature change needed!**
 2. **Panning floors (`pan_always`, `pan_floor`, `pan_vel` — `sec=79, 81` in `E1M1`):**
    - Update `sector.floor_xpanning` / `floor_ypanning` using exact `sectorfx.cpp:284-303` formula each tick and export **deltas** `pan_dx = (cur_x - base_x) & 255`, `pan_dy = (cur_y - base_y) & 255` in `u_sector_fx` (zero VBO rebuilds! Deltas are mandatory because `pkg/scene/planes.blood:60-61` already bakes initial `xpanning`/`ypanning` into vertex UVs).
    - **Known limitation (`E1M2+`):** Packing a single `(pan_x, pan_y)` pair per sector covers `E1M1` completely (only `sec=79, 81` pan, and only their floors — `pan_ceil == 0` everywhere in `E1M1`). If `E1M2+` uses simultaneous distinct floor+ceil panning in the same sector, widen `u_sector_fx` to `8` B/sector (`RGBA8` ×2 or `2` rows). Also note `CSTAT_SEC_REL_ALIGN` / sloped UV panning is skipped for `u_sector_fx` (`E1M1` `sec=79, 81` are flat non-rel-aligned floors, so unaffected).
@@ -537,7 +538,7 @@ Remove all legacy 64-byte compat code in Wave 4a-prep (zero live callers outside
 | `164` | `2` | `u16` | `super_secrets` | Super secrets (`cmd == 65`) |
 | `166` | `2` | `u16` | `flags` | bit `0`=dead, bit `1`=level_exited, bit `2`=secret_exit, bit `3`=akimbo_active (bits `4..15` reserved `0`; `msg_item_kind` is canonical for pickup/key msg) |
 | `168` | `4` | `u32` | `level_ticks` | Elapsed `30 Hz` ticks for intermission `MM:SS` |
-| `172` | `4` | `i32` | `msg_item_kind` | Last picked-up item ID or needed key bit (`1..6`) for `MSG_PICKUP`/`MSG_LOCKED` text |
+| `172` | `4` | `i32` | `msg_item_kind` | Last picked-up item ID or 1-indexed key ID (`1..6`, matching `XWall.key`/`XSector.key`; `keys_mask` uses `1u32 << (id - 1)`) for `MSG_PICKUP`/`MSG_LOCKED` text |
 
 Total: **`176` bytes** (`176 % 4 == 0`, strict natural alignment, zero implicit padding). `assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES` enforced in unit tests!
 
@@ -553,7 +554,7 @@ All packages remain `caps: []` with **zero `unsafe`**. Byte buffers use Blood sl
 |---|---|---|
 | `b2_sim_reset_skill` | `(handle: u64, skill: u32) -> i32` | Reset `E1M1` at difficulty `0..4` (`b2_sim_reset` delegates to skill `2`) |
 | `b2_sim_ambient_state` | `(handle: u64, mut out: [u8]) -> i32` | Returns count of active ambient channels; writes `(sfx_id: i32, vol: i32)` pairs (`8` B each, max `64` = `512` B) |
-| `b2_sector_fx_state` | `(handle: u64, mut out: [u8]) -> i32` | Returns `num_sectors`; writes `4` B/sector (`shade_delta: i8`, `fx_flags: u8` where bit `0`=`pan_floor` & bit `1`=`pan_ceil` — distinct from `SceneVertex.flags` bits `18..20` surface masks, `pan_x: u8`, `pan_y: u8`) — **`620` B** for `E1M1`! |
+| `b2_sector_fx_state` | `(handle: u64, mut out: [u8]) -> i32` | Returns `num_sectors`; writes `4` B/sector (`shade_delta: i8`, `fx_flags: u8` where bit `0`=`pan_floor`, `1`=`pan_ceil`, `2`=`shade_floor`, `3`=`shade_ceil`, `4`=`shade_walls` — distinct from `SceneVertex.flags` bits `18..20` surface enum, `pan_x: u8`, `pan_y: u8`) — **`620` B** for `E1M1`! |
 
 ### 6.3 WASM Size & Memory Budget
 
@@ -600,12 +601,12 @@ Every single code file remains well under `1,000` LOC (max `~820` LOC).
 
 ### Wave 4a-prep — Sequential Shared Seam *(Merge First, Tiny Diff)*
 - **Branch `feat/phase4-prep`:**
-  - *Owns:* `pkg/sim/constants.blood`, `pkg/sim/types.blood`, `pkg/sim/assets.blood`, `pkg/sim/world.blood` (struct init only), `pkg/sim/collision.blood`, `pkg/sim/wire.blood`, `pkg/wasm/sim_exports.blood`, `pkg/sim/core_tests.blood`, `pkg/sim/integration_tests.blood` (line `285` literal only), `pkg/sim/phase3_tests.blood` (lines `14, 42, 50` only), `web/wasm_buffers.js` (`HUD_SNAPSHOT_BYTES = 176` reader stub), `web/e2e_wasm_test.mjs` (`const HUD_SNAPSHOT_BYTES = 176;`).
+  - *Owns:* `pkg/sim/constants.blood`, `pkg/sim/types.blood`, `pkg/sim/assets.blood`, `pkg/sim/world.blood` (struct init only), `pkg/sim/collision.blood`, `pkg/sim/wire.blood`, `pkg/wasm/sim_exports.blood`, `pkg/sim/core_tests.blood`, `pkg/sim/integration_tests.blood` (line `285` literal only), `pkg/sim/phase3_tests.blood` (`lines 11-55` entire `HudSnapshot` wire test: rename test, remove `buf64` block, allocate `buf` with `HUD_SNAPSHOT_BYTES = 176`), `web/wasm_buffers.js` (`HUD_SNAPSHOT_BYTES = 176` reader stub), `web/e2e_wasm_test.mjs` (`const HUD_SNAPSHOT_BYTES = 176;`).
   - *Deliverables:*
     - Add all shared Phase 4 constants (`INPUT_*` bits `13..18`, `kWeapon*` `0..13`, `HUD_SNAPSHOT_BYTES = 176`, `SFX_*`, `QAV_*`).
     - Expand `PlayerState.has_weapon: [bool; 14]` (updating literals in `world.blood:208`, `core_tests.blood:311`, `integration_tests.blood:285`), add all new `PlayerState`/`World` fields (pack, throw, kill/secret counters, `death_time`, `ambient_channels`, `sector_fx`), and extract `SimAssets` loader (`qavs` capacity **`128`**) into `pkg/sim/assets.blood`.
     - Add `clip_move_masked(..., hit_mask: u16)` in `pkg/sim/collision.blood` and keep `clip_move(...)` as a thin wrapper passing `CSTAT_SPR_BLOCK` so existing callers never break across parallel worktrees.
-    - Land the canonical `176`-byte `HudSnapshot` and retire the `64`-byte `write_hud_snapshot` compat seam across `wire.blood`, `sim_exports.blood:108`, `core_tests.blood:169`, `phase3_tests.blood:14,42,50`, `web/wasm_buffers.js`, and `web/e2e_wasm_test.mjs:34`.
+    - Land the canonical `176`-byte `HudSnapshot` and retire the `64`-byte `write_hud_snapshot` compat seam across `wire.blood`, `sim_exports.blood:108`, `core_tests.blood:169`, `phase3_tests.blood:11-55`, `web/wasm_buffers.js`, and `web/e2e_wasm_test.mjs:34`.
     - *Gate:* `mise run check && mise run lint && mise run test && mise run e2e` (green baseline before forking Wave 4a).
 
 ### Wave 4a — Sim Core, Flare Fixes, Arsenal & World Simulation *(Parallel)*
@@ -621,8 +622,8 @@ Two strictly disjoint worktrees branched from post-`4a-prep` `main`:
   - *Owns:* `pkg/sim/fx.blood`, `pkg/sim/ambience.blood`, `pkg/sim/sector_fx.blood`, `pkg/sim/generators.blood`, `pkg/sim/trigger_ops.blood`, `pkg/sim/triggers.blood`, `pkg/sim/motion.blood`, `pkg/sim/explosions.blood`, `pkg/sim/ai.blood`, `pkg/scene/sprites.blood`, `pkg/scene/walls.blood`, `pkg/scene/planes.blood`, `pkg/scene/types.blood`.
   - *Deliverables:*
     - `5`-way / `8`-way directional sprite rotation in `pkg/scene/sprites.blood` (Build XY conversion, `u32` `picanm.extra`, bounds-checked `tile_idx` loop, re-fetched dims/offsets, all `8` `new_vertex` calls at lines `188-191, 234-237` using `tile_idx.to_i16()`).
-    - Pack `sector_id` (`bits 6..17`) + surface mask (`bits 18..20`) into `SceneVertex.flags` (`36` B unchanged) across `walls.blood`, `planes.blood`, and `build_sprite_quads_slice` (`pkg/scene/sprites.blood:246`) — zero `pkg/wasm/scene_exports.blood` change required.
-    - Wire `kExplosionFireball (3)`, `kExplosionSpray (4)`, `kExplosionNapalm (7)`, and armed things `401/402/419/420` in `pkg/sim/explosions.blood`.
+    - Pack `sector_id` (`bits 6..17`) + surface enum (`bits 18..20`: `0=none, 1=floor, 2=ceil, 3=wall`) into `SceneVertex.flags` (`36` B unchanged) across `walls.blood`, `planes.blood`, and `new_vertex` inside `emit_sprite_quad` (`pkg/scene/sprites.blood:188-191, 234-237`), called by `build_sprite_quads_slice` (`line 246`) — zero `pkg/wasm/scene_exports.blood` change required.
+    - Wire `kExplosionFireball (3)` (switching `SEQ_EXPL_C2 (4)` at `pkg/sim/explosions.blood:110` to `SEQ 9` + `SFX 306`), `kExplosionSpray (4)`, `kExplosionNapalm (7)`, and armed things `401/402/419/420` in `pkg/sim/explosions.blood`.
     - `710` ambient sound engine (`ambience.blood`, `asound.cpp` formula, `rx=110/111` toggle).
     - `701/702/708/709/711` generators (clamping repeat delay `>= 1`) + `tx_id=1` (`nAllSecrets=11`) + `tx_id=2` (`cmd=64/65` secrets).
     - `416`/`417` breakable `data1..4` shatter FX + `!(cstat & 0x8000)` despawn guard (`trigger_ops.blood:435-456`) + `drop_msg=109` (`spr=328`) + `412` tree burn (`SEQ 25/26`).
@@ -673,7 +674,7 @@ Two strictly disjoint worktrees branched from post-`4a-prep` `main`:
 - **WebGL2 `R8UI` + `blitFramebuffer`:** Copying an `R8UI` attachment requires `gl.NEAREST` and matching integer internalformat. Provide a one-flag fallback to `RGBA8` alpha blend if any browser reports incomplete FBO.
 - **Audio autoplay & ambient loops:** All `9` `E1M1` ambient SFX have `loopStart == -1`. Force `src.loop = true` and start/resume `AudioContext` on first user gesture; cap simultaneous FX voices to avoid clipping.
 - **Invisible breakables (`pic=0`):** `71` of `129` `416` sprites in `E1M1` have `picnum == 0` with `CSTAT_SPR_BLOCK_HITSCAN`. Do not early-out hitscan on `picnum == 0`!
-- **`asound.cpp:91, 94` quirk:** NBlood calls `FX_PlayLoopedRaw` at line **91** and resets `pChannel->at4 = 0;` at line **94** right after `FX_SetPan` while keeping `bActive` latched. Our state-buffer exporter avoids this latent latch issue cleanly by recomputing active volumes each tick.
+- **`asound.cpp:90, 94` quirk:** NBlood calls `FX_PlayLoopedRaw` at line **90** and resets `pChannel->at4 = 0;` at line **94** right after `FX_SetPan` while keeping `bActive` latched. Our state-buffer exporter avoids this latent latch issue cleanly by recomputing active volumes each tick.
 - **`Akimbo Napalm` v1.21 vs v1.0x:** v1.21 uses `QAV 122` for alt-fire (`weapon.cpp:2641`), not `QAV 123`.
 - **Blood `0.0.19` constraints:** Keep all shift counts `u32`, explicit `.to_*()` conversions, `@overflow(wrap)` on wrapping math, and `caps: []` / zero `unsafe`. Watch `web/styles.css` (`882` LOC) and `pkg/sim/types.blood` (`834` LOC) so no edit ever crosses `1,000` LOC.
 
