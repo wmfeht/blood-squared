@@ -1,0 +1,37 @@
+namespace formats
+
+test "palette forces index 255 to black and preserves 8-bit rgb" {
+    let raw: Vec<u8> = Vec.new()
+    for i in 0u64..256u64 {
+        raw.push_byte(i.to_u8())
+        raw.push_byte((255u64 - i).to_u8())
+        raw.push_byte(((i * 3u64) & 0xffu64).to_u8())
+    }
+    let pal = Palette.from_bytes(raw.view_of())?
+    assert pal.as_bytes().len() == 768u64
+    assert pal.rgb_at(0u8) == (0u8, 255u8, 0u8)
+    assert pal.rgb_at(100u8) == (100u8, 155u8, 44u8)
+    assert pal.rgb_at(255u8) == (0u8, 0u8, 0u8)
+}
+
+test "palette rejects truncated and oversized buffers" {
+    let short: [u8; 10] = [0u8; 10]
+    let e1 = try {
+        let _p = Palette.from_bytes(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e1
+
+    let long: [u8; 769] = [0u8; 769]
+    let e2 = try {
+        let _p = Palette.from_bytes(long)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+}

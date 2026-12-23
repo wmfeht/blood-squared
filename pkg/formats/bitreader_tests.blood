@@ -1,0 +1,91 @@
+namespace formats
+
+test "bitreader unsigned and signed lsb-first" {
+    // 0b10110101 (0xB5), 0b11111100 (0xFC), 0xAB, 0xCD
+    let data: [u8; 4] = [0xB5u8, 0xFCu8, 0xABu8, 0xCDu8]
+    let br = BitReader.new(data)
+    // Low 3 bits of 0xB5: 101 = 5
+    assert br.read_unsigned(3u32)? == 5u32
+    // Next 5 bits of 0xB5: 10110 = 22
+    assert br.read_unsigned(5u32)? == 22u32
+    assert br.bit_offset() == 8u64
+    // Signed 4-bit: low nibble of 0xFC is 1100 = -4
+    assert br.read_signed(4u32)? == -4i32
+    // Signed 4-bit: high nibble of 0xFC is 1111 = -1
+    assert br.read_signed(4u32)? == -1i32
+    // Remaining 16 bits LE: 0xCDAB
+    assert br.read_unsigned(16u32)? == 0xCDABu32
+    assert br.bit_offset() == 32u64
+}
+
+test "bitreader 14-bit signed and skip_bits" {
+    // Encode 14-bit -1 (0x3FFF), 1-bit 1, 17-bit 0x12345
+    // Total 32 bits LE: 0x3FFF | (1 << 14) | (0x12345 << 15)
+    let v: u32 = 0x3FFFu32 | (1u32 << 14u32) | (0x12345u32 << 15u32)
+    let buf: Vec<u8> = Vec.new()
+    buf.push_u32_le(v)
+    let br = BitReader.new(buf.view_of())
+    assert br.read_signed(14u32)? == -1i32
+    assert br.read_unsigned(1u32)? == 1u32
+    assert br.read_unsigned(17u32)? == 0x12345u32
+
+    let br2 = BitReader.new(buf.view_of())
+    br2.skip_bits(14u32)?
+    assert br2.bit_offset() == 14u64
+    assert br2.read_unsigned(1u32)? == 1u32
+    br2.skip_bits(17u32)?
+    assert br2.bit_offset() == 32u64
+}
+
+test "bitreader 14-bit boundaries" {
+    // -8192 = 0x2000 in 14-bit two's complement, 8191 = 0x1FFF
+    let buf: Vec<u8> = Vec.new()
+    buf.push_u16_le(0x2000u16)
+    buf.push_u16_le(0x1FFFu16)
+    let br = BitReader.new(buf.view_of())
+    assert br.read_signed(14u32)? == -8192i32
+    br.skip_bits(2u32)?
+    assert br.read_signed(14u32)? == 8191i32
+}
+
+test "bitreader zero and 32-bit reads" {
+    let buf: Vec<u8> = Vec.new()
+    buf.push_u32_le(0xFFFF_FFFEu32)
+    let br = BitReader.new(buf.view_of())
+    assert br.read_unsigned(0u32)? == 0u32
+    assert br.read_signed(0u32)? == 0i32
+    assert br.read_signed(32u32)? == -2i32
+}
+
+test "bitreader truncation and overflow errors" {
+    let data: [u8; 2] = [0x01u8, 0x02u8]
+    let br = BitReader.new(data)
+    let got_oob = try {
+        let _x = br.read_unsigned(17u32)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert got_oob
+
+    let br2 = BitReader.new(data)
+    let got_skip_oob = try {
+        br2.skip_bits(17u32)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert got_skip_oob
+
+    let br3 = BitReader.new(data)
+    let got_overflow = try {
+        let _x = br3.read_unsigned(33u32)?
+        false
+    } catch {
+        FormatError.Overflow => true,
+        _ => ?,
+    }
+    assert got_overflow
+}

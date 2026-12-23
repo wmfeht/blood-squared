@@ -1,0 +1,69 @@
+namespace formats
+
+test "tileset loads synthetic art v1 with column-major pixels" {
+    let art: Vec<u8> = Vec.new()
+    art.push_u32_le(1u32)      // artversion = 1
+    art.push_u32_le(100u32)    // numtiles
+    art.push_u32_le(10u32)     // localtilestart
+    art.push_u32_le(11u32)     // localtileend (2 tiles: 10, 11)
+    // tilesizx
+    art.push_u16_le(2u16)
+    art.push_u16_le(0u16)
+    // tilesizy
+    art.push_u16_le(3u16)
+    art.push_u16_le(0u16)
+    // picanm
+    art.push_u32_le(0x12345678u32)
+    art.push_u32_le(0u32)
+    // pixels for tile 10 (2 * 3 = 6 bytes, column-major)
+    art.push_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+
+    let ts = TileSet.new()
+    let loaded = ts.load_art(art.view_of())?
+    assert loaded == 2u32
+    assert ts.tile_count() == 12u32
+    assert ts.tile_dims(10u32) == (2u32, 3u32)
+    assert ts.tile_dims(11u32) == (0u32, 0u32)
+    assert ts.tile_dims(5u32) == (0u32, 0u32)
+    assert ts.tile_picanm(10u32) == 0x12345678u32
+    let px = ts.tile_pixels(10u32)
+    assert px.len() == 6u64
+    assert px[0] == 1u8
+    assert px[5] == 6u8
+    assert ts.tile_pixels(11u32).len() == 0u64
+}
+
+test "tileset rejects bad version and truncated pixel payload" {
+    let bad_ver: Vec<u8> = Vec.new()
+    bad_ver.push_u32_le(2u32)
+    bad_ver.push_u32_le(0u32)
+    bad_ver.push_u32_le(0u32)
+    bad_ver.push_u32_le(0u32)
+    let ts = TileSet.new()
+    let e1 = try {
+        let _n = ts.load_art(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e1
+
+    let trunc: Vec<u8> = Vec.new()
+    trunc.push_u32_le(1u32)
+    trunc.push_u32_le(1u32)
+    trunc.push_u32_le(0u32)
+    trunc.push_u32_le(0u32)
+    trunc.push_u16_le(4u16)
+    trunc.push_u16_le(4u16)
+    trunc.push_u32_le(0u32)
+    trunc.push_bytes([1u8, 2u8, 3u8])
+    let e2 = try {
+        let _n = ts.load_art(trunc.view_of())?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e2
+}

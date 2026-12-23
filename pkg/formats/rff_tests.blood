@@ -1,0 +1,140 @@
+namespace formats
+
+fn make_synthetic_rff(version: i16, crypt_lump: bool) -> Vec<u8> {
+    let payload: Vec<u8> = Vec.new()
+    for i in 0u64..300u64 {
+        payload.push_byte(((i * 7u64) & 0xffu64).to_u8())
+    }
+    let stored_payload = payload.clone()
+    let flags: u8 = if crypt_lump {
+        crypt_rff(mut stored_payload.slice_mut(0u64, 256u64), 0u16)
+        DICT_CRYPT
+    } else {
+        0u8
+    }
+
+    let dict_offset: u32 = 32u32 + stored_payload.len().to_u32()
+
+    let dict: Vec<u8> = Vec.new()
+    // unused1 (16)
+    for _i in 0u64..16u64 { dict.push_byte(0u8) }
+    // offset, size
+    dict.push_u32_le(32u32)
+    dict.push_u32_le(stored_payload.len().to_u32())
+    // unused2 (8)
+    for _i in 0u64..8u64 { dict.push_byte(0u8) }
+    // flags
+    dict.push_byte(flags)
+    // type[3] = "TST"
+    dict.push_byte(0x54u8)
+    dict.push_byte(0x53u8)
+    dict.push_byte(0x54u8)
+    // name[8] = "HELLO\0\0\0"
+    dict.push_byte(0x48u8)
+    dict.push_byte(0x45u8)
+    dict.push_byte(0x4Cu8)
+    dict.push_byte(0x4Cu8)
+    dict.push_byte(0x4Fu8)
+    dict.push_byte(0u8)
+    dict.push_byte(0u8)
+    dict.push_byte(0u8)
+    // id = 42
+    dict.push_u32_le(42u32)
+
+    if (version.to_u16() & 0xff00u16) == 0x0300u16 {
+        let key = rff_dict_key(dict_offset, version)
+        crypt_rff(mut dict.view_of_mut(), key)
+    }
+
+    let out: Vec<u8> = Vec.new()
+    out.push_byte(0x52u8)
+    out.push_byte(0x46u8)
+    out.push_byte(0x46u8)
+    out.push_byte(0x1au8)
+    out.push_u16_le(version.to_u16())
+    out.push_u16_le(0u16)
+    out.push_u32_le(dict_offset)
+    out.push_u32_le(1u32)
+    for _i in 0u64..16u64 { out.push_byte(0u8) }
+    out.push_bytes(stored_payload.view_of())
+    out.push_bytes(dict.view_of())
+    out
+}
+
+test "crypt_rff roundtrip and wraparound" {
+    let orig: [u8; 8] = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0xAAu8, 0x55u8, 0xFFu8]
+    let buf: Vec<u8> = Vec.new()
+    buf.push_bytes(orig)
+    crypt_rff(mut buf.view_of_mut(), 0xFFFDu16)
+    assert buf[0] != orig[0] || buf[2] != orig[2]
+    crypt_rff(mut buf.view_of_mut(), 0xFFFDu16)
+    for i in 0u64..8u64 {
+        assert buf[i] == orig[i]
+    }
+}
+
+test "rff v2 unencrypted parse and lookup" {
+    let raw = make_synthetic_rff(0x0200i16, false)
+    let rff = Rff.parse(raw.view_of())?
+    assert rff.version() == 0x0200i16
+    assert rff.lump_count() == 1u64
+    assert rff.lookup_name("hello", "tst") == .Some(0u64)
+    assert rff.lookup_id(42i32, "TST") == .Some(0u64)
+    assert rff.lookup_name("missing", "TST") == .None
+    let lump = rff.read_by_name("HELLO", "tst")?
+    assert lump.len() == 300u64
+    for i in 0u64..300u64 {
+        assert lump[i] == ((i * 7u64) & 0xffu64).to_u8()
+    }
+}
+
+test "rff v3 encrypted dictionary and partial 256-byte lump decrypt" {
+    let raw = make_synthetic_rff(0x0301i16, true)
+    let rff = Rff.parse(raw.view_of())?
+    assert rff.version() == 0x0301i16
+    assert rff.lump_count() == 1u64
+    let lump = rff.read_by_id(42i32, "tst")?
+    assert lump.len() == 300u64
+    // Both encrypted head (0..256) and unencrypted tail (256..300) match.
+    for i in 0u64..300u64 {
+        assert lump[i] == ((i * 7u64) & 0xffu64).to_u8()
+    }
+}
+
+test "rff error handling" {
+    let bad_magic: [u8; 32] = [0u8; 32]
+    let e1 = try {
+        let _r = Rff.parse(bad_magic)?
+        false
+    } catch {
+        FormatError.BadMagic => true,
+        _ => ?,
+    }
+    assert e1
+
+    let short: [u8; 10] = [0u8; 10]
+    let e2 = try {
+        let _r = Rff.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e2
+
+    let bad_ver: Vec<u8> = Vec.new()
+    bad_ver.push_byte(0x52u8)
+    bad_ver.push_byte(0x46u8)
+    bad_ver.push_byte(0x46u8)
+    bad_ver.push_byte(0x1au8)
+    bad_ver.push_u16_le(0x0400u16)
+    for _i in 0u64..26u64 { bad_ver.push_byte(0u8) }
+    let e3 = try {
+        let _r = Rff.parse(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e3
+}

@@ -1,0 +1,65 @@
+namespace formats
+
+test "real BLOOD.RFF, BLOOD.PAL, and E1M1.MAP parse cleanly" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let rff = Rff.parse(rff_bytes.view_of())?
+        assert rff.lump_count() == 678u64
+
+        let pal = Palette.load_from_rff(rff)?
+        assert pal.as_bytes().len() == 768u64
+        assert pal.rgb_at(255u8) == (0u8, 0u8, 0u8)
+
+        let e1m1_bytes = rff.read_by_name("E1M1", "MAP")?
+        let m = BloodMap.parse(e1m1_bytes.view_of())?
+        let h = m.header()
+        assert h.num_sectors == 155u16
+        assert h.num_walls == 1498u16
+        assert h.num_sprites == 559u16
+        assert m.sector_count() == 155u64
+        assert m.wall_count() == 1498u64
+        assert m.sprite_count() == 559u64
+        assert h.start_sector >= 0i16 && h.start_sector.to_u64() < m.sector_count()
+
+        let nw = m.wall_count().to_i64()
+        let ns = m.sector_count().to_i64()
+        for w in m.walls {
+            assert w.point2 >= 0i16 && w.point2.to_i64() < nw
+            assert w.next_sector == -1i16 || (w.next_sector >= 0i16 && w.next_sector.to_i64() < ns)
+        }
+
+        // Verify decoded X-struct references line up.
+        assert m.x_sectors.len() > 1u64
+        assert m.x_walls.len() > 1u64
+        assert m.x_sprites.len() > 1u64
+        for si in 0u64..m.sector_count() {
+            let s = m.sectors[si]
+            if s.extra > 0i16 {
+                assert m.x_sectors[s.extra.to_u64()].reference == si.to_i32()
+            }
+        }
+    }
+}
+
+test "real TILES000.ART loads tiles with valid dims and pixel lengths" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 16u64 * 1024u64 * 1024u64
+        let art_bytes = std.sys.Fs.read_regular_bounded("assets/TILES000.ART", max_bytes)?
+        let ts = TileSet.new()
+        let loaded = ts.load_art(art_bytes.view_of())?
+        assert loaded > 0u32
+        assert ts.tile_count() >= loaded
+
+        let non_empty: u32 = 0u32
+        for i in 0u32..ts.tile_count() {
+            let dims = ts.tile_dims(i)
+            let px = ts.tile_pixels(i)
+            assert px.len() == dims.0.to_u64() * dims.1.to_u64()
+            if dims.0 > 0u32 && dims.1 > 0u32 {
+                non_empty = non_empty + 1u32
+            }
+        }
+        assert non_empty > 0u32
+    }
+}
