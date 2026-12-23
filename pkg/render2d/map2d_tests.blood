@@ -1,0 +1,101 @@
+namespace render2d
+
+test "build trig helpers match cardinal directions and wrap negative angles" {
+    assert(sin_build_q14(0i32) == 0i32)
+    assert(cos_build_q14(0i32) == 16384i32)
+
+    assert(sin_build_q14(512i32) == 16384i32)
+    assert(cos_build_q14(512i32) == 0i32)
+
+    assert(sin_build_q14(1024i32) == 0i32)
+    assert(cos_build_q14(1024i32) == -16384i32)
+
+    assert(sin_build_q14(1536i32) == -16384i32)
+    assert(cos_build_q14(1536i32) == 0i32)
+
+    assert(sin_build_q14(2048i32) == 0i32)
+    assert(cos_build_q14(2048i32) == 16384i32)
+
+    assert(sin_build_q14(-512i32) == -16384i32)
+    assert(cos_build_q14(-512i32) == 0i32)
+
+    // Extreme angle values must not trap.
+    let _a = sin_build_q14(-2147483648i32)
+    let _b = cos_build_q14(2147483647i32)
+    assert(norm_build_ang(-1i32) == 2047u32)
+}
+
+test "render_map2d clears background and handles empty wall slice" {
+    let fb = make_fb(64u32, 64u32)
+    let empty: Vec<Wall2D> = Vec.new<Wall2D>()
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, 0i32, 0i32, 0i32, 256i32)
+
+    // Corner pixel is dark slate/blood background.
+    assert(px_eq(fb, 64u32, 0u32, 0u32, 16u8, 12u8, 16u8, 255u8))
+    // Player start centered at (32, 32) facing +X (east): shaft extends to (46, 32).
+    assert(px_eq(fb, 64u32, 32u32, 32u32, 80u8, 230u8, 120u8, 255u8))
+    assert(px_eq(fb, 64u32, 46u32, 32u32, 80u8, 230u8, 120u8, 255u8))
+    // Crosshair arm at (32, 28) and (32, 36).
+    assert(px_eq(fb, 64u32, 32u32, 28u32, 80u8, 230u8, 120u8, 255u8))
+    assert(px_eq(fb, 64u32, 32u32, 36u32, 80u8, 230u8, 120u8, 255u8))
+    // Opposite direction (-X beyond crosshair) remains background.
+    assert(px_eq(fb, 64u32, 20u32, 32u32, 16u8, 12u8, 16u8, 255u8))
+}
+
+test "render_map2d draws portal walls beneath solid walls" {
+    let fb = make_fb(64u32, 64u32)
+    // At zoom_q8 = 256, 16 Build units == 1 pixel.
+    // Put portal horizontal line at y = -160 (sy = 22) across x = [-320, 320] (sx = [12, 52]).
+    // Put solid vertical line at x = 0 (sx = 32) across y = [-320, 320] (sy = [12, 52]).
+    // Player start moved far offscreen so marker does not cover the crossing.
+    let walls = [
+        Wall2D { x1: -320i32, y1: -160i32, x2: 320i32, y2: -160i32, is_portal: true },
+        Wall2D { x1: 0i32, y1: -320i32, x2: 0i32, y2: 320i32, is_portal: false },
+    ]
+    render_map2d(mut fb, 64u32, 64u32, walls, 50000i32, 50000i32, 0i32, 0i32, 0i32, 256i32)
+
+    // Portal pixel away from intersection: muted burgundy (130, 52, 48).
+    assert(px_eq(fb, 64u32, 20u32, 22u32, 130u8, 52u8, 48u8, 255u8))
+    // Solid pixel away from intersection: bright bone (235, 220, 210).
+    assert(px_eq(fb, 64u32, 32u32, 40u32, 235u8, 220u8, 210u8, 255u8))
+    // Intersection pixel (32, 22): solid must draw on top of portal.
+    assert(px_eq(fb, 64u32, 32u32, 22u32, 235u8, 220u8, 210u8, 255u8))
+}
+
+test "render_map2d facing arrow follows Build angles" {
+    let fb = make_fb(64u32, 64u32)
+    let empty: Vec<Wall2D> = Vec.new<Wall2D>()
+
+    // 512 == +Y south: tip at (32, 46)
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, 512i32, 0i32, 0i32, 256i32)
+    assert(px_eq(fb, 64u32, 32u32, 46u32, 80u8, 230u8, 120u8, 255u8))
+    assert(px_eq(fb, 64u32, 46u32, 32u32, 16u8, 12u8, 16u8, 255u8))
+
+    // 1024 == -X west: tip at (18, 32)
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, 1024i32, 0i32, 0i32, 256i32)
+    assert(px_eq(fb, 64u32, 18u32, 32u32, 80u8, 230u8, 120u8, 255u8))
+
+    // 1536 == -Y north: tip at (32, 18)
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, 1536i32, 0i32, 0i32, 256i32)
+    assert(px_eq(fb, 64u32, 32u32, 18u32, 80u8, 230u8, 120u8, 255u8))
+
+    // Negative -512 wraps to 1536 (-Y north): tip at (32, 18)
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, -512i32, 0i32, 0i32, 0i32)
+    assert(px_eq(fb, 64u32, 32u32, 18u32, 80u8, 230u8, 120u8, 255u8))
+}
+
+test "render_map2d handles extreme zoom, pan, and world coordinates without trapping" {
+    let fb = make_fb(32u32, 32u32)
+    let walls = [
+        Wall2D { x1: -2147483648i32, y1: -2147483648i32, x2: 2147483647i32, y2: 2147483647i32, is_portal: false },
+        Wall2D { x1: -2147483648i32, y1: 0i32, x2: 2147483647i32, y2: 0i32, is_portal: true },
+        Wall2D { x1: 0i32, y1: -2147483648i32, x2: 0i32, y2: 2147483647i32, is_portal: false },
+    ]
+    // Huge positive zoom_q8 clamped cleanly; extreme pan & start coordinates clipped cleanly.
+    render_map2d(mut fb, 32u32, 32u32, walls, -2147483648i32, 2147483647i32, 2147483647i32, 0i32, 0i32, 2147483647i32)
+    // Center (16, 16) sits on the vertical solid wall at world x=0.
+    assert(px_eq(fb, 32u32, 16u32, 16u32, 235u8, 220u8, 210u8, 255u8))
+
+    // Extreme negative camera pan and negative zoom_q8 (defaults to 256).
+    render_map2d(mut fb, 32u32, 32u32, walls, 0i32, 0i32, -2147483648i32, -2147483648i32, 2147483647i32, -100i32)
+}

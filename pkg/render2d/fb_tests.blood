@@ -1,0 +1,167 @@
+namespace render2d
+
+fn make_fb(w: u32, h: u32) -> Vec<u8> {
+    let total = w.to_u64() * h.to_u64() * 4u64
+    let buf = Vec.with_capacity<u8>(total)
+    loop (i: u64 = 0u64) {
+        if i >= total {
+            break
+        }
+        buf.push(0u8)
+        continue(i + 1u64)
+    }
+    buf
+}
+
+fn px_eq(fb: [u8], w: u32, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) -> bool {
+    let off = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+    fb[off] == r && fb[off + 1u64] == g && fb[off + 2u64] == b && fb[off + 3u64] == a
+}
+
+test "clear fills all pixels and guards undersized buffer" {
+    let fb = make_fb(4u32, 3u32)
+    clear(mut fb, 4u32, 3u32, 10u8, 20u8, 30u8, 255u8)
+    for y in 0u32..3u32 {
+        for x in 0u32..4u32 {
+            assert(px_eq(fb, 4u32, x, y, 10u8, 20u8, 30u8, 255u8))
+        }
+    }
+
+    // Undersized buffer and zero dimensions must return cleanly without trapping.
+    let small = make_fb(2u32, 1u32)
+    clear(mut small, 4u32, 4u32, 99u8, 99u8, 99u8, 255u8)
+    assert(px_eq(small, 2u32, 0u32, 0u32, 0u8, 0u8, 0u8, 0u8))
+    clear(mut small, 0u32, 10u32, 99u8, 99u8, 99u8, 255u8)
+    clear(mut small, 10u32, 0u32, 99u8, 99u8, 99u8, 255u8)
+}
+
+test "put_pixel plots in-bounds and clips out-of-bounds" {
+    let fb = make_fb(4u32, 4u32)
+    clear(mut fb, 4u32, 4u32, 0u8, 0u8, 0u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, 2i32, 1i32, 200u8, 100u8, 50u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, -1i32, 0i32, 255u8, 0u8, 0u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, 0i32, -1i32, 255u8, 0u8, 0u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, 4i32, 0i32, 255u8, 0u8, 0u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, 0i32, 4i32, 255u8, 0u8, 0u8, 255u8)
+    put_pixel(mut fb, 4u32, 4u32, -2147483648i32, 2147483647i32, 255u8, 0u8, 0u8, 255u8)
+
+    assert(px_eq(fb, 4u32, 2u32, 1u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 4u32, 0u32, 0u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 4u32, 3u32, 3u32, 0u8, 0u8, 0u8, 255u8))
+}
+
+test "fill_rect clips cleanly to framebuffer bounds" {
+    let fb = make_fb(6u32, 5u32)
+    clear(mut fb, 6u32, 5u32, 1u8, 2u8, 3u8, 255u8)
+    fill_rect(mut fb, 6u32, 5u32, -2i32, 3i32, 5i32, 4i32, 100u8, 150u8, 200u8, 255u8)
+
+    for y in 0u32..5u32 {
+        for x in 0u32..6u32 {
+            let inside = x < 3u32 && y >= 3u32
+            if inside {
+                assert(px_eq(fb, 6u32, x, y, 100u8, 150u8, 200u8, 255u8))
+            } else {
+                assert(px_eq(fb, 6u32, x, y, 1u8, 2u8, 3u8, 255u8))
+            }
+        }
+    }
+
+    // Zero or negative size does nothing.
+    fill_rect(mut fb, 6u32, 5u32, 0i32, 0i32, 0i32, 3i32, 255u8, 0u8, 0u8, 255u8)
+    fill_rect(mut fb, 6u32, 5u32, 0i32, 0i32, 3i32, -2i32, 255u8, 0u8, 0u8, 255u8)
+    assert(px_eq(fb, 6u32, 0u32, 0u32, 1u8, 2u8, 3u8, 255u8))
+
+    // Overflowing x + rw handled safely in i64.
+    fill_rect(mut fb, 6u32, 5u32, 2147483640i32, 0i32, 2147483640i32, 2i32, 255u8, 0u8, 0u8, 255u8)
+    assert(px_eq(fb, 6u32, 5u32, 0u32, 1u8, 2u8, 3u8, 255u8))
+}
+
+test "draw_line handles horizontal, vertical, diagonal, and reversed endpoints" {
+    let fb = make_fb(8u32, 8u32)
+    clear(mut fb, 8u32, 8u32, 0u8, 0u8, 0u8, 255u8)
+
+    // Horizontal (reversed)
+    draw_line(mut fb, 8u32, 8u32, 6i32, 1i32, 2i32, 1i32, 255u8, 0u8, 0u8, 255u8)
+    for x in 2u32..=6u32 {
+        assert(px_eq(fb, 8u32, x, 1u32, 255u8, 0u8, 0u8, 255u8))
+    }
+    assert(px_eq(fb, 8u32, 1u32, 1u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 8u32, 7u32, 1u32, 0u8, 0u8, 0u8, 255u8))
+
+    // Vertical (reversed)
+    draw_line(mut fb, 8u32, 8u32, 0i32, 7i32, 0i32, 3i32, 0u8, 255u8, 0u8, 255u8)
+    for y in 3u32..=7u32 {
+        assert(px_eq(fb, 8u32, 0u32, y, 0u8, 255u8, 0u8, 255u8))
+    }
+    assert(px_eq(fb, 8u32, 0u32, 2u32, 0u8, 0u8, 0u8, 255u8))
+
+    // Diagonal
+    draw_line(mut fb, 8u32, 8u32, 2i32, 2i32, 5i32, 5i32, 0u8, 0u8, 255u8, 255u8)
+    for d in 2u32..=5u32 {
+        assert(px_eq(fb, 8u32, d, d, 0u8, 0u8, 255u8, 255u8))
+    }
+}
+
+test "draw_line clips extreme i32 endpoints without overflow or hang" {
+    let fb = make_fb(10u32, 10u32)
+    clear(mut fb, 10u32, 10u32, 0u8, 0u8, 0u8, 255u8)
+
+    // Extreme main diagonal spanning full i32 range must clip to (0,0)-(9,9).
+    draw_line(
+        mut fb,
+        10u32,
+        10u32,
+        -2147483648i32,
+        -2147483648i32,
+        2147483647i32,
+        2147483647i32,
+        255u8,
+        255u8,
+        0u8,
+        255u8,
+    )
+    assert(px_eq(fb, 10u32, 0u32, 0u32, 255u8, 255u8, 0u8, 255u8))
+    assert(px_eq(fb, 10u32, 5u32, 5u32, 255u8, 255u8, 0u8, 255u8))
+    assert(px_eq(fb, 10u32, 9u32, 9u32, 255u8, 255u8, 0u8, 255u8))
+    assert(px_eq(fb, 10u32, 0u32, 9u32, 0u8, 0u8, 0u8, 255u8))
+
+    // Completely offscreen extreme line must draw nothing.
+    clear(mut fb, 10u32, 10u32, 0u8, 0u8, 0u8, 255u8)
+    draw_line(
+        mut fb,
+        10u32,
+        10u32,
+        -2147483648i32,
+        2000000000i32,
+        2147483647i32,
+        2000000000i32,
+        255u8,
+        0u8,
+        0u8,
+        255u8,
+    )
+    for y in 0u32..10u32 {
+        for x in 0u32..10u32 {
+            assert(px_eq(fb, 10u32, x, y, 0u8, 0u8, 0u8, 255u8))
+        }
+    }
+
+    // Horizontal line passing straight through row 4 from i32::MIN to i32::MAX.
+    draw_line(
+        mut fb,
+        10u32,
+        10u32,
+        -2147483648i32,
+        4i32,
+        2147483647i32,
+        4i32,
+        0u8,
+        200u8,
+        200u8,
+        255u8,
+    )
+    for x in 0u32..10u32 {
+        assert(px_eq(fb, 10u32, x, 4u32, 0u8, 200u8, 200u8, 255u8))
+    }
+    assert(px_eq(fb, 10u32, 4u32, 3u32, 0u8, 0u8, 0u8, 255u8))
+}
