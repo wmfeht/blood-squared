@@ -1,0 +1,168 @@
+namespace formats
+
+test "tileset loads synthetic art v1 with column-major pixels" {
+    let art: Vec<u8> = Vec.new()
+    art.push_u32_le(1u32)      // artversion = 1
+    art.push_u32_le(100u32)    // numtiles
+    art.push_u32_le(10u32)     // localtilestart
+    art.push_u32_le(11u32)     // localtileend (2 tiles: 10, 11)
+    // tilesizx
+    art.push_u16_le(2u16)
+    art.push_u16_le(0u16)
+    // tilesizy
+    art.push_u16_le(3u16)
+    art.push_u16_le(0u16)
+    // picanm
+    art.push_u32_le(0x12345678u32)
+    art.push_u32_le(0u32)
+    // pixels for tile 10 (2 * 3 = 6 bytes, column-major)
+    art.push_bytes([1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+
+    let ts = TileSet.new()
+    let loaded = ts.load_art(art.view_of())?
+    assert loaded == 2u32
+    assert ts.tile_count() == 12u32
+    assert ts.tile_dims(10u32) == (2u32, 3u32)
+    assert ts.tile_dims(11u32) == (0u32, 0u32)
+    assert ts.tile_dims(5u32) == (0u32, 0u32)
+    assert ts.tile_picanm(10u32) == 0x12345678u32
+    let px = ts.tile_pixels(10u32)
+    assert px.len() == 6u64
+    assert px[0] == 1u8
+    assert px[5] == 6u8
+    assert ts.tile_pixels(11u32).len() == 0u64
+}
+
+test "tileset rejects bad version and truncated pixel payload" {
+    let bad_ver: Vec<u8> = Vec.new()
+    bad_ver.push_u32_le(2u32)
+    bad_ver.push_u32_le(0u32)
+    bad_ver.push_u32_le(0u32)
+    bad_ver.push_u32_le(0u32)
+    let ts = TileSet.new()
+    let e1 = try {
+        let _n = ts.load_art(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e1
+
+    let trunc: Vec<u8> = Vec.new()
+    trunc.push_u32_le(1u32)
+    trunc.push_u32_le(1u32)
+    trunc.push_u32_le(0u32)
+    trunc.push_u32_le(0u32)
+    trunc.push_u16_le(4u16)
+    trunc.push_u16_le(4u16)
+    trunc.push_u32_le(0u32)
+    trunc.push_bytes([1u8, 2u8, 3u8])
+    let e2 = try {
+        let _n = ts.load_art(trunc.view_of())?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e2
+}
+
+test "tileset supports multiple disjoint and overlapping load_art calls" {
+    let art1: Vec<u8> = Vec.new()
+    art1.push_u32_le(1u32)
+    art1.push_u32_le(10u32)
+    art1.push_u32_le(2u32)
+    art1.push_u32_le(3u32)
+    art1.push_u16_le(1u16)
+    art1.push_u16_le(2u16)
+    art1.push_u16_le(1u16)
+    art1.push_u16_le(1u16)
+    art1.push_u32_le(11u32)
+    art1.push_u32_le(22u32)
+    art1.push_bytes([10u8, 20u8, 30u8])
+
+    let art2: Vec<u8> = Vec.new()
+    art2.push_u32_le(1u32)
+    art2.push_u32_le(10u32)
+    art2.push_u32_le(3u32) // overlaps tile 3
+    art2.push_u32_le(5u32) // disjoint gap at tile 4 (empty)
+    art2.push_u16_le(1u16)
+    art2.push_u16_le(0u16)
+    art2.push_u16_le(2u16)
+    art2.push_u16_le(2u16)
+    art2.push_u16_le(0u16)
+    art2.push_u16_le(1u16)
+    art2.push_u32_le(33u32)
+    art2.push_u32_le(0u32)
+    art2.push_u32_le(55u32)
+    art2.push_bytes([99u8, 88u8, 77u8, 66u8])
+
+    let ts = TileSet.new()
+    assert ts.load_art(art1.view_of())? == 2u32
+    assert ts.tile_count() == 4u32
+    assert ts.load_art(art2.view_of())? == 3u32
+    assert ts.tile_count() == 6u32
+    assert ts.tile_dims(2u32) == (1u32, 1u32)
+    assert ts.tile_pixels(2u32)[0] == 10u8
+    // Tile 3 overridden by art2
+    assert ts.tile_dims(3u32) == (1u32, 2u32)
+    assert ts.tile_picanm(3u32) == 33u32
+    assert ts.tile_pixels(3u32)[0] == 99u8
+    assert ts.tile_pixels(3u32)[1] == 88u8
+    assert ts.tile_dims(4u32) == (0u32, 0u32)
+    assert ts.tile_dims(5u32) == (2u32, 1u32)
+    assert ts.tile_pixels(5u32)[1] == 66u8
+}
+
+test "tileset rejects invalid ranges and negative dimensions" {
+    let ts = TileSet.new()
+
+    // localtileend < localtilestart
+    let inv: Vec<u8> = Vec.new()
+    inv.push_u32_le(1u32)
+    inv.push_u32_le(10u32)
+    inv.push_u32_le(5u32)
+    inv.push_u32_le(4u32)
+    let e1 = try {
+        let _n = ts.load_art(inv.view_of())?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e1
+
+    // negative localtilestart
+    let neg_start: Vec<u8> = Vec.new()
+    neg_start.push_u32_le(1u32)
+    neg_start.push_u32_le(10u32)
+    neg_start.push_u32_le((-1i32).to_u32())
+    neg_start.push_u32_le(0u32)
+    let e2 = try {
+        let _n = ts.load_art(neg_start.view_of())?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+
+    // negative width
+    let neg_dim: Vec<u8> = Vec.new()
+    neg_dim.push_u32_le(1u32)
+    neg_dim.push_u32_le(1u32)
+    neg_dim.push_u32_le(0u32)
+    neg_dim.push_u32_le(0u32)
+    neg_dim.push_u16_le((-2i16).to_u16())
+    neg_dim.push_u16_le(2u16)
+    neg_dim.push_u32_le(0u32)
+    let e3 = try {
+        let _n = ts.load_art(neg_dim.view_of())?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e3
+}

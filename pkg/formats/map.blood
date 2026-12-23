@@ -1,0 +1,742 @@
+namespace formats
+
+pub const MAP_HEADER_NEW: u32 = 0x7474614Du32
+pub const MAP_HEADER_OLD: u32 = 0x4D617474u32
+
+const SECTOR_SIZE: u64 = 40u64
+const WALL_SIZE: u64 = 32u64
+const SPRITE_SIZE: u64 = 44u64
+
+const N_XSECTOR_SIZE: u32 = 60u32
+const N_XWALL_SIZE: u32 = 24u32
+const N_XSPRITE_SIZE: u32 = 56u32
+
+const MAX_SKY_LOG_TILES: i16 = 8i16
+
+/// Matches NBlood's dbCrypt (source/blood/src/db.cpp).
+@overflow(wrap)
+pub fn db_crypt(mut buf: [u8], key: u32) {
+    loop (i: u64 = 0u64, k: u32 = key) {
+        if i >= buf.len() {
+            break
+        }
+        buf[i] = buf[i] ^ (k & 0xffu32).to_u8()
+        continue(i + 1u64, k + 1u32)
+    }
+}
+
+@overflow(wrap)
+fn wall_crypt_key(map_rev: u32) -> u32 {
+    // Verified quirk in NBlood db.cpp:1099: uses sizeof(sectortype) = 40, not 32!
+    (map_rev * 40u32) | MAP_HEADER_NEW
+}
+
+@overflow(wrap)
+fn sector_crypt_key(map_rev: u32) -> u32 {
+    map_rev * 40u32
+}
+
+@overflow(wrap)
+fn sprite_crypt_key(map_rev: u32) -> u32 {
+    (map_rev * 44u32) | MAP_HEADER_NEW
+}
+
+@derive(Copy, Eq)
+pub struct MapHeader {
+    pub version: u16,
+    pub encrypted: bool,
+    pub start_x: i32,
+    pub start_y: i32,
+    pub start_z: i32,
+    pub start_ang: i16,
+    pub start_sector: i16,
+    pub sky_log_num_tiles: i16,
+    pub visibility: i32,
+    pub song_id: u32,
+    pub parallax_type: u8,
+    pub map_rev: u32,
+    pub num_sectors: u16,
+    pub num_walls: u16,
+    pub num_sprites: u16,
+    pub x_sprite_size: u32,
+    pub x_wall_size: u32,
+    pub x_sector_size: u32,
+}
+
+@derive(Copy, Eq)
+pub struct Sector {
+    pub wall_ptr: i16,
+    pub wall_num: i16,
+    pub ceiling_z: i32,
+    pub floor_z: i32,
+    pub ceiling_stat: u16,
+    pub floor_stat: u16,
+    pub ceiling_picnum: i16,
+    pub ceiling_heinum: i16,
+    pub ceiling_shade: i8,
+    pub ceiling_pal: u8,
+    pub ceiling_xpanning: u8,
+    pub ceiling_ypanning: u8,
+    pub floor_picnum: i16,
+    pub floor_heinum: i16,
+    pub floor_shade: i8,
+    pub floor_pal: u8,
+    pub floor_xpanning: u8,
+    pub floor_ypanning: u8,
+    pub visibility: u8,
+    pub fogpal: u8,
+    pub lotag: i16,
+    pub hitag: i16,
+    pub extra: i16,
+}
+
+@derive(Copy, Eq)
+pub struct Wall {
+    pub x: i32,
+    pub y: i32,
+    pub point2: i16,
+    pub next_wall: i16,
+    pub next_sector: i16,
+    pub cstat: u16,
+    pub picnum: i16,
+    pub overpicnum: i16,
+    pub shade: i8,
+    pub pal: u8,
+    pub xrepeat: u8,
+    pub yrepeat: u8,
+    pub xpanning: u8,
+    pub ypanning: u8,
+    pub lotag: i16,
+    pub hitag: i16,
+    pub extra: i16,
+}
+
+@derive(Copy, Eq)
+pub struct Sprite {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub cstat: u16,
+    pub picnum: i16,
+    pub shade: i8,
+    pub pal: u8,
+    pub clipdist: u8,
+    pub blend: u8,
+    pub xrepeat: u8,
+    pub yrepeat: u8,
+    pub xoffset: i8,
+    pub yoffset: i8,
+    pub sectnum: i16,
+    pub statnum: i16,
+    pub ang: i16,
+    pub owner: i16,
+    pub xvel: i16,
+    pub yvel: i16,
+    pub zvel: i16,
+    pub lotag: i16,
+    pub hitag: i16,
+    pub extra: i16,
+}
+
+@derive(Copy, Eq)
+pub struct XSector {
+    pub reference: i32,
+    pub state: u32,
+    pub data: u32,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+    pub off_ceil_z: i32,
+    pub on_ceil_z: i32,
+    pub off_floor_z: i32,
+    pub on_floor_z: i32,
+}
+
+@derive(Copy, Eq)
+pub struct XWall {
+    pub reference: i32,
+    pub state: u32,
+    pub data: i32,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+}
+
+@derive(Copy, Eq)
+pub struct XSprite {
+    pub reference: i32,
+    pub state: u32,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+    pub data1: i32,
+    pub data2: i32,
+    pub data3: i32,
+    pub data4: u32,
+}
+
+fn empty_xsector() -> XSector {
+    XSector {
+        reference: -1i32,
+        state: 0u32,
+        data: 0u32,
+        tx_id: 0u32,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+        off_ceil_z: 0i32,
+        on_ceil_z: 0i32,
+        off_floor_z: 0i32,
+        on_floor_z: 0i32,
+    }
+}
+
+fn empty_xwall() -> XWall {
+    XWall {
+        reference: -1i32,
+        state: 0u32,
+        data: 0i32,
+        tx_id: 0u32,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+    }
+}
+
+fn empty_xsprite() -> XSprite {
+    XSprite {
+        reference: -1i32,
+        state: 0u32,
+        tx_id: 0u32,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+        data1: 0i32,
+        data2: 0i32,
+        data3: 0i32,
+        data4: 0u32,
+    }
+}
+
+fn decode_xsector(buf: [u8], sector_idx: i32) -> XSector fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let _busy = br.read_unsigned(17u32)?
+    let data = br.read_unsigned(16u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let _busy_wave_a = br.read_unsigned(3u32)?
+    let _busy_wave_b = br.read_unsigned(3u32)?
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    // Skip busyTimeA through ceilpal (12+12+1+1+8+8+1+1+8+4+1+1+1+1+8+1+1+1+1+1+3+8+11+1+1+1+1+3+1+1+1+1+1+1+1+1+12+12+1+1+4 = 140 bits).
+    br.skip_bits(140u32)?
+    let off_ceil_z = br.read_signed(32u32)?
+    let on_ceil_z = br.read_signed(32u32)?
+    let off_floor_z = br.read_signed(32u32)?
+    let on_floor_z = br.read_signed(32u32)?
+    XSector {
+        reference: sector_idx,
+        state: state,
+        data: data,
+        tx_id: tx_id,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+        off_ceil_z: off_ceil_z,
+        on_ceil_z: on_ceil_z,
+        off_floor_z: off_floor_z,
+        on_floor_z: on_floor_z,
+    }
+}
+
+fn decode_xwall(buf: [u8], wall_idx: i32) -> XWall fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let _busy = br.read_unsigned(17u32)?
+    let data = br.read_signed(16u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let _unused1 = br.read_unsigned(6u32)?
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    XWall {
+        reference: wall_idx,
+        state: state,
+        data: data,
+        tx_id: tx_id,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+    }
+}
+
+fn decode_xsprite(buf: [u8], sprite_idx: i32) -> XSprite fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let _busy = br.read_unsigned(17u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    // Skip wave through DudeLockout (2+12+12+1+1+2+2+1+1+8+1+1+1+3+1+1+1+1+1+1+1+2+5+1+1+1+1 = 66 bits).
+    br.skip_bits(66u32)?
+    let data1 = br.read_signed(16u32)?
+    let data2 = br.read_signed(16u32)?
+    let data3 = br.read_signed(16u32)?
+    // Skip goalAng(11)+dodgeDir(2)+locked(1)+medium(2)+respawn(2) = 18 bits.
+    br.skip_bits(18u32)?
+    let data4 = br.read_unsigned(16u32)?
+    XSprite {
+        reference: sprite_idx,
+        state: state,
+        tx_id: tx_id,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+        data1: data1,
+        data2: data2,
+        data3: data3,
+        data4: data4,
+    }
+}
+
+pub struct BloodMap {
+    pub header: MapHeader,
+    pub sky_offsets: Vec<u16>,
+    pub sectors: Vec<Sector>,
+    pub walls: Vec<Wall>,
+    pub sprites: Vec<Sprite>,
+    pub x_sectors: Vec<XSector>,
+    pub x_walls: Vec<XWall>,
+    pub x_sprites: Vec<XSprite>,
+}
+
+fn read_u32_le_at(buf: [u8], at: u64) -> u32 fails { FormatError } {
+    if at > buf.len() || 4u64 > buf.len() - at {
+        fail .Truncated
+    }
+    let r = std.bytes.Reader.new(buf[at..(at + 4u64)])
+    r.u32_le() ?? fail .Truncated
+}
+
+pub fn BloodMap.parse(data: [u8]) -> BloodMap fails { FormatError } {
+    if data.len() < 43u64 {
+        fail .Truncated
+    }
+    if data[0] != 0x42u8 || data[1] != 0x4Cu8 || data[2] != 0x4Du8 || data[3] != 0x1au8 {
+        fail .BadMagic
+    }
+
+    let sig_r = std.bytes.Reader.new(data[4..6])
+    let version = sig_r.u16_le() ?? fail .Truncated
+    let ver_major = version & 0xff00u16
+    let encrypted = if ver_major == 0x0700u16 {
+        true
+    } else if ver_major == 0x0600u16 {
+        false
+    } else {
+        fail .UnsupportedVersion
+    }
+
+    let mh_buf: Vec<u8> = Vec.with_capacity(37u64)
+    mh_buf.push_bytes(data[6..43])
+    let raw_song_id = read_u32_le_at(mh_buf.view_of(), 0x16u64)?
+    if raw_song_id != 0u32 && raw_song_id != MAP_HEADER_NEW && raw_song_id != MAP_HEADER_OLD {
+        db_crypt(mut mh_buf.view_of_mut(), MAP_HEADER_NEW)
+    }
+
+    let mh_view = mh_buf.view_of()
+    let mr = std.bytes.Reader.new(mh_view)
+    let start_x = mr.i32_le() ?? fail .Truncated
+    let start_y = mr.i32_le() ?? fail .Truncated
+    let start_z = mr.i32_le() ?? fail .Truncated
+    let start_ang = mr.i16_le() ?? fail .Truncated
+    let start_sector = mr.i16_le() ?? fail .Truncated
+    let sky_log_num_tiles = mr.i16_le() ?? fail .Truncated
+    let visibility = mr.i32_le() ?? fail .Truncated
+    let song_id = mr.u32_le() ?? fail .Truncated
+    let parallax_type = mr.u8() ?? fail .Truncated
+    let map_rev = mr.u32_le() ?? fail .Truncated
+    let num_sectors = mr.u16_le() ?? fail .Truncated
+    let num_walls = mr.u16_le() ?? fail .Truncated
+    let num_sprites = mr.u16_le() ?? fail .Truncated
+
+    if encrypted {
+        if song_id != 0u32 && song_id != MAP_HEADER_NEW && song_id != MAP_HEADER_OLD {
+            fail .Corrupt
+        }
+    } else if song_id != 0u32 {
+        fail .Corrupt
+    }
+
+    if sky_log_num_tiles < 0i16 || sky_log_num_tiles > MAX_SKY_LOG_TILES {
+        fail .Overflow
+    }
+
+    let pos: u64 = 43u64
+    let x_sprite_size = N_XSPRITE_SIZE
+    let x_wall_size = N_XWALL_SIZE
+    let x_sector_size = N_XSECTOR_SIZE
+
+    if encrypted {
+        if 128u64 > data.len() - pos {
+            fail .Truncated
+        }
+        let ext_buf: Vec<u8> = Vec.with_capacity(128u64)
+        ext_buf.push_bytes(data[pos..(pos + 128u64)])
+        pos = pos + 128u64
+        db_crypt(mut ext_buf.view_of_mut(), num_walls.to_u32())
+        let ext_view = ext_buf.view_of()
+        x_sprite_size = read_u32_le_at(ext_view, 0x40u64)?
+        x_wall_size = read_u32_le_at(ext_view, 0x44u64)?
+        x_sector_size = read_u32_le_at(ext_view, 0x48u64)?
+        if x_sprite_size > N_XSPRITE_SIZE || x_wall_size > N_XWALL_SIZE || x_sector_size > N_XSECTOR_SIZE {
+            fail .Corrupt
+        }
+    }
+
+    let sky_count = 1u64 << sky_log_num_tiles.to_u64()
+    let sky_bytes = sky_count * 2u64
+    if sky_bytes > data.len() - pos {
+        fail .Truncated
+    }
+    let sky_buf: Vec<u8> = Vec.with_capacity(sky_bytes)
+    sky_buf.push_bytes(data[pos..(pos + sky_bytes)])
+    pos = pos + sky_bytes
+    if encrypted {
+        db_crypt(mut sky_buf.view_of_mut(), sky_bytes.to_u32())
+    }
+    let sky_offsets: Vec<u16> = Vec.with_capacity(sky_count)
+    let sky_view = sky_buf.view_of()
+    let sky_r = std.bytes.Reader.new(sky_view)
+    for _i in 0u64..sky_count {
+        sky_offsets.push(sky_r.u16_le() ?? fail .Truncated)
+    }
+
+    let ns = num_sectors.to_u64()
+    let nw = num_walls.to_u64()
+    let nsp = num_sprites.to_u64()
+
+    let sectors: Vec<Sector> = Vec.with_capacity(ns)
+    let x_sectors: Vec<XSector> = Vec.new()
+    x_sectors.push(empty_xsector())
+
+    let sec_key = sector_crypt_key(map_rev)
+    let sec_buf: Vec<u8> = Vec.with_capacity(SECTOR_SIZE)
+    let xsec_buf: Vec<u8> = Vec.with_capacity(x_sector_size.to_u64())
+
+    for si in 0u64..ns {
+        if SECTOR_SIZE > data.len() - pos {
+            fail .Truncated
+        }
+        sec_buf.clear()
+        sec_buf.push_bytes(data[pos..(pos + SECTOR_SIZE)])
+        pos = pos + SECTOR_SIZE
+        if encrypted {
+            db_crypt(mut sec_buf.view_of_mut(), sec_key)
+        }
+        let sv = sec_buf.view_of()
+        let sr = std.bytes.Reader.new(sv)
+        let wall_ptr = sr.i16_le() ?? fail .Truncated
+        let wall_num = sr.i16_le() ?? fail .Truncated
+        let ceiling_z = sr.i32_le() ?? fail .Truncated
+        let floor_z = sr.i32_le() ?? fail .Truncated
+        let ceiling_stat = sr.u16_le() ?? fail .Truncated
+        let floor_stat = sr.u16_le() ?? fail .Truncated
+        let ceiling_picnum = sr.i16_le() ?? fail .Truncated
+        let ceiling_heinum = sr.i16_le() ?? fail .Truncated
+        let ceiling_shade = sr.i8() ?? fail .Truncated
+        let ceiling_pal = sr.u8() ?? fail .Truncated
+        let ceiling_xpanning = sr.u8() ?? fail .Truncated
+        let ceiling_ypanning = sr.u8() ?? fail .Truncated
+        let floor_picnum = sr.i16_le() ?? fail .Truncated
+        let floor_heinum = sr.i16_le() ?? fail .Truncated
+        let floor_shade = sr.i8() ?? fail .Truncated
+        let floor_pal = sr.u8() ?? fail .Truncated
+        let floor_xpanning = sr.u8() ?? fail .Truncated
+        let floor_ypanning = sr.u8() ?? fail .Truncated
+        let s_visibility = sr.u8() ?? fail .Truncated
+        let fogpal = sr.u8() ?? fail .Truncated
+        let lotag = sr.i16_le() ?? fail .Truncated
+        let hitag = sr.i16_le() ?? fail .Truncated
+        let raw_extra = sr.i16_le() ?? fail .Truncated
+
+        let extra_idx = if raw_extra > 0i16 {
+            let xsz = x_sector_size.to_u64()
+            if xsz > data.len() - pos {
+                fail .Truncated
+            }
+            xsec_buf.clear()
+            xsec_buf.push_bytes(data[pos..(pos + xsz)])
+            pos = pos + xsz
+            let xs = decode_xsector(xsec_buf.view_of(), si.to_i32())?
+            let idx = x_sectors.len()
+            if idx > 32767u64 {
+                fail .Overflow
+            }
+            x_sectors.push(xs)
+            idx.to_i16()
+        } else {
+            raw_extra
+        }
+
+        sectors.push(Sector {
+            wall_ptr: wall_ptr,
+            wall_num: wall_num,
+            ceiling_z: ceiling_z,
+            floor_z: floor_z,
+            ceiling_stat: ceiling_stat,
+            floor_stat: floor_stat,
+            ceiling_picnum: ceiling_picnum,
+            ceiling_heinum: ceiling_heinum,
+            ceiling_shade: ceiling_shade,
+            ceiling_pal: ceiling_pal,
+            ceiling_xpanning: ceiling_xpanning,
+            ceiling_ypanning: ceiling_ypanning,
+            floor_picnum: floor_picnum,
+            floor_heinum: floor_heinum,
+            floor_shade: floor_shade,
+            floor_pal: floor_pal,
+            floor_xpanning: floor_xpanning,
+            floor_ypanning: floor_ypanning,
+            visibility: s_visibility,
+            fogpal: fogpal,
+            lotag: lotag,
+            hitag: hitag,
+            extra: extra_idx,
+        })
+    }
+
+    let walls: Vec<Wall> = Vec.with_capacity(nw)
+    let x_walls: Vec<XWall> = Vec.new()
+    x_walls.push(empty_xwall())
+
+    let w_key = wall_crypt_key(map_rev)
+    let wall_buf: Vec<u8> = Vec.with_capacity(WALL_SIZE)
+    let xwall_buf: Vec<u8> = Vec.with_capacity(x_wall_size.to_u64())
+
+    for wi in 0u64..nw {
+        if WALL_SIZE > data.len() - pos {
+            fail .Truncated
+        }
+        wall_buf.clear()
+        wall_buf.push_bytes(data[pos..(pos + WALL_SIZE)])
+        pos = pos + WALL_SIZE
+        if encrypted {
+            db_crypt(mut wall_buf.view_of_mut(), w_key)
+        }
+        let wv = wall_buf.view_of()
+        let wr = std.bytes.Reader.new(wv)
+        let wx = wr.i32_le() ?? fail .Truncated
+        let wy = wr.i32_le() ?? fail .Truncated
+        let point2 = wr.i16_le() ?? fail .Truncated
+        let next_wall = wr.i16_le() ?? fail .Truncated
+        let next_sector = wr.i16_le() ?? fail .Truncated
+        let cstat = wr.u16_le() ?? fail .Truncated
+        let picnum = wr.i16_le() ?? fail .Truncated
+        let overpicnum = wr.i16_le() ?? fail .Truncated
+        let shade = wr.i8() ?? fail .Truncated
+        let pal = wr.u8() ?? fail .Truncated
+        let xrepeat = wr.u8() ?? fail .Truncated
+        let yrepeat = wr.u8() ?? fail .Truncated
+        let xpanning = wr.u8() ?? fail .Truncated
+        let ypanning = wr.u8() ?? fail .Truncated
+        let lotag = wr.i16_le() ?? fail .Truncated
+        let hitag = wr.i16_le() ?? fail .Truncated
+        let raw_extra = wr.i16_le() ?? fail .Truncated
+
+        let extra_idx = if raw_extra > 0i16 {
+            let xsz = x_wall_size.to_u64()
+            if xsz > data.len() - pos {
+                fail .Truncated
+            }
+            xwall_buf.clear()
+            xwall_buf.push_bytes(data[pos..(pos + xsz)])
+            pos = pos + xsz
+            let xw = decode_xwall(xwall_buf.view_of(), wi.to_i32())?
+            let idx = x_walls.len()
+            if idx > 32767u64 {
+                fail .Overflow
+            }
+            x_walls.push(xw)
+            idx.to_i16()
+        } else {
+            raw_extra
+        }
+
+        walls.push(Wall {
+            x: wx,
+            y: wy,
+            point2: point2,
+            next_wall: next_wall,
+            next_sector: next_sector,
+            cstat: cstat,
+            picnum: picnum,
+            overpicnum: overpicnum,
+            shade: shade,
+            pal: pal,
+            xrepeat: xrepeat,
+            yrepeat: yrepeat,
+            xpanning: xpanning,
+            ypanning: ypanning,
+            lotag: lotag,
+            hitag: hitag,
+            extra: extra_idx,
+        })
+    }
+
+    let sprites: Vec<Sprite> = Vec.with_capacity(nsp)
+    let x_sprites: Vec<XSprite> = Vec.new()
+    x_sprites.push(empty_xsprite())
+
+    let sp_key = sprite_crypt_key(map_rev)
+    let spr_buf: Vec<u8> = Vec.with_capacity(SPRITE_SIZE)
+    let xspr_buf: Vec<u8> = Vec.with_capacity(x_sprite_size.to_u64())
+
+    for spi in 0u64..nsp {
+        if SPRITE_SIZE > data.len() - pos {
+            fail .Truncated
+        }
+        spr_buf.clear()
+        spr_buf.push_bytes(data[pos..(pos + SPRITE_SIZE)])
+        pos = pos + SPRITE_SIZE
+        if encrypted {
+            db_crypt(mut spr_buf.view_of_mut(), sp_key)
+        }
+        let spv = spr_buf.view_of()
+        let spr = std.bytes.Reader.new(spv)
+        let sx = spr.i32_le() ?? fail .Truncated
+        let sy = spr.i32_le() ?? fail .Truncated
+        let sz = spr.i32_le() ?? fail .Truncated
+        let cstat = spr.u16_le() ?? fail .Truncated
+        let picnum = spr.i16_le() ?? fail .Truncated
+        let shade = spr.i8() ?? fail .Truncated
+        let pal = spr.u8() ?? fail .Truncated
+        let clipdist = spr.u8() ?? fail .Truncated
+        let blend = spr.u8() ?? fail .Truncated
+        let xrepeat = spr.u8() ?? fail .Truncated
+        let yrepeat = spr.u8() ?? fail .Truncated
+        let xoffset = spr.i8() ?? fail .Truncated
+        let yoffset = spr.i8() ?? fail .Truncated
+        let sectnum = spr.i16_le() ?? fail .Truncated
+        let statnum = spr.i16_le() ?? fail .Truncated
+        let ang = spr.i16_le() ?? fail .Truncated
+        let owner = spr.i16_le() ?? fail .Truncated
+        let xvel = spr.i16_le() ?? fail .Truncated
+        let yvel = spr.i16_le() ?? fail .Truncated
+        let zvel = spr.i16_le() ?? fail .Truncated
+        let lotag = spr.i16_le() ?? fail .Truncated
+        let hitag = spr.i16_le() ?? fail .Truncated
+        let raw_extra = spr.i16_le() ?? fail .Truncated
+
+        let extra_idx = if raw_extra > 0i16 {
+            let xsz = x_sprite_size.to_u64()
+            if xsz > data.len() - pos {
+                fail .Truncated
+            }
+            xspr_buf.clear()
+            xspr_buf.push_bytes(data[pos..(pos + xsz)])
+            pos = pos + xsz
+            let xsp = decode_xsprite(xspr_buf.view_of(), spi.to_i32())?
+            let idx = x_sprites.len()
+            if idx > 32767u64 {
+                fail .Overflow
+            }
+            x_sprites.push(xsp)
+            idx.to_i16()
+        } else {
+            raw_extra
+        }
+
+        sprites.push(Sprite {
+            x: sx,
+            y: sy,
+            z: sz,
+            cstat: cstat,
+            picnum: picnum,
+            shade: shade,
+            pal: pal,
+            clipdist: clipdist,
+            blend: blend,
+            xrepeat: xrepeat,
+            yrepeat: yrepeat,
+            xoffset: xoffset,
+            yoffset: yoffset,
+            sectnum: sectnum,
+            statnum: statnum,
+            ang: ang,
+            owner: owner,
+            xvel: xvel,
+            yvel: yvel,
+            zvel: zvel,
+            lotag: lotag,
+            hitag: hitag,
+            extra: extra_idx,
+        })
+    }
+
+    BloodMap {
+        header: MapHeader {
+            version: version,
+            encrypted: encrypted,
+            start_x: start_x,
+            start_y: start_y,
+            start_z: start_z,
+            start_ang: start_ang,
+            start_sector: start_sector,
+            sky_log_num_tiles: sky_log_num_tiles,
+            visibility: visibility,
+            song_id: song_id,
+            parallax_type: parallax_type,
+            map_rev: map_rev,
+            num_sectors: num_sectors,
+            num_walls: num_walls,
+            num_sprites: num_sprites,
+            x_sprite_size: x_sprite_size,
+            x_wall_size: x_wall_size,
+            x_sector_size: x_sector_size,
+        },
+        sky_offsets: move sky_offsets,
+        sectors: move sectors,
+        walls: move walls,
+        sprites: move sprites,
+        x_sectors: move x_sectors,
+        x_walls: move x_walls,
+        x_sprites: move x_sprites,
+    }
+}
+
+pub fn BloodMap.header(m: BloodMap) -> MapHeader {
+    m.header
+}
+
+pub fn BloodMap.sector_count(m: BloodMap) -> u64 {
+    m.sectors.len()
+}
+
+pub fn BloodMap.wall_count(m: BloodMap) -> u64 {
+    m.walls.len()
+}
+
+pub fn BloodMap.sprite_count(m: BloodMap) -> u64 {
+    m.sprites.len()
+}

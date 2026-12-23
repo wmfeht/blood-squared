@@ -1,0 +1,47 @@
+namespace formats
+
+/// Blood 256-entry RGB8 palette (768 bytes, values 0..255).
+/// Verified against NBlood source/blood/src/screen.cpp and retail BLOOD.PAL:
+/// raw palette bytes are 8-bit 0..255, and index 255 is forced to (0, 0, 0).
+pub struct Palette {
+    rgb: Vec<u8>,
+}
+
+pub fn Palette.from_bytes(bytes: [u8]) -> Palette fails { FormatError } {
+    if bytes.len() < 768u64 {
+        fail .Truncated
+    }
+    if bytes.len() > 768u64 {
+        fail .Corrupt
+    }
+    let rgb: Vec<u8> = Vec.with_capacity(768u64)
+    rgb.push_bytes(bytes[0u64..768u64])
+    // Force color index 255 to black per NBlood scrLoadPalette (screen.cpp).
+    rgb[765u64] = 0u8
+    rgb[766u64] = 0u8
+    rgb[767u64] = 0u8
+    Palette { rgb: move rgb }
+}
+
+pub fn Palette.load_from_rff(rff: Rff) -> Palette fails { FormatError } {
+    let idx = match rff.lookup_id(0i32, "PAL") {
+        .Some(i) => i,
+        .None => {
+            let .Some(i) = rff.lookup_name("BLOOD", "PAL") else {
+                fail .NotFound
+            }
+            i
+        },
+    }
+    let raw = rff.read_lump(idx)?
+    Palette.from_bytes(raw.view_of())?
+}
+
+pub fn Palette.as_bytes(p: Palette) -> [u8] {
+    p.rgb.view_of()
+}
+
+pub fn Palette.rgb_at(p: Palette, idx: u8) -> (u8, u8, u8) {
+    let base = idx.to_u64() * 3u64
+    (p.rgb[base], p.rgb[base + 1u64], p.rgb[base + 2u64])
+}

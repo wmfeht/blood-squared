@@ -1,0 +1,243 @@
+namespace formats
+
+pub const DICT_CRYPT: u8 = 16u8
+
+/// Matches NBlood's Resource::Crypt (source/blood/src/resource.cpp).
+@overflow(wrap)
+pub fn crypt_rff(mut buf: [u8], key: u16) {
+    loop (i: u64 = 0u64, k: u16 = key) {
+        if i >= buf.len() {
+            break
+        }
+        let mask = ((k >> 1u16) & 0xffu16).to_u8()
+        buf[i] = buf[i] ^ mask
+        continue(i + 1u64, k + 1u16)
+    }
+}
+
+@overflow(wrap)
+fn rff_dict_key(offset: u32, version: i16) -> u16 {
+    let minor = version.to_u32() & 0xffu32
+    (offset + minor * offset).to_u16()
+}
+
+fn ascii_upper(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 {
+        b - 32u8
+    } else {
+        b
+    }
+}
+
+fn eq_ascii_ci(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    loop (i: u64 = 0u64) {
+        if i >= a.len() {
+            break true
+        }
+        if ascii_upper(a[i]) != ascii_upper(b[i]) {
+            break false
+        }
+        continue(i + 1u64)
+    }
+}
+
+fn cstr_len(buf: [u8]) -> u64 {
+    loop (i: u64 = 0u64) {
+        if i >= buf.len() || buf[i] == 0u8 {
+            break i
+        }
+        continue(i + 1u64)
+    }
+}
+
+@derive(Copy, Eq)
+pub struct RffEntry {
+    pub offset: u32,
+    pub size: u32,
+    pub flags: u8,
+    pub id: i32,
+    pub ext: [u8; 3],
+    pub ext_len: u8,
+    pub name: [u8; 8],
+    pub name_len: u8,
+}
+
+pub fn RffEntry.is_encrypted(e: RffEntry) -> bool {
+    (e.flags & DICT_CRYPT) != 0u8
+}
+
+pub struct Rff {
+    version: i16,
+    entries: Vec<RffEntry>,
+    data: Vec<u8>,
+}
+
+pub fn Rff.parse(data: [u8]) -> Rff fails { FormatError } {
+    if data.len() < 32u64 {
+        fail .Truncated
+    }
+    if data[0] != 0x52u8 || data[1] != 0x46u8 || data[2] != 0x46u8 || data[3] != 0x1au8 {
+        fail .BadMagic
+    }
+
+    let hdr = std.bytes.Reader.new(data[4..32])
+    let version = hdr.i16_le() ?? fail .Truncated
+    let _pad1 = hdr.i16_le() ?? fail .Truncated
+    let dict_offset = hdr.u32_le() ?? fail .Truncated
+    let file_num = hdr.u32_le() ?? fail .Truncated
+
+    let ver_major = version.to_u16() & 0xff00u16
+    let encrypted = if ver_major == 0x0200u16 {
+        false
+    } else if ver_major == 0x0300u16 {
+        true
+    } else {
+        fail .UnsupportedVersion
+    }
+
+    let dict_off_u64 = dict_offset.to_u64()
+    let file_num_u64 = file_num.to_u64()
+    let dict_bytes_len = file_num_u64 * 48u64
+    if dict_off_u64 > data.len() || dict_bytes_len > data.len() - dict_off_u64 {
+        fail .Truncated
+    }
+
+    let entries: Vec<RffEntry> = Vec.with_capacity(file_num_u64)
+    if file_num_u64 > 0u64 {
+        let dict_buf: Vec<u8> = Vec.with_capacity(dict_bytes_len)
+        dict_buf.push_bytes(data[dict_off_u64..(dict_off_u64 + dict_bytes_len)])
+        if encrypted {
+            let key = rff_dict_key(dict_offset, version)
+            crypt_rff(mut dict_buf.view_of_mut(), key)
+        }
+
+        let dict_view = dict_buf.view_of()
+        let dr = std.bytes.Reader.new(dict_view)
+        for _i in 0u64..file_num_u64 {
+            let _unused1 = dr.take(16u64) ?? fail .Truncated
+            let offset = dr.u32_le() ?? fail .Truncated
+            let size = dr.u32_le() ?? fail .Truncated
+            let _unused2 = dr.take(8u64) ?? fail .Truncated
+            let flags = dr.u8() ?? fail .Truncated
+            let ext_raw = dr.take(3u64) ?? fail .Truncated
+            let ext_arr: [u8; 3] = [ext_raw[0], ext_raw[1], ext_raw[2]]
+            let ext_len = cstr_len(ext_raw).to_u8()
+            let name_raw = dr.take(8u64) ?? fail .Truncated
+            let name_arr: [u8; 8] = [
+                name_raw[0], name_raw[1], name_raw[2], name_raw[3],
+                name_raw[4], name_raw[5], name_raw[6], name_raw[7],
+            ]
+            let name_len = cstr_len(name_raw).to_u8()
+            let id = dr.i32_le() ?? fail .Truncated
+
+            let off_u64 = offset.to_u64()
+            let size_u64 = size.to_u64()
+            if off_u64 > data.len() || size_u64 > data.len() - off_u64 {
+                fail .Truncated
+            }
+
+            entries.push(RffEntry {
+                offset: offset,
+                size: size,
+                flags: flags,
+                id: id,
+                ext: ext_arr,
+                ext_len: ext_len,
+                name: name_arr,
+                name_len: name_len,
+            })
+        }
+    }
+
+    let owned: Vec<u8> = Vec.with_capacity(data.len())
+    owned.push_bytes(data)
+
+    Rff {
+        version: version,
+        entries: move entries,
+        data: move owned,
+    }
+}
+
+pub fn Rff.version(r: Rff) -> i16 {
+    r.version
+}
+
+pub fn Rff.lump_count(r: Rff) -> u64 {
+    r.entries.len()
+}
+
+pub fn Rff.entry(r: Rff, idx: u64) -> Option<RffEntry> {
+    if idx >= r.entries.len() {
+        return .None
+    }
+    .Some(r.entries[idx])
+}
+
+pub fn Rff.lookup_name(r: Rff, name: str, ext: str) -> Option<u64> {
+    let name_bytes = std.bytes.of_str(name)
+    let ext_bytes = std.bytes.of_str(ext)
+    loop (i: u64 = 0u64) {
+        if i >= r.entries.len() {
+            break .None
+        }
+        let e = r.entries[i]
+        let elen = e.ext_len.to_u64()
+        let nlen = e.name_len.to_u64()
+        if eq_ascii_ci(e.name[0u64..nlen], name_bytes) && eq_ascii_ci(e.ext[0u64..elen], ext_bytes) {
+            break .Some(i)
+        }
+        continue(i + 1u64)
+    }
+}
+
+pub fn Rff.lookup_id(r: Rff, id: i32, ext: str) -> Option<u64> {
+    let ext_bytes = std.bytes.of_str(ext)
+    loop (i: u64 = 0u64) {
+        if i >= r.entries.len() {
+            break .None
+        }
+        let e = r.entries[i]
+        let elen = e.ext_len.to_u64()
+        if e.id == id && eq_ascii_ci(e.ext[0u64..elen], ext_bytes) {
+            break .Some(i)
+        }
+        continue(i + 1u64)
+    }
+}
+
+pub fn Rff.read_lump(r: Rff, idx: u64) -> Vec<u8> fails { FormatError } {
+    if idx >= r.entries.len() {
+        fail .NotFound
+    }
+    let e = r.entries[idx]
+    let off = e.offset.to_u64()
+    let sz = e.size.to_u64()
+    if off > r.data.len() || sz > r.data.len() - off {
+        fail .Truncated
+    }
+    let out: Vec<u8> = Vec.with_capacity(sz)
+    out.push_bytes(r.data.view_range(off, off + sz))
+    if (e.flags & DICT_CRYPT) != 0u8 {
+        let crypt_len = if sz > 256u64 { 256u64 } else { sz }
+        crypt_rff(mut out.slice_mut(0u64, crypt_len), 0u16)
+    }
+    out
+}
+
+pub fn Rff.read_by_name(r: Rff, name: str, ext: str) -> Vec<u8> fails { FormatError } {
+    let .Some(idx) = r.lookup_name(name, ext) else {
+        fail .NotFound
+    }
+    r.read_lump(idx)?
+}
+
+pub fn Rff.read_by_id(r: Rff, id: i32, ext: str) -> Vec<u8> fails { FormatError } {
+    let .Some(idx) = r.lookup_id(id, ext) else {
+        fail .NotFound
+    }
+    r.read_lump(idx)?
+}

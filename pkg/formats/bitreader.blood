@@ -1,0 +1,97 @@
+namespace formats
+
+/// LSB-first bit reader matching NBlood's BitReader (source/blood/src/common_game.h).
+@derive(Copy)
+pub struct BitReader {
+    data: [u8],
+    byte_pos: u64,
+    bit_pos: u32,
+}
+
+pub fn BitReader.new(data: [u8]) -> BitReader {
+    BitReader { data: data, byte_pos: 0u64, bit_pos: 0u32 }
+}
+
+pub fn BitReader.new_at(data: [u8], bit_offset: u64) -> BitReader fails { FormatError } {
+    let byte_pos = bit_offset >> 3u64
+    let bit_pos = (bit_offset & 7u64).to_u32()
+    if byte_pos > data.len() || (byte_pos == data.len() && bit_pos > 0u32) {
+        fail .Truncated
+    }
+    BitReader { data: data, byte_pos: byte_pos, bit_pos: bit_pos }
+}
+
+pub fn BitReader.bit_offset(br: BitReader) -> u64 {
+    (br.byte_pos << 3u64) + br.bit_pos.to_u64()
+}
+
+pub fn BitReader.read_bit(mut br: BitReader) -> u32 fails { FormatError } {
+    if br.byte_pos >= br.data.len() {
+        fail .Truncated
+    }
+    let byte_val = br.data[br.byte_pos].to_u32()
+    let bit = (byte_val >> br.bit_pos) & 1u32
+    let next_bit = br.bit_pos + 1u32
+    if next_bit >= 8u32 {
+        br.bit_pos = 0u32
+        br.byte_pos = br.byte_pos + 1u64
+    } else {
+        br.bit_pos = next_bit
+    }
+    bit
+}
+
+pub fn BitReader.skip_bits(mut br: BitReader, bits: u32) fails { FormatError } {
+    let total = br.bit_pos.to_u64() + bits.to_u64()
+    let add_bytes = total >> 3u64
+    let rem_bits = (total & 7u64).to_u32()
+    if add_bytes > br.data.len() - br.byte_pos {
+        fail .Truncated
+    }
+    let next_byte = br.byte_pos + add_bytes
+    if next_byte == br.data.len() && rem_bits > 0u32 {
+        fail .Truncated
+    }
+    br.byte_pos = next_byte
+    br.bit_pos = rem_bits
+}
+
+pub fn BitReader.read_unsigned(mut br: BitReader, bits: u32) -> u32 fails { FormatError } {
+    if bits > 32u32 {
+        fail .Overflow
+    }
+    if bits == 0u32 {
+        return 0u32
+    }
+    loop (i: u32 = 0u32, acc: u32 = 0u32) {
+        if i >= bits {
+            break acc
+        }
+        let b = br.read_bit()?
+        continue(i + 1u32, acc | (b << i))
+    }
+}
+
+@overflow(wrap)
+fn sign_extend_u32(val: u32, bits: u32) -> i32 {
+    if bits == 0u32 {
+        return 0i32
+    }
+    if bits >= 32u32 {
+        return val.to_i32()
+    }
+    let sign_bit = 1u32 << (bits - 1u32)
+    let masked = val & ((sign_bit << 1u32) - 1u32)
+    ((masked ^ sign_bit) - sign_bit).to_i32()
+}
+
+pub fn BitReader.read_signed(mut br: BitReader, bits: u32) -> i32 fails { FormatError } {
+    if bits > 32u32 {
+        fail .Overflow
+    }
+    if bits == 0u32 {
+        return 0i32
+    }
+    let u = br.read_unsigned(bits)?
+    sign_extend_u32(u, bits)
+}

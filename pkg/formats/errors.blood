@@ -1,0 +1,11 @@
+namespace formats
+
+@derive(Copy, Eq)
+pub enum FormatError {
+    BadMagic,
+    UnsupportedVersion,
+    Truncated,
+    Corrupt,
+    NotFound,
+    Overflow,
+}

@@ -1,0 +1,166 @@
+namespace formats
+
+const MAX_ART_TILE_ID: u64 = 65536u64
+
+@derive(Copy, Eq)
+struct TileEntry {
+    width: u32,
+    height: u32,
+    picanm: u32,
+    offset: u64,
+    size: u64,
+}
+
+fn empty_tile_entry() -> TileEntry {
+    TileEntry { width: 0u32, height: 0u32, picanm: 0u32, offset: 0u64, size: 0u64 }
+}
+
+/// Collection of Build ART v1 tiles stored in column-major 8-bit indexed pixel format.
+pub struct TileSet {
+    tiles: Vec<TileEntry>,
+    pixels: Vec<u8>,
+}
+
+pub fn TileSet.new() -> TileSet {
+    TileSet {
+        tiles: Vec.new(),
+        pixels: Vec.new(),
+    }
+}
+
+pub fn TileSet.load_art(mut ts: TileSet, data: [u8]) -> u32 fails { FormatError } {
+    if data.len() < 16u64 {
+        fail .Truncated
+    }
+    let r = std.bytes.Reader.new(data)
+    let art_version = r.i32_le() ?? fail .Truncated
+    if art_version != 1i32 {
+        fail .UnsupportedVersion
+    }
+    let _num_tiles = r.i32_le() ?? fail .Truncated
+    let local_start = r.i32_le() ?? fail .Truncated
+    let local_end = r.i32_le() ?? fail .Truncated
+    if local_start < 0i32 || local_end < local_start {
+        fail .Corrupt
+    }
+
+    let start_u64 = local_start.to_u64()
+    let end_u64 = local_end.to_u64()
+    if end_u64 >= MAX_ART_TILE_ID {
+        fail .Overflow
+    }
+    let count = (end_u64 - start_u64) + 1u64
+
+    // tilesizx (count * 2) + tilesizy (count * 2) + picanm (count * 4) = count * 8 bytes.
+    let meta_bytes = count * 8u64
+    if meta_bytes > r.remaining() {
+        fail .Truncated
+    }
+
+    let widths: Vec<u32> = Vec.with_capacity(count)
+    let heights: Vec<u32> = Vec.with_capacity(count)
+    let anims: Vec<u32> = Vec.with_capacity(count)
+
+    for _i in 0u64..count {
+        let wx = r.i16_le() ?? fail .Truncated
+        if wx < 0i16 {
+            fail .Corrupt
+        }
+        widths.push(wx.to_u32())
+    }
+    for _i in 0u64..count {
+        let hy = r.i16_le() ?? fail .Truncated
+        if hy < 0i16 {
+            fail .Corrupt
+        }
+        heights.push(hy.to_u32())
+    }
+    for _i in 0u64..count {
+        let a = r.u32_le() ?? fail .Truncated
+        anims.push(a)
+    }
+
+    // Validate total pixel payload fits before mutating TileSet.
+    let total_pixels = loop (i: u64 = 0u64, sum: u64 = 0u64) {
+        if i >= count {
+            break sum
+        }
+        let tile_sz = widths[i].to_u64() * heights[i].to_u64()
+        if tile_sz > r.remaining() - sum {
+            fail .Truncated
+        }
+        continue(i + 1u64, sum + tile_sz)
+    }
+
+    let needed_len = end_u64 + 1u64
+    while ts.tiles.len() < needed_len {
+        ts.tiles.push(empty_tile_entry())
+    }
+
+    let base_off = ts.pixels.len()
+    let data_pos = r.pos()
+    ts.pixels.push_bytes(data[data_pos..(data_pos + total_pixels)])
+
+    let _cur = loop (i: u64 = 0u64, rel: u64 = 0u64) {
+        if i >= count {
+            break rel
+        }
+        let w = widths[i]
+        let h = heights[i]
+        let sz = w.to_u64() * h.to_u64()
+        let entry = if sz > 0u64 {
+            TileEntry {
+                width: w,
+                height: h,
+                picanm: anims[i],
+                offset: base_off + rel,
+                size: sz,
+            }
+        } else {
+            TileEntry {
+                width: 0u32,
+                height: 0u32,
+                picanm: anims[i],
+                offset: 0u64,
+                size: 0u64,
+            }
+        }
+        ts.tiles[start_u64 + i] = entry
+        continue(i + 1u64, rel + sz)
+    }
+
+    count.to_u32()
+}
+
+pub fn TileSet.tile_count(ts: TileSet) -> u32 {
+    ts.tiles.len().to_u32()
+}
+
+pub fn TileSet.tile_dims(ts: TileSet, idx: u32) -> (u32, u32) {
+    let i = idx.to_u64()
+    if i >= ts.tiles.len() {
+        return (0u32, 0u32)
+    }
+    let e = ts.tiles[i]
+    (e.width, e.height)
+}
+
+pub fn TileSet.tile_picanm(ts: TileSet, idx: u32) -> u32 {
+    let i = idx.to_u64()
+    if i >= ts.tiles.len() {
+        return 0u32
+    }
+    ts.tiles[i].picanm
+}
+
+pub fn TileSet.tile_pixels(ts: TileSet, idx: u32) -> [u8] {
+    let i = idx.to_u64()
+    if i >= ts.tiles.len() {
+        return ts.pixels.view_range(0u64, 0u64)
+    }
+    let e = ts.tiles[i]
+    if e.size == 0u64 {
+        return ts.pixels.view_range(0u64, 0u64)
+    }
+    ts.pixels.view_range(e.offset, e.offset + e.size)
+}

@@ -1,0 +1,297 @@
+namespace formats
+
+test "db_crypt roundtrip" {
+    let orig: [u8; 6] = [0x10u8, 0x20u8, 0x30u8, 0x40u8, 0xAAu8, 0xFEu8]
+    let buf: Vec<u8> = Vec.new()
+    buf.push_bytes(orig)
+    db_crypt(mut buf.view_of_mut(), MAP_HEADER_NEW)
+    db_crypt(mut buf.view_of_mut(), MAP_HEADER_NEW)
+    for i in 0u64..6u64 {
+        assert buf[i] == orig[i]
+    }
+}
+
+test "map parse synthetic v7 encrypted map" {
+    let rev: u32 = 7u32
+    let data: Vec<u8> = Vec.new()
+    // Signature: "BLM\x1a" + 0x0700
+    data.push_bytes([0x42u8, 0x4Cu8, 0x4Du8, 0x1au8])
+    data.push_u16_le(0x0700u16)
+
+    // MAPHEADER (37 bytes)
+    let mh: Vec<u8> = Vec.new()
+    mh.push_u32_le(100u32)   // start_x
+    mh.push_u32_le(200u32)   // start_y
+    mh.push_u32_le(300u32)   // start_z
+    mh.push_u16_le(512u16)   // start_ang
+    mh.push_u16_le(0u16)     // start_sector
+    mh.push_u16_le(0u16)     // sky_log_num_tiles (1 sky tile)
+    mh.push_u32_le(800u32)   // visibility
+    mh.push_u32_le(MAP_HEADER_NEW) // song_id
+    mh.push_byte(2u8)        // parallax_type
+    mh.push_u32_le(rev)      // map_rev
+    mh.push_u16_le(1u16)     // num_sectors
+    mh.push_u16_le(1u16)     // num_walls
+    mh.push_u16_le(1u16)     // num_sprites
+    assert mh.len() == 37u64
+    db_crypt(mut mh.view_of_mut(), MAP_HEADER_NEW)
+    data.push_bytes(mh.view_of())
+
+    // Extended header (128 bytes), encrypted with num_walls (1)
+    let ext: Vec<u8> = Vec.zeroed_u8(128u64)
+    ext.put_u32_le(0x40u64, 56u32)
+    ext.put_u32_le(0x44u64, 24u32)
+    ext.put_u32_le(0x48u64, 60u32)
+    db_crypt(mut ext.view_of_mut(), 1u32)
+    data.push_bytes(ext.view_of())
+
+    // Sky offsets (2 bytes), encrypted with 2
+    let sky: Vec<u8> = Vec.new()
+    sky.push_u16_le(0x0042u16)
+    db_crypt(mut sky.view_of_mut(), 2u32)
+    data.push_bytes(sky.view_of())
+
+    // Sector (40 bytes), extra = -1
+    let sec: Vec<u8> = Vec.zeroed_u8(40u64)
+    sec.put_u16_le(2u64, 1u16)        // wall_num
+    sec.put_u16_le(38u64, 0xFFFFu16)  // extra = -1
+    db_crypt(mut sec.view_of_mut(), sector_crypt_key(rev))
+    data.push_bytes(sec.view_of())
+
+    // Wall (32 bytes), encrypted with (rev * 40) | MAP_HEADER_NEW
+    let wall: Vec<u8> = Vec.zeroed_u8(32u64)
+    wall.put_u32_le(0u64, 1234u32)    // x
+    wall.put_u32_le(4u64, 5678u32)    // y
+    wall.put_u16_le(12u64, 0xFFFFu16) // next_sector = -1
+    wall.put_u16_le(30u64, 0xFFFFu16) // extra = -1
+    db_crypt(mut wall.view_of_mut(), wall_crypt_key(rev))
+    data.push_bytes(wall.view_of())
+
+    // Sprite (44 bytes), encrypted with (rev * 44) | MAP_HEADER_NEW
+    let spr: Vec<u8> = Vec.zeroed_u8(44u64)
+    spr.put_u32_le(0u64, 999u32)      // x
+    spr.put_u16_le(42u64, 0xFFFFu16)  // extra = -1
+    db_crypt(mut spr.view_of_mut(), sprite_crypt_key(rev))
+    data.push_bytes(spr.view_of())
+
+    let m = BloodMap.parse(data.view_of())?
+    let h = m.header()
+    assert h.encrypted
+    assert h.start_x == 100i32
+    assert h.start_y == 200i32
+    assert h.start_z == 300i32
+    assert h.start_ang == 512i16
+    assert h.num_sectors == 1u16
+    assert h.num_walls == 1u16
+    assert h.num_sprites == 1u16
+    assert m.sky_offsets[0] == 0x0042u16
+    assert m.walls[0].x == 1234i32
+    assert m.walls[0].y == 5678i32
+    assert m.walls[0].next_sector == -1i16
+    assert m.sprites[0].x == 999i32
+}
+
+fn write_bits_le(mut buf: [u8], bit_off: u64, width: u32, val: u32) {
+    for i in 0u32..width {
+        let bp = bit_off + i.to_u64()
+        let byte_idx = bp >> 3u64
+        let bit_idx = (bp & 7u64).to_u32()
+        let b = (val >> i) & 1u32
+        if b != 0u32 {
+            buf[byte_idx] = buf[byte_idx] | (1u8 << bit_idx.to_u8())
+        }
+    }
+}
+
+test "map parse synthetic v7 with XSector XWall XSprite" {
+    let rev: u32 = 3u32
+    let data: Vec<u8> = Vec.new()
+    data.push_bytes([0x42u8, 0x4Cu8, 0x4Du8, 0x1au8])
+    data.push_u16_le(0x0700u16)
+
+    let mh: Vec<u8> = Vec.new()
+    mh.push_u32_le(10u32)
+    mh.push_u32_le(20u32)
+    mh.push_u32_le(30u32)
+    mh.push_u16_le(0u16)
+    mh.push_u16_le(0u16)
+    mh.push_u16_le(0u16)
+    mh.push_u32_le(512u32)
+    mh.push_u32_le(MAP_HEADER_NEW)
+    mh.push_byte(0u8)
+    mh.push_u32_le(rev)
+    mh.push_u16_le(1u16)
+    mh.push_u16_le(1u16)
+    mh.push_u16_le(1u16)
+    db_crypt(mut mh.view_of_mut(), MAP_HEADER_NEW)
+    data.push_bytes(mh.view_of())
+
+    let ext: Vec<u8> = Vec.zeroed_u8(128u64)
+    ext.put_u32_le(0x40u64, 56u32)
+    ext.put_u32_le(0x44u64, 24u32)
+    ext.put_u32_le(0x48u64, 60u32)
+    db_crypt(mut ext.view_of_mut(), 1u32)
+    data.push_bytes(ext.view_of())
+
+    let sky: Vec<u8> = Vec.new()
+    sky.push_u16_le(0u16)
+    db_crypt(mut sky.view_of_mut(), 2u32)
+    data.push_bytes(sky.view_of())
+
+    // Sector with extra = 1
+    let sec: Vec<u8> = Vec.zeroed_u8(40u64)
+    sec.put_u16_le(38u64, 1u16)
+    db_crypt(mut sec.view_of_mut(), sector_crypt_key(rev))
+    data.push_bytes(sec.view_of())
+
+    // XSector (60 bytes): bit 14 state=1, 32 data=0x1234, 48 tx=123, 64 rx=456, 74 cmd=7,
+    // 224 off_ceil_z=-40960, 256 on_ceil_z=-20480, 288 off_floor_z=-9216, 320 on_floor_z=4096
+    let xs: Vec<u8> = Vec.zeroed_u8(60u64)
+    write_bits_le(mut xs.view_of_mut(), 14u64, 1u32, 1u32)
+    write_bits_le(mut xs.view_of_mut(), 32u64, 16u32, 0x1234u32)
+    write_bits_le(mut xs.view_of_mut(), 48u64, 10u32, 123u32)
+    write_bits_le(mut xs.view_of_mut(), 64u64, 10u32, 456u32)
+    write_bits_le(mut xs.view_of_mut(), 74u64, 8u32, 7u32)
+    xs.put_u32_le(28u64, (-40960i32).to_u32())
+    xs.put_u32_le(32u64, (-20480i32).to_u32())
+    xs.put_u32_le(36u64, (-9216i32).to_u32())
+    xs.put_u32_le(40u64, 4096u32)
+    data.push_bytes(xs.view_of())
+
+    // Wall with extra = 1
+    let wall: Vec<u8> = Vec.zeroed_u8(32u64)
+    wall.put_u16_le(12u64, 0xFFFFu16)
+    wall.put_u16_le(30u64, 1u16)
+    db_crypt(mut wall.view_of_mut(), wall_crypt_key(rev))
+    data.push_bytes(wall.view_of())
+
+    // XWall (24 bytes): bit 32 data=-321, 48 tx=100, 64 rx=200, 74 cmd=3
+    let xw: Vec<u8> = Vec.zeroed_u8(24u64)
+    write_bits_le(mut xw.view_of_mut(), 32u64, 16u32, (-321i32).to_u32() & 0xFFFFu32)
+    write_bits_le(mut xw.view_of_mut(), 48u64, 10u32, 100u32)
+    write_bits_le(mut xw.view_of_mut(), 64u64, 10u32, 200u32)
+    write_bits_le(mut xw.view_of_mut(), 74u64, 8u32, 3u32)
+    data.push_bytes(xw.view_of())
+
+    // Sprite with extra = 1
+    let spr: Vec<u8> = Vec.zeroed_u8(44u64)
+    spr.put_u16_le(42u64, 1u16)
+    db_crypt(mut spr.view_of_mut(), sprite_crypt_key(rev))
+    data.push_bytes(spr.view_of())
+
+    // XSprite (56 bytes): bit 32 tx=55, 42 rx=66, 52 cmd=9,
+    // 128 data1=-10, 144 data2=600, 160 data3=35, 194 data4=4321
+    let xsp: Vec<u8> = Vec.zeroed_u8(56u64)
+    write_bits_le(mut xsp.view_of_mut(), 32u64, 10u32, 55u32)
+    write_bits_le(mut xsp.view_of_mut(), 42u64, 10u32, 66u32)
+    write_bits_le(mut xsp.view_of_mut(), 52u64, 8u32, 9u32)
+    write_bits_le(mut xsp.view_of_mut(), 128u64, 16u32, (-10i32).to_u32() & 0xFFFFu32)
+    write_bits_le(mut xsp.view_of_mut(), 144u64, 16u32, 600u32)
+    write_bits_le(mut xsp.view_of_mut(), 160u64, 16u32, 35u32)
+    write_bits_le(mut xsp.view_of_mut(), 194u64, 16u32, 4321u32)
+    data.push_bytes(xsp.view_of())
+
+    let m = BloodMap.parse(data.view_of())?
+    assert m.sectors[0].extra == 1i16
+    let dx = m.x_sectors[1]
+    assert dx.reference == 0i32
+    assert dx.state == 1u32
+    assert dx.data == 0x1234u32
+    assert dx.tx_id == 123u32
+    assert dx.rx_id == 456u32
+    assert dx.command == 7u32
+    assert dx.off_ceil_z == -40960i32
+    assert dx.on_ceil_z == -20480i32
+    assert dx.off_floor_z == -9216i32
+    assert dx.on_floor_z == 4096i32
+
+    assert m.walls[0].extra == 1i16
+    let dw = m.x_walls[1]
+    assert dw.reference == 0i32
+    assert dw.data == -321i32
+    assert dw.tx_id == 100u32
+    assert dw.rx_id == 200u32
+    assert dw.command == 3u32
+
+    assert m.sprites[0].extra == 1i16
+    let dsp = m.x_sprites[1]
+    assert dsp.reference == 0i32
+    assert dsp.tx_id == 55u32
+    assert dsp.rx_id == 66u32
+    assert dsp.command == 9u32
+    assert dsp.data1 == -10i32
+    assert dsp.data2 == 600i32
+    assert dsp.data3 == 35i32
+    assert dsp.data4 == 4321u32
+}
+
+test "map parse synthetic v6 unencrypted map" {
+    let data: Vec<u8> = Vec.new()
+    data.push_bytes([0x42u8, 0x4Cu8, 0x4Du8, 0x1au8])
+    data.push_u16_le(0x0600u16)
+
+    let mh: Vec<u8> = Vec.new()
+    mh.push_u32_le(50u32)
+    mh.push_u32_le(60u32)
+    mh.push_u32_le(70u32)
+    mh.push_u16_le(256u16)
+    mh.push_u16_le(0u16)
+    mh.push_u16_le(0u16)
+    mh.push_u32_le(400u32)
+    mh.push_u32_le(0u32) // unencrypted song_id must be 0
+    mh.push_byte(1u8)
+    mh.push_u32_le(1u32)
+    mh.push_u16_le(1u16)
+    mh.push_u16_le(1u16)
+    mh.push_u16_le(0u16)
+    assert mh.len() == 37u64
+    data.push_bytes(mh.view_of())
+
+    // v6 has no extended header; sky offsets (2 bytes) unencrypted
+    data.push_u16_le(0x0011u16)
+
+    // Sector (40 bytes), extra = -1
+    let sec: Vec<u8> = Vec.zeroed_u8(40u64)
+    sec.put_u16_le(38u64, 0xFFFFu16)
+    data.push_bytes(sec.view_of())
+
+    // Wall (32 bytes), extra = -1
+    let wall: Vec<u8> = Vec.zeroed_u8(32u64)
+    wall.put_u32_le(0u64, 333u32)
+    wall.put_u16_le(12u64, 0xFFFFu16)
+    wall.put_u16_le(30u64, 0xFFFFu16)
+    data.push_bytes(wall.view_of())
+
+    let m = BloodMap.parse(data.view_of())?
+    let h = m.header()
+    assert !h.encrypted
+    assert h.start_x == 50i32
+    assert h.start_y == 60i32
+    assert h.num_sectors == 1u16
+    assert h.num_walls == 1u16
+    assert h.num_sprites == 0u16
+    assert m.sky_offsets[0] == 0x0011u16
+    assert m.walls[0].x == 333i32
+}
+
+test "map error handling" {
+    let bad: [u8; 43] = [0u8; 43]
+    let e1 = try {
+        let _m = BloodMap.parse(bad)?
+        false
+    } catch {
+        FormatError.BadMagic => true,
+        _ => ?,
+    }
+    assert e1
+
+    let short: [u8; 10] = [0u8; 10]
+    let e2 = try {
+        let _m = BloodMap.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e2
+}

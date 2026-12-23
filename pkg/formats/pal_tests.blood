@@ -1,0 +1,70 @@
+namespace formats
+
+test "palette forces index 255 to black and preserves 8-bit rgb" {
+    let raw: Vec<u8> = Vec.new()
+    for i in 0u64..256u64 {
+        raw.push_byte(i.to_u8())
+        raw.push_byte((255u64 - i).to_u8())
+        raw.push_byte(((i * 3u64) & 0xffu64).to_u8())
+    }
+    let pal = Palette.from_bytes(raw.view_of())?
+    assert pal.as_bytes().len() == 768u64
+    assert pal.rgb_at(0u8) == (0u8, 255u8, 0u8)
+    assert pal.rgb_at(100u8) == (100u8, 155u8, 44u8)
+    assert pal.rgb_at(255u8) == (0u8, 0u8, 0u8)
+}
+
+test "palette rejects truncated and oversized buffers" {
+    let short: [u8; 10] = [0u8; 10]
+    let e1 = try {
+        let _p = Palette.from_bytes(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e1
+
+    let long: [u8; 769] = [0u8; 769]
+    let e2 = try {
+        let _p = Palette.from_bytes(long)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+}
+
+test "palette load_from_rff falls back to BLOOD.PAL by name" {
+    let pal_data: Vec<u8> = Vec.zeroed_u8(768u64)
+    pal_data[0] = 12u8
+    pal_data[1] = 34u8
+    pal_data[2] = 56u8
+    pal_data[765] = 255u8
+    pal_data[766] = 255u8
+    pal_data[767] = 255u8
+
+    let dict_offset: u32 = 32u32 + 768u32
+    let rff_raw: Vec<u8> = Vec.new()
+    rff_raw.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    rff_raw.push_u16_le(0x0200u16)
+    rff_raw.push_u16_le(0u16)
+    rff_raw.push_u32_le(dict_offset)
+    rff_raw.push_u32_le(1u32)
+    for _i in 0u64..16u64 { rff_raw.push_byte(0u8) }
+    rff_raw.push_bytes(pal_data.view_of())
+    for _i in 0u64..16u64 { rff_raw.push_byte(0u8) }
+    rff_raw.push_u32_le(32u32)
+    rff_raw.push_u32_le(768u32)
+    for _i in 0u64..8u64 { rff_raw.push_byte(0u8) }
+    rff_raw.push_byte(0u8)
+    rff_raw.push_bytes([0x50u8, 0x41u8, 0x4Cu8]) // "PAL"
+    rff_raw.push_bytes([0x42u8, 0x4Cu8, 0x4Fu8, 0x4Fu8, 0x44u8, 0u8, 0u8, 0u8]) // "BLOOD"
+    rff_raw.push_u32_le(99u32) // non-zero ID forces fallback by name
+
+    let rff = Rff.parse(rff_raw.view_of())?
+    let pal = Palette.load_from_rff(rff)?
+    assert pal.rgb_at(0u8) == (12u8, 34u8, 56u8)
+    assert pal.rgb_at(255u8) == (0u8, 0u8, 0u8)
+}
