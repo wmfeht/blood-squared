@@ -75,7 +75,7 @@ fn handle_hitscan_impact(
             let xwi = w.extra
             if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
                 if world.geo.x_walls[xwi.to_u64()].trigger_vector {
-                    operate_wall(mut world, wi, CMD_WALL_IMPACT, world.player.sprite_id, mut cmds)
+                    operate_wall(mut world, wi, CMD_WALL_IMPACT, OBJ_SYSTEM, world.player.sprite_id, mut cmds)
                 }
             }
         }
@@ -483,9 +483,10 @@ fn find_blocking_two_sided_trigger_wall(
             continue
         }
         let is_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
+        let broken_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16
         let xwi = w.extra
         let has_vec = xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() && world.geo.x_walls[xwi.to_u64()].trigger_vector
-        if !is_gib && !has_vec {
+        if !is_gib && !(has_vec && !broken_gib) {
             continue
         }
         if w.point2 < 0i16 || w.point2.to_u64() >= world.geo.walls.len() {
@@ -541,7 +542,7 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
                         continue
                     }
                 } else {
-                    operate_wall(mut world, twu, CMD_WALL_IMPACT, id, mut cmds)
+                    operate_wall(mut world, twu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
                     hit_solid = true
                     break
                 }
@@ -575,7 +576,7 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
                         let hxwi = hw.extra
                         if hxwi > 0i16 && hxwi.to_u64() < world.geo.x_walls.len() {
                             if world.geo.x_walls[hxwi.to_u64()].trigger_vector {
-                                operate_wall(mut world, hwu, CMD_WALL_IMPACT, id, mut cmds)
+                                operate_wall(mut world, hwu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
                             }
                         }
                     }

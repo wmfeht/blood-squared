@@ -451,3 +451,61 @@ test "step_events_due handles one due event calling ev_kill on another without O
     assert w.events.delayed.len() == 0u64
 }
 
+test "trigger_once wall allows OBJ_SELF_RETURN auto-return while ignoring second external trigger" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    let w0 = make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16)
+    w0.extra = 1i16
+    walls.push(w0)
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xw1 = formats.empty_xwall()
+    xw1.trigger_once = true
+    xw1.trigger_push = true
+    xw1.rest_state = 0u8
+    xw1.wait_time = 2u16
+    xw1.trigger_on = 1u32
+    xw1.trigger_off = 1u32
+    xw1.tx_id = 600u32
+    xw1.command = CMD_ON.to_u32()
+    xw.push(xw1)
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+    let cmds: Vec<WorldCmd> = Vec.new()
+    // No-op CMD_OFF must not latch trigger_once.
+    operate_wall(mut w, 0u64, CMD_OFF, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    assert !w.geo.x_walls[1].is_triggered
+
+    // First valid trigger flips to state 1, latches trigger_once, and posts OBJ_SELF_RETURN.
+    operate_wall(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    assert w.geo.x_walls[1].state == 1u32
+    assert w.geo.x_walls[1].is_triggered
+    assert w.events.delayed.len() == 1u64
+
+    // Second external trigger is ignored.
+    cmds.clear()
+    operate_wall(mut w, 0u64, CMD_OFF, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    assert w.geo.x_walls[1].state == 1u32
+
+    // Self-posted auto-return runs and restores state 0.
+    w.tick = 6u32
+    cmds.clear()
+    step_events_due(mut w, mut cmds)
+    assert w.geo.x_walls[1].state == 0u32
+    assert cmds.len() == 1u64
+
+    // Subsequent external trigger stays latched.
+    cmds.clear()
+    operate_wall(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    assert w.geo.x_walls[1].state == 0u32
+}
+
+

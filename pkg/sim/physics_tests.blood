@@ -341,3 +341,58 @@ test "check_link does not ping-pong immediately when vz == 0" {
     assert !back.crossed
 }
 
+test "flare breaks intact kWallGib and flies cleanly across pre-broken kWallGib" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
+    secs.push(make_empty_sector(4i16, 4i16, -32768i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, 7i16, 1i16, CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 4i16, 1i16, 0i16, 0u16))
+    walls[1].lotag = WALL_GIB
+    walls[1].extra = 1i16
+    walls[7].lotag = WALL_GIB
+    walls[7].extra = 2i16
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xw1 = formats.empty_xwall()
+    xw1.trigger_vector = true
+    xw.push(xw1)
+    let xw2 = formats.empty_xwall()
+    xw2.trigger_vector = true
+    xw.push(xw2)
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    // Intact gib wall: flare breaks both sides and continues into sector 1.
+    let f1 = spawn_flare_actor(mut w, 800i32, 512i32, -8192i32, 768i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, SPRITE_NONE)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_projectiles(mut w, mut cmds)
+    assert (w.geo.walls[1].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+    assert (w.geo.walls[7].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+    assert w.actors.sect[f1.index.to_u64()].raw == 1u16
+    assert cmds.len() == 0u64
+
+    // Pre-broken gib wall (trigger_vector still true): flare flies across cleanly without despawn or dirty mark.
+    let _d = w.actors.despawn(f1)
+    w.dirty_sectors.clear()
+    let f2 = spawn_flare_actor(mut w, 800i32, 512i32, -8192i32, 768i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, SPRITE_NONE)
+    cmds.clear()
+    step_projectiles(mut w, mut cmds)
+    assert w.actors.sect[f2.index.to_u64()].raw == 1u16
+    assert w.actors.pos_x[f2.index.to_u64()] > 1024i32
+    assert cmds.len() == 0u64
+    assert w.dirty_sectors.len() == 0u64
+}
+
+

@@ -553,7 +553,7 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
     }
 }
 
-pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, src_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     if wall_idx >= world.geo.walls.len() {
         return
     }
@@ -567,7 +567,8 @@ pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, causer: SpriteId, 
     if xw.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
-    if xw.trigger_once && xw.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+    let is_self_return = src_type == OBJ_SELF_RETURN
+    if !is_self_return && xw.trigger_once && xw.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
     if cmd == CMD_LOCK {
@@ -595,7 +596,10 @@ pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, causer: SpriteId, 
     } else {
         if xw.state != 0u32 { 0u32 } else { 1u32 }
     }
-    if xw.trigger_once {
+    if (xw.busy & 0xffffu32) == 0u32 && xw.state == target_state {
+        return
+    }
+    if xw.trigger_once && !is_self_return {
         world.geo.x_walls[xi].is_triggered = true
     }
     let _ok = set_wall_state(mut world, wall_idx, target_state, causer, mut cmds)
@@ -769,7 +773,7 @@ pub fn handle_fire_event(
         if target.obj_type == OBJ_SECTOR {
             operate_sector(mut world, target.obj_idx.to_u64(), cmd, src_type, src_idx, causer, mut cmds)
         } else if target.obj_type == OBJ_WALL {
-            operate_wall(mut world, target.obj_idx.to_u64(), cmd, causer, mut cmds)
+            operate_wall(mut world, target.obj_idx.to_u64(), cmd, src_type, causer, mut cmds)
         } else if target.obj_type == OBJ_SPRITE {
             operate_sprite(mut world, target.obj_idx.to_u64(), cmd, src_type, src_idx, causer, mut cmds)
         }
@@ -797,7 +801,7 @@ pub fn step_events_due(mut world: World, mut cmds: Vec<WorldCmd>) {
         if e.target_type == OBJ_SECTOR {
             operate_sector(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
         } else if e.target_type == OBJ_WALL {
-            operate_wall(mut world, e.target_idx.to_u64(), e.cmd, e.causer, mut cmds)
+            operate_wall(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.causer, mut cmds)
         } else if e.target_type == OBJ_SPRITE {
             operate_sprite(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
         }
@@ -842,7 +846,7 @@ pub fn player_use_action(mut world: World, mut cmds: Vec<WorldCmd>) {
         if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
             let xw = world.geo.x_walls[xwi.to_u64()]
             if xw.trigger_push && check_key_allowed(mut world, xw.key, true) {
-                operate_wall(mut world, wi, CMD_TOGGLE, world.player.sprite_id, mut cmds)
+                operate_wall(mut world, wi, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id, mut cmds)
                 return
             }
         }
