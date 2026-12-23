@@ -217,6 +217,7 @@ export function createGlRenderer(canvas) {
   let singleTexelScratch = new Uint16Array(4);
 
   let sceneReady = false;
+  let disposed = false;
   let sceneStats = null;
   let drawRanges = [];
   let rorLinks = [];
@@ -292,6 +293,7 @@ export function createGlRenderer(canvas) {
   }
 
   function uploadPalettes(wasm) {
+    if (disposed) return;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     const palBytes = wasm.palRgbaBytes();
     gl.bindTexture(gl.TEXTURE_2D, palTex);
@@ -337,16 +339,17 @@ export function createGlRenderer(canvas) {
   }
 
   function buildAtlas(wasm) {
-    tileCount = Math.min(wasm.tileCount() ?? 0, MAX_TILE_SLOTS);
-    baseTileMeta = new Uint16Array(MAX_TILE_SLOTS * 4);
-    animTiles = [];
+    if (disposed) return;
+    const nextTileCount = Math.min(wasm.tileCount() ?? 0, MAX_TILE_SLOTS);
+    const nextBaseTileMeta = new Uint16Array(MAX_TILE_SLOTS * 4);
+    const nextAnimTiles = [];
 
     const items = [];
-    for (let id = 0; id < tileCount; id++) {
+    for (let id = 0; id < nextTileCount; id++) {
       const info = wasm.tileInfo(id);
       if (!info) continue;
       if (info.numFrames > 0 && info.animType !== 0) {
-        animTiles.push({
+        nextAnimTiles.push({
           id,
           numFrames: info.numFrames,
           animType: info.animType,
@@ -384,15 +387,18 @@ export function createGlRenderer(canvas) {
       if (!byLayer[layer]) byLayer[layer] = [];
       byLayer[layer].push(placed);
       const m = item.id * 4;
-      baseTileMeta[m] = curX;
-      baseTileMeta[m + 1] = curY;
-      baseTileMeta[m + 2] = (item.width & 0x0fff) | ((layer & 0x000f) << 12);
-      baseTileMeta[m + 3] = item.height;
+      nextBaseTileMeta[m] = curX;
+      nextBaseTileMeta[m + 1] = curY;
+      nextBaseTileMeta[m + 2] = (item.width & 0x0fff) | ((layer & 0x000f) << 12);
+      nextBaseTileMeta[m + 3] = item.height;
       curX += item.width + ATLAS_GUTTER;
       if (item.height > shelfH) shelfH = item.height;
     }
 
     const totalLayers = Math.max(1, byLayer.length);
+    tileCount = nextTileCount;
+    baseTileMeta = nextBaseTileMeta;
+    animTiles = nextAnimTiles;
     atlasLayers = totalLayers;
     packedTileCount = items.length;
 
@@ -498,6 +504,7 @@ export function createGlRenderer(canvas) {
   }
 
   function uploadScene(wasm) {
+    if (disposed) return -1;
     const rc = wasm.sceneBuild();
     if (rc === undefined || rc < 0) {
       sceneReady = false;
@@ -644,7 +651,7 @@ export function createGlRenderer(canvas) {
   }
 
   function render(wasm, cam, curStack, timeSec) {
-    if (!sceneReady || !wasm.isReady()) return;
+    if (disposed || !sceneReady || !wasm.isReady()) return;
 
     const targetW = nativeRes ? Math.max(320, canvas.clientWidth | 0) : 640;
     const targetH = nativeRes ? Math.max(240, canvas.clientHeight | 0) : 480;
@@ -756,8 +763,14 @@ export function createGlRenderer(canvas) {
   }
 
   function dispose() {
+    if (disposed) return;
+    disposed = true;
     clearScene();
     animTiles = [];
+    atlasLayers = 0;
+    packedTileCount = 0;
+    spriteVboCap = 0;
+    tileCount = 0;
     if (fbo) gl.deleteFramebuffer(fbo);
     if (fboColor) gl.deleteRenderbuffer(fboColor);
     if (fboDepthStencil) gl.deleteRenderbuffer(fboDepthStencil);

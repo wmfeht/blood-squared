@@ -56,7 +56,7 @@ let glInitError = null;
 const state = {
   rffLoaded: false, rffLumps: 0, rffError: null,
   artFiles: new Map(), totalArtTiles: 0, tileCount: 0,
-  atlasDirty: false, palDirty: false,
+  atlasDirty: false, atlasFailed: false, palDirty: false,
   mode: "map", dirty: true, rafId: 0, lastFrameTime: 0, fpsSmoothed: 0, glStartTime: performance.now(),
   mapLoaded: false, mapName: "", mapStats: null,
   camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8,
@@ -264,15 +264,17 @@ function syncGlResources(forceScene) {
     try {
       glr.buildAtlas(wasm);
       state.atlasDirty = false;
+      state.atlasFailed = false;
     } catch (err) {
       state.atlasDirty = false;
+      state.atlasFailed = true;
       glr.clearScene();
       showError("Tile atlas build failed", errText(err));
       update3dUI();
       return;
     }
   }
-  if (forceScene && state.mapLoaded) {
+  if (forceScene && state.mapLoaded && !state.atlasFailed) {
     const rc = glr.uploadScene(wasm);
     if (rc < 0) {
       showError("3D scene build failed", `b2_scene_build returned error code ${rc}.`);
@@ -371,6 +373,7 @@ function loadAsset(kind, name, u8) {
       glRenderer?.clearScene();
     } else {
       state.atlasDirty = true;
+      state.atlasFailed = false;
     }
     return true;
   } catch (err) {
@@ -505,7 +508,7 @@ async function clearCachedAssets() {
   glRenderer?.clearScene();
   Object.assign(state, {
     rffLoaded: false, rffLumps: 0, rffError: null, totalArtTiles: 0, tileCount: 0,
-    atlasDirty: false, palDirty: false, tileIdx: 0, mapLoaded: false, mapName: "",
+    atlasDirty: false, atlasFailed: false, palDirty: false, tileIdx: 0, mapLoaded: false, mapName: "",
     mapStats: null, camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8, fpsSmoothed: 0,
   });
   dom.statFps.textContent = "—";
