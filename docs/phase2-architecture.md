@@ -5,7 +5,7 @@
 - **Baseline:** `main` @ `28bbacf` (`Merge feat/phase1-webgl into main`)
 - **Branch:** `feat/phase2-arch`
 - **Toolchain:** `blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)`, `wasm32-unknown-unknown --emit cdylib`, `clang 23.1.5`, `wasm-ld 23.1.5`
-- **Reference:** `/home/wmfeht/dev/NBlood/source/` + retail *Blood* v1.21 (`assets/`, gitignored)
+- **Reference:** `NBlood/source/` + retail *Blood* v1.21 (`assets/`, gitignored)
 
 > **Line-cap note:** Per [AGENTS.md](../AGENTS.md), Markdown documentation (`*.md`) is exempt from the 1,000-line cap. **Every code file** added or edited in Waves 2a/2b/2c must remain strictly **`< 1,000` lines** (see §9.5 for the proactive split plan covering `pkg/formats/map.blood` at `742`, `web/gl_renderer.js` at `822`, and `web/host.js` at `859` lines).
 
@@ -72,7 +72,7 @@ Because `pkg/formats/map.blood` is already `742` lines, Wave 2a extracts `XSecto
 
 ### 2.1 Complete Bit-for-Bit `XSector` Layout (`480` bits = `60` bytes)
 
-Verified line-by-line against `/home/wmfeht/dev/NBlood/source/blood/src/db.cpp:1010-1085` and asserted `br.pos == 480` across all `101` `XSECTOR` records in `E1M1.MAP`. Fields read LSB-first via `BitReader`:
+Verified line-by-line against `NBlood/source/blood/src/db.cpp:1010-1085` and asserted `br.pos == 480` across all `101` `XSECTOR` records in `E1M1.MAP`. Fields read LSB-first via `BitReader`:
 
 | Bit Offset | Width | Sign | NBlood Field | Blood² Field | Type | Notes |
 |---:|---:|---|---|---|---|---|

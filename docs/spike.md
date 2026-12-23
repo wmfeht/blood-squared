@@ -6,7 +6,7 @@
 
 ## 1. Overview & Weekend Goal
 
-`blood-squared` explores porting classic *Blood* (v1.21, referencing `/home/wmfeht/dev/NBlood`) into the [`anomalyco/blood`](https://github.com/anomalyco/blood) systems language with a freestanding WebAssembly browser target—zero `unsafe` code in the core engine/format layers, explicit capabilities, and direct linear-memory framebuffer blitting.
+`blood-squared` explores porting classic *Blood* (v1.21, referencing NBlood) into the [`anomalyco/blood`](https://github.com/anomalyco/blood) systems language with a freestanding WebAssembly browser target—zero `unsafe` code in the core engine/format layers, explicit capabilities, and direct linear-memory framebuffer blitting.
 
 ### 4-Day Vertical Slice Roadmap
 | Day | Phase | Deliverable |
@@ -57,7 +57,7 @@ Already present on this machine:
 - `node` and `python3` — available for local static serving and headless checks
 
 ### Verified Local Blood 1.21 Assets
-- Path: `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (symlinked at `assets`, gitignored)
+- Path: `~/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (symlinked at `assets`, gitignored)
 - Contains uppercase v1.21 *One Unit Whole Blood* dataset: `BLOOD.RFF`, `SOUNDS.RFF`, `GUI.RFF`, `TILES000.ART`–`TILES017.ART`, `BLOOD.INI`, `SURFACE.DAT`, `TABLES.DAT`, `VOXEL.DAT`, `BLOOD000.DEM`–`BLOOD003.DEM`, and `blood02.ogg`–`blood09.ogg`
 
 Installed toolchain:
@@ -122,7 +122,7 @@ Mirror `anomalyco/blood`'s freestanding `bench/wasm` and `pkg/ui/web` patterns:
 
 ---
 
-## 6. Verified Binary Format Specs (from `/home/wmfeht/dev/NBlood`)
+## 6. Verified Binary Format Specs (from NBlood)
 
 All offsets/integers are **little-endian**.
 
@@ -191,7 +191,7 @@ All offsets/integers are **little-endian**.
 - **Sprites (`numSprites`):**
   - Each `spritetype` (44 bytes); if `enc`, decrypt with key `(mapRev * 44) | 0x7474614D`.
   - If `sprite.extra > 0`, followed by `xSpriteSize` bytes (bit-packed `XSPRITE`).
-- Exact field layouts and bit widths for `BitReader` are in `/home/wmfeht/dev/NBlood/source/blood/src/db.cpp` (lines 1000–1310). Note: double-check `sizeof(sectortype)`, `sizeof(walltype)`, and `sizeof(spritetype)` against `source/build/include/buildtypes.h` during implementation.
+- Exact field layouts and bit widths for `BitReader` are in `NBlood/source/blood/src/db.cpp` (lines 1000–1310). Note: double-check `sizeof(sectortype)`, `sizeof(walltype)`, and `sizeof(spritetype)` against `source/build/include/buildtypes.h` during implementation.
 
 ---
 
@@ -210,7 +210,7 @@ All offsets/integers are **little-endian**.
 
 ## 8. Open Decisions for Review
 
-1. ~~**Path to Blood 1.21 assets:**~~ **Resolved** — symlinked `assets` to `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (gitignored).
+1. ~~**Path to Blood 1.21 assets:**~~ **Resolved** — symlinked `assets` to `~/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (gitignored).
 2. ~~**Target version:**~~ **Resolved** — Blood v1.21 *One Unit Whole Blood* uppercase dataset (`BLOOD.RFF`, `TILES000.ART`–`TILES017.ART`, `E1M1.MAP`).
 3. ~~**Toolchain install:**~~ **Resolved** — `anomalyco/blood` installed in `~/.blood/bin`.
 4. ~~**Framebuffer resolution:**~~ **Resolved** — crisp `640×480` (CSS-scaled with `image-rendering: pixelated`).

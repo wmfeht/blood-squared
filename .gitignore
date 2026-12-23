@@ -16,6 +16,8 @@ assets
 *.smk
 *.AR_
 *.ar_
+*.OGG
+*.ogg
 
 # Build outputs & tooling caches
 *.wasm

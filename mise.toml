@@ -42,9 +42,9 @@ printf 'web/blood2.wasm: %s bytes raw, %s bytes gzipped\n' "$raw" "$gz"
 '''
 
 [tasks.e2e]
-description = "Run headless Node WASM end-to-end test suite against web/blood2.wasm"
+description = "Run headless WASM gameplay and WebAudio tests"
 depends = ["wasm"]
-run = "node web/e2e_wasm_test.mjs"
+run = "node web/e2e_wasm_test.mjs && node web/e2e_phase4_test.mjs && node web/audio_test.mjs"
 
 [tasks.ci]
 description = "Run full check, lint, test, and WASM e2e verification pipeline"
@@ -60,6 +60,18 @@ run = "python3 -m http.server --bind 127.0.0.1 -d web 8080"
 description = "Build WASM and start local dev server at http://127.0.0.1:8080 (alias for serve)"
 depends = ["serve"]
 
+[tasks.dist]
+description = "Build WASM and stage static GitHub Pages bundle into dist/"
+depends = ["wasm"]
+run = '''
+set -eu
+rm -rf dist
+mkdir -p dist
+cp web/index.html web/*.css web/*.js web/blood2.wasm LICENSE dist/
+touch dist/.nojekyll
+printf 'Staged %d files in dist/\n' "$(ls -1 dist | wc -l | tr -d ' ')"
+'''
+
 [tasks.clean]
-description = "Remove built WASM output"
-run = "rm -f web/blood2.wasm"
+description = "Remove built WASM and staged dist outputs"
+run = "rm -rf web/blood2.wasm dist"

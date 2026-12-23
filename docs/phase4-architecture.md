@@ -6,7 +6,7 @@
 - **Branch:** `feat/phase4-arch`
 - **Toolchain:** `blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)`, `wasm32-unknown-unknown --emit cdylib`
 - **Current Metrics:** **`28,445` LOC** across 88 code files | **`31` exported `b2_*` functions** | **`web/blood2.wasm`: `388,419` B raw, `143,624` B gzipped (`140.3 KiB`)**
-- **Reference:** `/home/wmfeht/dev/NBlood/source/blood/src/` + retail *Blood* v1.21 (`assets/`, gitignored)
+- **Reference:** `NBlood/source/blood/src/` + retail *Blood* v1.21 (`assets/`, gitignored)
 
 > **Line-cap note:** Per [AGENTS.md](../AGENTS.md), Markdown documentation (`*.md`) is exempt from the 1,000-line cap. **Every code file** (`*.blood`, `*.js`, `*.mjs`, `*.css`, `*.html`) must remain strictly **`< 1,000` lines** (see §7 for the proactive split plan keeping hot files `<= 800` LOC).
 

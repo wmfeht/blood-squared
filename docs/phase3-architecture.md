@@ -5,7 +5,7 @@
 - **Baseline:** `main` @ `c56b383` (`fix(sim): match NBlood eye height from feet and 1024/2048 walk-run speed`)
 - **Branch:** `feat/phase3-arch`
 - **Toolchain:** `blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)`, `wasm32-unknown-unknown --emit cdylib`, `clang 23.1.5`, `wasm-ld 23.1.5`
-- **Reference:** `/home/wmfeht/dev/NBlood/source/blood/src/` + retail *Blood* v1.21 (`assets/`, gitignored)
+- **Reference:** `NBlood/source/blood/src/` + retail *Blood* v1.21 (`assets/`, gitignored)
 
 > **Line-cap note:** Per [AGENTS.md](../AGENTS.md), Markdown documentation (`*.md`) is exempt from the 1,000-line cap. **Every code file** added or edited in Waves 3a/3b/3c must remain strictly **`< 1,000` lines** (see §7 for the proactive split plan targeting `<= 800` LOC headroom across `pkg/sim` and `web/`).
 
@@ -123,7 +123,7 @@ Phase 2 delivered full bit-for-bit `XSector`/`XWall`/`XSprite` decoders, `valida
 
 ### 2.1 Complete Retail `assets/SOUNDS.RFF` Scan
 
-Scanned directly from `/home/wmfeht/dev/blood-squared-worktrees/phase3-arch/assets/SOUNDS.RFF`:
+Scanned directly from `assets/SOUNDS.RFF`:
 
 - **File size:** **`28,552,775` bytes** (`27.23 MiB`)
 - **Header:** `RFF\x1a`, `version = 0x0301` (encrypted directory), `dict_offset = 28,468,919`, `file_num = 1,747`
@@ -140,7 +140,7 @@ Scanned directly from `/home/wmfeht/dev/blood-squared-worktrees/phase3-arch/asse
 
 ### 2.2 Exact `SFX` Struct Layout & Retail Histograms
 
-Verified against `/home/wmfeht/dev/NBlood/source/blood/src/sound.h:33-41`:
+Verified against `NBlood/source/blood/src/sound.h:33-41`:
 
 | Offset | Size | Type | NBlood Field | Verified Retail Distribution (`941` `SFX` lumps) |
 |---:|---:|---|---|---|
@@ -190,7 +190,7 @@ Cross-referencing all `941` `SFX` lumps against all `790` `RAW` lumps reveals **
   ```js
   float32[i] = (rawBytes[i] - 128) / 128.0;
   ```
-- **Retail `.ogg` music files verified on disk:** Both `assets/` (`DOS/C/BLOOD/`) and Steam root (`/home/wmfeht/.local/share/Steam/steamapps/common/Blood/`) contain **`8` OGG tracks:** `blood02.ogg` through `blood09.ogg` (`2.0M..6.5M` each). (`blood01.ogg` does not exist; `E1M1` uses `blood02.ogg` or user-selected track via optional file picker/drop.)
+- **Retail `.ogg` music files verified on disk:** Both `assets/` (`DOS/C/BLOOD/`) and Steam root (`~/.local/share/Steam/steamapps/common/Blood/`) contain **`8` OGG tracks:** `blood02.ogg` through `blood09.ogg` (`2.0M..6.5M` each). (`blood01.ogg` does not exist; `E1M1` uses `blood02.ogg` or user-selected track via optional file picker/drop.)
 
 ### 2.5 Exact `pkg/formats/sound.blood` API (`caps: []`, zero `unsafe`)
 
