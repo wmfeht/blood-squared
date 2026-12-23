@@ -290,6 +290,11 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempBytes(u8, (ptr, len) => exports.b2_load_rff(handle, ptr, len));
   }
 
+  function loadSurface(u8) {
+    if (!ready || dead) return undefined;
+    return withTempBytes(u8, (ptr, len) => exports.b2_load_surface(handle, ptr, len));
+  }
+
   function loadArt(u8) {
     if (!ready || dead) return undefined;
     return withTempBytes(u8, (ptr, len) => exports.b2_load_art(handle, ptr, len));
@@ -591,6 +596,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     close: closeSession,
     loadRff,
     loadArt,
+    loadSurface,
     loadMap,
     loadSoundsRff,
     sfxPcmLen,

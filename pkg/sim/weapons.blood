@@ -5,7 +5,9 @@ fn aim_dir_from_player(world: World) -> (f64, f64, f64) {
     let s = sin_build(world.player.ang).to_f64() / 1073741824.0f64
     // Build +Z is down and 1 XY unit = 16 Z units, so dz = -16 * (pitch_q16 / 65536).
     let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
-    (c, s, dz)
+    let f = world.player.aim_forward.to_f64() / 16384.0f64
+    let side = world.player.aim_side.to_f64() / 16384.0f64
+    (c * f - s * side, s * f + c * side, dz + world.player.aim_slope.to_f64() / 1024.0f64)
 }
 
 fn idle_qav_for_weapon(p: PlayerState) -> i16 {
@@ -37,24 +39,11 @@ fn handle_hitscan_impact(
     hit: RaycastHit,
     dmg_actor: i32,
     dmg_type: u8,
-    is_fork: bool,
     mut cmds: Vec<WorldCmd>,
 ) {
     if hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
         let wi = hit.wall_idx.to_u64()
-        if wi < world.geo.walls.len() {
-            let w = world.geo.walls[wi]
-            if w.lotag == WALL_GIB {
-                cmds.push(WorldCmd.KillWallGib { wall: WallId { raw: wi.to_u16() } })
-                return
-            }
-            let xwi = w.extra
-            if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
-                if world.geo.x_walls[xwi.to_u64()].trigger_vector {
-                    operate_wall(mut world, wi, CMD_WALL_IMPACT, OBJ_SYSTEM, world.player.sprite_id, mut cmds)
-                }
-            }
-        }
+        impact_wall(mut world, wi, world.player.sprite_id, mut cmds)
         return
     }
     if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
@@ -62,16 +51,14 @@ fn handle_hitscan_impact(
         let xi = world.actors.xspr_idx[ai].raw.to_u64()
         if xi > 0u64 && xi < world.geo.x_sprites.len() {
             if world.geo.x_sprites[xi].vector {
-                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id.index, world.player.sprite_id, mut cmds)
+                tr_trigger_sprite(mut world, ai, CMD_SPRITE_IMPACT, world.player.sprite_id, mut cmds)
             }
         }
         let st = world.actors.stat[ai]
         if st == STAT_DUDE || st == STAT_THING {
-            // Pitchfork deals 17<<3 (136) to dudes and 17<<4 (272) to props/things.
-            let dmg = if is_fork && st == STAT_THING { dmg_actor << 1i32 } else { dmg_actor }
             cmds.push(WorldCmd.DamageActor {
                 target: hit.sprite_id,
-                dmg: dmg,
+                dmg: dmg_actor,
                 dmg_type: dmg_type,
                 causer: world.player.sprite_id,
             })
@@ -105,7 +92,7 @@ fn fire_pitchfork_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.player.sprite_id,
             false,
         )
-        handle_hitscan_impact(mut world, hit, 17i32 << 3i32, DMG_BULLET, true, mut cmds)
+        handle_hitscan_impact(mut world, hit, 17i32 << 3i32, DMG_BULLET, mut cmds)
     }
 }
 
@@ -177,11 +164,11 @@ fn fire_shotgun_callback(mut world: World, n_trigger: i32, mut cmds: Vec<WorldCm
             dir.0 + r1,
             dir.1 + r2,
             dir.2 + r3,
-            8192.0f64,
+            HITSCAN_MAX_RANGE,
             world.player.sprite_id,
             false,
         )
-        handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, false, mut cmds)
+        handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, mut cmds)
     }
     let avail = world.player.ammo[AMMO_SHELLS]
     world.player.ammo[AMMO_SHELLS] = if avail > n_trigger { avail - n_trigger } else { 0i32 }
@@ -192,6 +179,9 @@ fn dispatch_qav_callback(mut world: World, assets: SimAssets, cb_kind: i32, cb_i
         fire_pitchfork_callback(mut world, mut cmds)
     } else if cb_kind == CB_FLARE_FIRE {
         fire_flare_callback(mut world, mut cmds)
+    } else if cb_kind == CB_SHOT_LOAD {
+        eject_casing(mut world, assets, true, 25i32, 35i32, mut cmds)
+        eject_casing(mut world, assets, true, 48i32, 35i32, mut cmds)
     } else if cb_kind == CB_SHOT_SINGLE {
         fire_shotgun_callback(mut world, 1i32, mut cmds)
     } else if cb_kind == CB_SHOT_DOUBLE {
@@ -199,6 +189,32 @@ fn dispatch_qav_callback(mut world: World, assets: SimAssets, cb_kind: i32, cb_i
         fire_shotgun_callback(mut world, n_trig, mut cmds)
     } else {
         let _handled = dispatch_extra_qav_callback(mut world, assets, cb_kind, cb_id, mut cmds)
+    }
+}
+
+fn play_qav_sound(mut world: World, qav: formats.Qav, sound: formats.QavSoundInfo, mut cmds: Vec<WorldCmd>) {
+    if sound.snd_flags == 1u8 || sound.snd_flags == 2u8 {
+        for frame in qav.frames {
+            let other = frame.sound
+            if other.sound <= 0i32 || (sound.snd_flags == 1u8 && other.priority != sound.priority) {
+                continue
+            }
+            for n in 0i32..(other.snd_range.to_i32() + 1i32) {
+                cmds.push(WorldCmd.PlaySfx {
+                    sfx_id: other.sound + n, chan_id: -1i32, x: 0i32, y: 0i32, z: 0i32,
+                    flags: AUDIO_FLAG_STOP_SOUND, vol: 0u8, pitch_q16: 0i32,
+                })
+            }
+        }
+    }
+    if sound.sound > 0i32 {
+        let range = sound.snd_range.to_i32()
+        let variation = if range > 0i32 { world.rng.random(clip_low_i32(range, 2i32)) } else { 0i32 }
+        cmds.push(WorldCmd.PlaySfx {
+            sfx_id: sound.sound + variation, chan_id: 16i32 + sound.priority.to_i32(),
+            x: world.player.x, y: world.player.y, z: world.player.z,
+            flags: AUDIO_FLAG_3D | AUDIO_FLAG_KEEP_CHANNEL, vol: 255u8, pitch_q16: 0i32,
+        })
     }
 }
 
@@ -226,6 +242,7 @@ fn qav_play_with_assets(
     while ticks <= end {
         if frame >= 0i32 && frame < qav.n_frames {
             let fr = qav.frames[frame.to_u64()]
+            play_qav_sound(mut world, qav, fr.sound, mut cmds)
             // Retail FLARFIR2 encodes -1 on non-firing frames; only callback_id > 0 fires.
             if fr.callback_id > 0i32 && cb_kind != CB_NONE {
                 dispatch_qav_callback(mut world, assets, cb_kind, fr.callback_id, mut cmds)
@@ -294,13 +311,26 @@ fn select_requested_weapon(p: PlayerState, input_bits: u32) -> u8 {
     select_requested_weapon_ext(p, input_bits)
 }
 
+fn loaded_weapon(p: PlayerState) -> u8 {
+    let order = [WPN_SHOTGUN, WPN_TOMMY, WPN_FLARE, WPN_SPRAY]
+    for wpn in order {
+        if weapon_selectable(p, wpn) {
+            return wpn
+        }
+    }
+    WPN_PITCHFORK
+}
+
 fn default_shotgun_state(p: PlayerState) -> i8 {
     default_weapon_state(p, WPN_SHOTGUN)
 }
 
 pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cmds: Vec<WorldCmd>) {
-    if world.player.dead {
-        return
+    if !world.player.dead {
+        let request = select_requested_weapon(world.player, input.input_bits)
+        if request != WPN_NONE {
+            world.player.requested_weapon = request
+        }
     }
     if world.player.weapon_timer > 0i32 {
         let prev_qav = world.player.weapon_qav
@@ -313,6 +343,21 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         }
     }
 
+    if world.player.cur_weapon == WPN_SPRAY && world.player.weapon_state == 4i8 && world.player.weapon_timer == 0i32 {
+        if world.player.dead || (input.input_bits & INPUT_FIRE) == 0u32 || world.player.requested_weapon != WPN_NONE || world.player.ammo[AMMO_SPRAY] == 0i32 {
+            world.player.weapon_state = 3i8
+            cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_SPRAY_FIRE, chan_id: -1i32, x: 0i32, y: 0i32, z: 0i32, flags: AUDIO_FLAG_STOP_SOUND, vol: 0u8, pitch_q16: 0i32 })
+        }
+    }
+
+    if world.player.dead {
+        if world.player.weapon_timer == 0i32 {
+            world.player.weapon_qav = -1i16
+            world.player.qav_callback = CB_NONE
+        }
+        return
+    }
+    update_weapon_aim(mut world, (input.input_bits >> INPUT_AUTO_AIM_SHIFT) & 3u32)
     if world.player.level_exited || world.level_exit {
         return
     }
@@ -337,8 +382,21 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         return
     }
 
-    // Handle new weapon switch request.
-    let req_w = select_requested_weapon(world.player, input.input_bits)
+    let req_w = world.player.requested_weapon
+    world.player.requested_weapon = WPN_NONE
+    if req_w == world.player.cur_weapon || (req_w != WPN_NONE && !weapon_selectable(world.player, req_w)) {
+        req_w = WPN_NONE
+    }
+    if req_w == WPN_NONE && world.player.cur_weapon != WPN_REMOTE {
+        let slot = weapon_ammo_slot(world.player.cur_weapon)
+        if slot >= 0i8 && world.player.ammo[slot.to_u64()] == 0i32 {
+            if world.player.weapon_state != -1i8 {
+                world.player.weapon_state = -1i8
+                return
+            }
+            req_w = loaded_weapon(world.player)
+        }
+    }
     if req_w != WPN_NONE {
         world.player.next_weapon = req_w
         world.player.throw_power = 0i32

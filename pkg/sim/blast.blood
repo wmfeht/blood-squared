@@ -1,0 +1,119 @@
+namespace sim
+
+fn blast_target_z(world: World, ai: u64) -> i32 {
+    if ai == world.player.sprite_id.index.to_u64() {
+        world.player.z - player_height(world.player.posture) / 2i32
+    } else {
+        world.actors.pos_z[ai]
+    }
+}
+
+fn check_proximity(world: World, ai: u64, x: i32, y: i32, z: i32, sect: SectorId, dist: i32) -> bool {
+    let px = world.actors.pos_x[ai]
+    let py = world.actors.pos_y[ai]
+    let pz = blast_target_z(world, ai)
+    let ps = world.actors.sect[ai]
+    let dx = abs_i32(x - px) >> 4i32
+    let dy = abs_i32(y - py) >> 4i32
+    let dz = abs_i32(z - pz) >> 8i32
+    if dz >= dist || approx_dist(dx, dy) >= dist { return false }
+    let bounds = sprite_z_bounds(world, ai)
+    cansee_geom(world, px, py, pz, ps, x, y, z, sect)
+        || cansee_geom(world, px, py, bounds.1, ps, x, y, z, sect)
+        || cansee_geom(world, px, py, bounds.0, ps, x, y, z, sect)
+}
+
+fn affected_sectors(world: World, origin: SectorId, x: i32, y: i32, radius: i32, mut walls: Vec<u64>) -> Vec<bool> {
+    let count = world.geo.sectors.len()
+    let seen: Vec<bool> = Vec.with_capacity(count)
+    for _i in 0u64..count { seen.push(false) }
+    if origin.raw.to_u64() >= count { return seen }
+    let queue: Vec<u64> = Vec.new()
+    queue.push(origin.raw.to_u64())
+    seen[origin.raw.to_u64()] = true
+    let head = 0u64
+    let r2 = radius.to_f64() * radius.to_f64()
+    while head < queue.len() {
+        let sec = world.geo.sectors[queue[head]]
+        head = head + 1u64
+        if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 { continue }
+        let start = sec.wall_ptr.to_u64()
+        let end = start + sec.wall_num.to_u64()
+        if end > world.geo.walls.len() { continue }
+        for wi in start..end {
+            let w = world.geo.walls[wi]
+            if w.next_sector < 0i16 || w.next_sector.to_u64() >= count || seen[w.next_sector.to_u64()] { continue }
+            if w.point2 < 0i16 || w.point2.to_u64() >= world.geo.walls.len() { continue }
+            let w2 = world.geo.walls[w.point2.to_u64()]
+            let d = seg_dist_sq(x.to_f64(), y.to_f64(), w.x.to_f64(), w.y.to_f64(), w2.x.to_f64(), w2.y.to_f64())
+            if d.0 > r2 { continue }
+            queue.push(w.next_sector.to_u64())
+            seen[w.next_sector.to_u64()] = true
+            if w.extra > 0i16 && w.extra.to_u64() < world.geo.x_walls.len() {
+                let xw = world.geo.x_walls[w.extra.to_u64()]
+                if xw.trigger_vector && !xw.is_triggered && xw.state == 0u32 { walls.push(wi) }
+            }
+        }
+    }
+    seen
+}
+
+fn ignite_target(mut world: World, ai: u64, source: SpriteId, duration: u16) {
+    if duration == 0u16 { return }
+    let cap = if world.actors.stat[ai] == STAT_DUDE { 2400i32 } else { 1200i32 }
+    world.actors.burn_time[ai] = clip_high_i32(world.actors.burn_time[ai].to_i32() + duration.to_i32(), cap).to_u16()
+    world.actors.burn_source[ai] = source
+}
+
+fn step_burning_others(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let decay = K_TICS_PER_FRAME.to_i32()
+    for ai in 0u64..world.actors.len() {
+        if !world.actors.alive[ai] || world.actors.burn_time[ai] == 0u16 { continue }
+        let player = world.player.sprite_id.index.to_u64() == ai
+        if !player && world.actors.stat[ai] != STAT_THING { continue }
+        if player && (world.player.dead || world.player.posture == POSTURE_SWIM) {
+            world.actors.burn_time[ai] = 0u16
+            continue
+        }
+        world.actors.burn_time[ai] = clip_low_i32(world.actors.burn_time[ai].to_i32() - decay, 0i32).to_u16()
+        let source = world.actors.burn_source[ai]
+        if player {
+            cmds.push(WorldCmd.DamagePlayer { dmg: 8i32, dmg_type: DMG_BURN, causer: source })
+        } else {
+            let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            cmds.push(WorldCmd.DamageActor { target: id, dmg: 8i32, dmg_type: DMG_BURN, causer: source })
+        }
+    }
+}
+
+pub fn act_radius_damage_in_sector(
+    mut world: World, causer: SpriteId, ox: i32, oy: i32, oz: i32, sect: SectorId,
+    radius_xy: i32, dmg_type: u8, base_dmg: i32, dist_dmg: i32, burn: u16, hit_owner: bool, mut cmds: Vec<WorldCmd>,
+) {
+    if radius_xy <= 0i32 { return }
+    let walls: Vec<u64> = Vec.new()
+    let seen = affected_sectors(world, sect, ox, oy, radius_xy, mut walls)
+    for ai in 0u64..world.actors.len() {
+        if !world.actors.alive[ai] { continue }
+        let st = world.actors.stat[ai]
+        if st != STAT_DUDE && st != STAT_THING { continue }
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        if !hit_owner && causer == id { continue }
+        let si = world.actors.sect[ai].raw.to_u64()
+        if si >= seen.len() || !seen[si] || !check_proximity(world, ai, ox, oy, oz, sect, radius_xy) { continue }
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if st == STAT_THING && xi > 0u64 && xi < world.geo.x_sprites.len() && world.geo.x_sprites[xi].locked { continue }
+        let dx = (world.actors.pos_x[ai] - ox).to_f64()
+        let dy = (world.actors.pos_y[ai] - oy).to_f64()
+        let dz = if st == STAT_DUDE { (abs_i32(blast_target_z(world, ai) - oz) >> 4i32).to_f64() } else { 0.0f64 }
+        let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz).to_i32()
+        if dist > radius_xy { continue }
+        let dmg = (base_dmg + scale_i32(radius_xy - dist, dist_dmg, radius_xy)) << 4i32
+        if id == world.player.sprite_id {
+            cmds.push(WorldCmd.DamagePlayer { dmg: dmg, dmg_type: dmg_type, causer: causer })
+        } else {
+            cmds.push(WorldCmd.DamageActor { target: id, dmg: dmg, dmg_type: dmg_type, causer: causer })
+        }
+        ignite_target(mut world, ai, causer, burn)
+    }
+}

@@ -47,7 +47,7 @@ export const CTRL_SAFE_PLAY_KEYS = new Set([
   "BracketLeft", "BracketRight",
 ]);
 
-export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
+export function createInputController(glCanvas, { getMode, getAutoAim = () => 0, onFreeCamLook }) {
   const keysHeld = new Set();
   let dragging = false;
   let dragPointerId = null;
@@ -162,11 +162,11 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     const side = (keysHeld.has("KeyD") || keysHeld.has("ArrowRight") ? 127 : 0) -
       (keysHeld.has("KeyA") || keysHeld.has("ArrowLeft") ? 127 : 0);
 
-    let bits = 0;
+    let bits = (getAutoAim() & 3) << 19;
     if ((mouseButtons & 1) !== 0 || keysHeld.has("ControlLeft")) bits |= INPUT_FIRE;
     if ((mouseButtons & 2) !== 0) bits |= INPUT_ALT_FIRE;
     if (pendingUse) bits |= INPUT_USE;
-    if (pendingJump) bits |= INPUT_JUMP;
+    if (pendingJump || keysHeld.has("Space")) bits |= INPUT_JUMP;
     if (keysHeld.has("KeyC") || keysHeld.has("ControlRight")) bits |= INPUT_CROUCH;
     if (keysHeld.has("ShiftLeft") || keysHeld.has("ShiftRight")) bits |= INPUT_RUN;
     if (pendingPrevWpn) bits |= INPUT_PREV_WPN;

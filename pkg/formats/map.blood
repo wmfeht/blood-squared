@@ -169,6 +169,7 @@ pub fn validate_map_crc32(data: [u8]) -> bool {
 }
 
 pub struct BloodMap {
+    pub crc: u32,
     pub header: MapHeader,
     pub sky_offsets: Vec<u16>,
     pub sectors: Vec<Sector>,
@@ -544,6 +545,7 @@ pub fn BloodMap.parse(data: [u8]) -> BloodMap fails { FormatError } {
     }
 
     BloodMap {
+        crc: read_u32_le_at(data, data.len() - 4u64)?,
         header: MapHeader {
             version: version,
             encrypted: encrypted,

@@ -2,7 +2,9 @@
 
 const AUDIO_FLAG_3D = 1;
 const AUDIO_FLAG_LOOP = 2;
-const AUDIO_FLAG_STOP_EXISTING = 4;
+const AUDIO_FLAG_STOP_SOUND = 8;
+const AUDIO_FLAG_KEEP_CHANNEL = 16;
+const AUDIO_FLAG_KEEP_SOUND = 32;
 const MAX_CONCURRENT_VOICES = 32;
 
 function clamp(v, lo, hi) {
@@ -64,8 +66,8 @@ export function createAudioEngine(wasm) {
     if (!voice || voice.stopped) return;
     voice.stopped = true;
     activeVoices.delete(voice);
-    if (voice.chanId >= 0 && channelVoices.get(voice.chanId) === voice) {
-      channelVoices.delete(voice.chanId);
+    if (voice.chanId >= 0 && channelVoices.get(voice.key) === voice) {
+      channelVoices.delete(voice.key);
     }
     try {
       voice.src.stop();
@@ -204,15 +206,22 @@ export function createAudioEngine(wasm) {
     if (disposed || !soundBankReady || sfxMuted || masterSfxGain <= 0) return;
     if (!ctx || ctx.state !== "running") return;
 
-    const meta = getCachedSfx(evt.sfxId);
-    if (!meta) return;
-
     const chanId = evt.chanId | 0;
     const flags = evt.flags | 0;
-    if (chanId >= 0 && ((flags & AUDIO_FLAG_STOP_EXISTING) !== 0 || channelVoices.has(chanId))) {
-      const prev = channelVoices.get(chanId);
-      if (prev) disconnectVoice(prev);
+    const emitter = evt.emitter ?? 0;
+    if (flags & AUDIO_FLAG_STOP_SOUND) {
+      for (const voice of activeVoices) {
+        if (voice.emitter === emitter && voice.sfxId === evt.sfxId) disconnectVoice(voice);
+      }
+      return;
     }
+    const key = emitter * 65536 + chanId;
+    const prev = chanId >= 0 && channelVoices.get(key);
+    if (prev && (flags & AUDIO_FLAG_KEEP_CHANNEL)) return;
+    if (prev && (flags & AUDIO_FLAG_KEEP_SOUND) && prev.sfxId === evt.sfxId) return;
+    const meta = getCachedSfx(evt.sfxId);
+    if (!meta) return;
+    if (prev) disconnectVoice(prev);
     evictOldestIfFull();
 
     const src = ctx.createBufferSource();
@@ -259,9 +268,9 @@ export function createAudioEngine(wasm) {
       gain.connect(ctx.destination);
     }
 
-    const voice = { src, gain, panner, chanId, stopped: false };
+    const voice = { src, gain, panner, chanId, key, emitter, sfxId: evt.sfxId, stopped: false };
     activeVoices.add(voice);
-    if (chanId >= 0) channelVoices.set(chanId, voice);
+    if (chanId >= 0) channelVoices.set(key, voice);
     src.onended = () => disconnectVoice(voice);
     src.start(0);
   }

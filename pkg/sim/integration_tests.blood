@@ -49,9 +49,10 @@ test "real E1M1 trInit pre-shift, player spawn Z, and kChannelLevelStart tick 1"
 
         let w = World.from_map(move m)
         assert w.ror_links.len() == 2u64
-        assert w.player.sect.raw == 22u16
-        let expected_z = scene.get_floor_z_of_slope(w.geo, 22u64, w.player.x, w.player.y)
-        assert w.player.z == expected_z
+        assert w.geo.header.start_sector == 22i16
+        assert w.player.x == -14976i32 && w.player.y == 33280i32 && w.player.z == -20480i32
+        assert w.player.sect.raw == 29u16
+        assert inside(w.geo, w.player.x, w.player.y, w.player.sect.raw.to_u64())
         assert w.player.z != 0i32
         assert w.player.has_weapon[WPN_PITCHFORK.to_u64()]
         assert !w.player.has_weapon[WPN_FLARE.to_u64()]
@@ -213,7 +214,16 @@ test "real E1M1 all 6 sector motion types and 100-cycle zero vertex drift" {
         assert w.geo.walls[s50_w0].x == s50_x0
 
         // 604: sec=146 teleport -> m0=543
-        operate_teleport(mut w, 146u64)
+        let before = w.player.sect
+        let tele: Vec<WorldCmd> = Vec.new()
+        operate_sector(mut w, 146u64, CMD_ON, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut tele)
+        assert w.player.sect.raw == before.raw
+        w.player.sect = SectorId { raw: 146u16 }
+        w.actors.sect[w.player.sprite_id.index.to_u64()] = w.player.sect
+        w.player.vx = 8192i32
+        operate_sector(mut w, 146u64, CMD_ON, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut tele)
+        assert w.player.vx == 0i32
+        assert has_audio_sfx(w, 201i32)
         assert w.player.x == w.actors.pos_x[543]
         assert w.player.y == w.actors.pos_y[543]
         assert w.player.sect.raw == w.actors.sect[543].raw
@@ -226,10 +236,10 @@ test "real E1M1 kWallGib hitscan & flare, key locks, and spr=537 exit" {
         let assets = SimAssets.from_rff(loaded.1)?
         let w = World.from_map(move loaded.0)
 
-        // Pair 1: walls 180 <-> 784 broken via kill_wall_gib.
         assert (w.geo.walls[180].cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
         assert (w.geo.walls[784].cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
-        kill_wall_gib(mut w, 180u64)
+        let impacts: Vec<WorldCmd> = Vec.new()
+        impact_wall(mut w, 180u64, w.player.sprite_id, mut impacts)
         assert (w.geo.walls[180].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
         assert (w.geo.walls[784].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
 

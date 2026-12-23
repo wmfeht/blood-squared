@@ -1,0 +1,175 @@
+namespace sim
+
+test "E1M1 one-shot enter counts once and every live drip starts" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let level = World.from_map(move loaded.0)
+        let repeats = 0u32
+        for e in level.events.delayed {
+            if e.cmd == CMD_REPEAT && e.target_type == OBJ_SPRITE {
+                let kind = level.actors.kind[e.target_idx.to_u64()]
+                if kind == GEN_DRIP_BLOOD || kind == GEN_DRIP_WATER {
+                    repeats = repeats + 1u32
+                    assert e.due_tick > 0u32
+                }
+            }
+        }
+        assert repeats == 5u32
+        let w = contact_rooms()
+        let x = level.geo.x_sectors[level.geo.sectors[12].extra.to_u64()]
+        assert x.enter && x.trigger_once
+        w.geo.x_sectors[1] = x
+        w.geo.sectors[1].extra = 1i16
+        let a = SimAssets.empty()
+        for _k in 0u32..2u32 {
+            w.player.x = 900i32
+            w.player.vx = 200i32 << 12i32
+            sim_tick(mut w, a, SimInput.empty())
+            assert w.player.sect.raw == 1u16
+            w.player.vx = -200i32 << 12i32
+            sim_tick(mut w, a, SimInput.empty())
+            assert w.player.sect.raw == 0u16
+        }
+        assert w.secrets_found == 1u16
+        assert w.geo.x_sectors[1].is_triggered
+    }
+}
+
+test "toggle reverses a moving door and explicit Off overrides noninterruptible motion" {
+    for interrupt in [true, false] {
+        let w = contact_rooms()
+        w.geo.x_sectors[1].interruptable = interrupt
+        w.geo.x_sectors[1].busy_time_a = 10u16
+        w.geo.x_sectors[1].busy_time_b = 5u16
+        w.geo.x_sectors[1].off_ceil_z = -65536i32
+        w.geo.x_sectors[1].on_ceil_z = -98304i32
+        w.geo.sectors[0].extra = 1i16
+        w.geo.sectors[0].lotag = SECTOR_Z_MOTION
+        let cmds: Vec<WorldCmd> = Vec.new()
+        operate_sector(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        step_sector_motions(mut w, mut cmds)
+        let first = w.geo.x_sectors[1].busy
+        assert first > 0u32
+        operate_sector(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        step_sector_motions(mut w, mut cmds)
+        if !interrupt {
+            assert w.geo.x_sectors[1].busy == first * 2u32
+            operate_sector(mut w, 0u64, CMD_OFF, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+            step_sector_motions(mut w, mut cmds)
+        }
+        apply_commands(mut w, cmds)
+        assert w.motion.active.len() == 0u64
+        assert w.geo.x_sectors[1].busy == 0u32
+        assert w.geo.x_sectors[1].state == 0u32
+    }
+}
+
+test "teleport restricts enemies to vacant destinations and damages occupants on player arrival" {
+    let w = contact_rooms()
+    let marker = contact_sprite(mut w, 512i32, 0i32, 0u16, 0u16)
+    let mi = marker.index.to_u64()
+    w.actors.stat[mi] = STAT_MARKER
+    w.actors.kind[mi] = 8i16
+    w.geo.sectors[1].lotag = SECTOR_TELEPORT
+    w.geo.sectors[1].extra = 1i16
+    w.geo.x_sectors[1].marker0 = marker.index
+    let c = ai_fixture(mut w, DUDE_CULTIST_SHOTGUN)
+    let ci = c.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    operate_sector(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, c, mut cmds)
+    assert w.actors.sect[ci].raw == 1u16 && cmds.len() == 0u64
+    let pi = w.player.sprite_id.index.to_u64()
+    w.player.sect = SectorId { raw: 1u16 }
+    w.actors.sect[pi] = w.player.sect
+    w.actors.vel_x[ci] = 500i32
+    w.actors.stat[pi] = STAT_INACTIVE
+    operate_sector(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, c, mut cmds)
+    assert w.actors.sect[ci].raw == 0u16 && w.actors.vel_x[ci] == 0i32
+    w.actors.stat[pi] = STAT_DUDE
+    operate_sector(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut cmds)
+    apply_commands(mut w, cmds)
+    assert w.player.sect.raw == 0u16 && w.actors.hp[ci] == 0i32
+    assert has_audio_sfx(w, 201i32)
+}
+
+test "enemy entry respects lockout and operates a local sector without transmitter" {
+    let w = contact_rooms()
+    let c = ai_fixture(mut w, DUDE_ZOMBIE_AXE)
+    w.geo.sectors[1].extra = 1i16
+    w.geo.x_sectors[1].enter = true
+    w.geo.x_sectors[1].dude_lockout = true
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let hit = ClipMoveResult { x: 1280i32, y: 512i32, sect: SectorId { raw: 1u16 }, hit_type: HIT_NONE, hit_wall: -1i32, hit_sprite: SPRITE_NONE }
+    actor_cross_triggers(mut w, c.index.to_u64(), SectorId { raw: 0u16 }, hit, mut cmds)
+    assert w.geo.x_sectors[1].state == 0u32
+    w.geo.x_sectors[1].dude_lockout = false
+    actor_cross_triggers(mut w, c.index.to_u64(), SectorId { raw: 0u16 }, hit, mut cmds)
+    assert w.geo.x_sectors[1].state == 1u32
+}
+
+test "coupled destruction checks trigger off and decoupled activation skips local operation" {
+    for gate in 0u32..2u32 {
+        let w = contact_rooms()
+        let t = contact_sprite(mut w, 512i32, 0i32, 0u16, 0u16)
+        let i = t.index.to_u64()
+        w.actors.kind[i] = THING_WALL_CRACK
+        w.geo.x_sprites[1].state = 1u32
+        w.geo.x_sprites[1].trigger_off = gate
+        w.geo.x_sprites[1].tx_id = 100u32
+        w.geo.x_sprites[1].command = CMD_TOGGLE.to_u32()
+        let cmds: Vec<WorldCmd> = Vec.new()
+        tr_trigger_sprite(mut w, i, CMD_OFF, t, mut cmds)
+        let events = 0u32
+        for c in cmds {
+            match c {
+                .FireEvent { .. } => { events = events + 1u32 }
+                _ => {}
+            }
+        }
+        assert events == gate && w.geo.x_sprites[1].state == 0u32
+        cmds.clear()
+        w.geo.x_sprites[1].decoupled = true
+        tr_trigger_sprite(mut w, i, CMD_ON, t, mut cmds)
+        assert cmds.len() == 1u64 && w.geo.x_sprites[1].state == 0u32
+    }
+}
+
+test "channel delivery excludes only its originating object for direct and delayed sends" {
+    let w = contact_rooms()
+    w.geo.sectors[1].extra = 1i16
+    w.geo.x_sectors[1].rx_id = 101u32
+    w.geo.walls[1].extra = 1i16
+    w.geo.x_walls[1].rx_id = 101u32
+    w.events = build_rx_buckets(w.geo)
+    for delay in 0u16..2u16 {
+        let cmds: Vec<WorldCmd> = Vec.new()
+        cmds.push(WorldCmd.FireEvent { src_type: OBJ_SECTOR, src_idx: 1u16, tx_id: 101u16, cmd: CMD_TOGGLE, causer: SPRITE_NONE, delay_ticks: delay })
+        apply_commands(mut w, cmds)
+        cmds.clear()
+        w.tick = w.tick + 1u32
+        step_events_due(mut w, mut cmds)
+        assert w.geo.x_sectors[1].state == 0u32
+        assert w.geo.x_walls[1].state == 1u32 - delay.to_u32()
+    }
+}
+
+test "locked glass resists impacts and Off restores both faces" {
+    let w = contact_rooms()
+    w.geo.walls[1].lotag = WALL_GIB
+    w.geo.walls[1].extra = 1i16
+    w.geo.x_walls[1].trigger_vector = true
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let mask = CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN
+    w.geo.walls[1].cstat = mask | CSTAT_WALL_BLOCK
+    w.geo.walls[7].cstat = mask
+    w.geo.x_walls[1].locked = true
+    impact_wall(mut w, 1u64, SPRITE_NONE, mut cmds)
+    assert w.geo.walls[1].cstat == (mask | CSTAT_WALL_BLOCK)
+    w.geo.x_walls[1].locked = false
+    impact_wall(mut w, 1u64, SPRITE_NONE, mut cmds)
+    operate_wall(mut w, 1u64, 51u8, OBJ_SYSTEM, SPRITE_NONE, mut cmds)
+    assert w.geo.walls[1].cstat == 0u16 && w.geo.walls[7].cstat == 0u16
+    operate_wall(mut w, 1u64, CMD_OFF, OBJ_SYSTEM, SPRITE_NONE, mut cmds)
+    assert w.geo.walls[1].cstat == (mask | CSTAT_WALL_BLOCK)
+    assert w.geo.walls[7].cstat == mask
+}

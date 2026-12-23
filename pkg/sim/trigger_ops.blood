@@ -15,29 +15,29 @@ pub fn check_key_allowed(mut world: World, key: u8, from_player: bool) -> bool {
     false
 }
 
-/// Breaks both sides of a kWallGib (511) masked portal (triggers.cpp:662-690).
-pub fn kill_wall_gib(mut world: World, wall_idx: u64) {
-    if wall_idx >= world.geo.walls.len() {
-        return
+fn restore_gib_wall(mut world: World, wi: u64, vector: bool) {
+    let nw = world.geo.walls[wi].next_wall
+    let block = if vector { CSTAT_WALL_BLOCK_HITSCAN } else { 0u16 }
+    world.geo.walls[wi].cstat = world.geo.walls[wi].cstat | CSTAT_WALL_BLOCK | block
+    if nw >= 0i16 && nw.to_u64() < world.geo.walls.len() {
+        let other = nw.to_u64()
+        world.geo.walls[wi].cstat = world.geo.walls[wi].cstat | CSTAT_WALL_MASKED
+        world.geo.walls[other].cstat = (world.geo.walls[other].cstat & (65535u16 ^ CSTAT_WALL_BLOCK)) | CSTAT_WALL_MASKED | block
     }
+    if wi < world.motion.wall_to_sec.len() {
+        mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, world.motion.wall_to_sec[wi].to_u64())
+    }
+}
+
+fn break_gib_wall(mut world: World, wall_idx: u64, gib_type: i32) {
     let clear_mask = 65535u16 ^ (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)
     world.geo.walls[wall_idx].cstat = world.geo.walls[wall_idx].cstat & clear_mask
-    let xwi = world.geo.walls[wall_idx].extra
-    let gib_type: i32 = -1i32
-    let already_broken = false
-    if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
-        let xw = world.geo.x_walls[xwi.to_u64()]
-        already_broken = xw.state != 0u32
-        gib_type = clip_range_i32(xw.data, 0i32, 31i32)
-        world.geo.x_walls[xwi.to_u64()].state = 1u32
-        world.geo.x_walls[xwi.to_u64()].busy = 65536u32
-    }
     let owner_sec: u16 = if wall_idx < world.motion.wall_to_sec.len() {
         world.motion.wall_to_sec[wall_idx]
     } else {
         0xFFFFu16
     }
-    if !already_broken && gib_type > 0i32 && owner_sec != 0xFFFFu16 {
+    if gib_type > 0i32 && owner_sec != 0xFFFFu16 {
         let w = world.geo.walls[wall_idx]
         let s1u = owner_sec.to_u64()
         if w.point2 >= 0i16 && w.point2.to_u64() < world.geo.walls.len() && s1u < world.geo.sectors.len() {
@@ -79,49 +79,12 @@ pub fn kill_wall_gib(mut world: World, wall_idx: u64) {
     if nw >= 0i16 && nw.to_u64() < world.geo.walls.len() {
         let nwu = nw.to_u64()
         world.geo.walls[nwu].cstat = world.geo.walls[nwu].cstat & clear_mask
-        let nxwi = world.geo.walls[nwu].extra
-        if nxwi > 0i16 && nxwi.to_u64() < world.geo.x_walls.len() {
-            world.geo.x_walls[nxwi.to_u64()].state = 1u32
-            world.geo.x_walls[nxwi.to_u64()].busy = 65536u32
-        }
         if nwu < world.motion.wall_to_sec.len() {
             let s2 = world.motion.wall_to_sec[nwu]
             if s2 != 0xFFFFu16 {
                 mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, s2.to_u64())
             }
         }
-    }
-}
-
-pub fn operate_teleport(mut world: World, sec_idx: u64) {
-    if sec_idx >= world.geo.sectors.len() {
-        return
-    }
-    let xi = world.geo.sectors[sec_idx].extra
-    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() {
-        return
-    }
-    let m0 = world.geo.x_sectors[xi.to_u64()].marker0.to_u64()
-    if m0 >= world.actors.len() {
-        return
-    }
-    let dest_sec = world.actors.sect[m0].raw.to_u64()
-    if dest_sec >= world.geo.sectors.len() {
-        return
-    }
-    let dz = world.geo.sectors[dest_sec].floor_z - world.geo.sectors[sec_idx].floor_z
-    world.player.x = world.actors.pos_x[m0]
-    world.player.y = world.actors.pos_y[m0]
-    world.player.z = world.player.z + dz
-    world.player.ang = world.actors.ang[m0].to_i32() & 2047i32
-    world.player.sect = SectorId { raw: dest_sec.to_u16() }
-    if world.actors.is_live(world.player.sprite_id) {
-        let pi = world.player.sprite_id.index.to_u64()
-        world.actors.pos_x[pi] = world.player.x
-        world.actors.pos_y[pi] = world.player.y
-        world.actors.pos_z[pi] = world.player.z
-        world.actors.ang[pi] = world.player.ang.to_i16()
-        world.actors.sect[pi] = world.player.sect
     }
 }
 
@@ -140,7 +103,7 @@ fn sector_busy_kind(stype: i16) -> u8 {
 fn start_sector_motion(mut world: World, sec_idx: u64, xi: u64, target_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     let xs = world.geo.x_sectors[xi]
     let stype = world.geo.sectors[sec_idx].lotag
-    sector_start_sound(mut world, sec_idx, target_state, mut cmds)
+    sector_start_sound(mut world, sec_idx, target_state ^ 1u32, mut cmds)
     if target_state == 1u32 {
         let btime = clip_low_i32((120i32 * xs.busy_time_a.to_i32()) / 10i32, 1i32)
         if xs.busy_time_a == 0u16 {
@@ -242,10 +205,6 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
     if xs.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
-    let is_self_return = src_type == OBJ_SELF_RETURN
-    if !is_self_return && xs.trigger_once && xs.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
-        return
-    }
     if cmd == CMD_LOCK {
         world.geo.x_sectors[xi].locked = true
         return
@@ -279,7 +238,7 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
 
     let stype = world.geo.sectors[sec_idx].lotag
     if stype == SECTOR_TELEPORT {
-        operate_teleport(mut world, sec_idx)
+        teleport_occupants(mut world, sec_idx, causer, mut cmds)
         return
     }
 
@@ -287,30 +246,34 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
         0u32
     } else if cmd == CMD_ON {
         1u32
-    } else if cmd == CMD_TOGGLE || cmd >= CMD_NUMBERIC_MIN {
-        if xs.state != 0u32 { 0u32 } else { 1u32 }
     } else {
-        return
+        xs.state ^ 1u32
     }
 
-    let moving = (xs.busy & 0xffffu32) != 0u32
-    if moving && !xs.interruptable {
-        return
-    }
-    if !moving && xs.state == target_state {
-        return
-    }
-    if xs.trigger_once && !is_self_return {
-        world.geo.x_sectors[xi].is_triggered = true
-    }
     if stype == SECTOR_Z_MOTION || stype == SECTOR_Z_MOTION_SPRITE || stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE || stype == SECTOR_ROTATE {
+        if cmd != CMD_ON && cmd != CMD_OFF && (xs.busy & 0xffffu32) != 0u32 {
+            if xs.interruptable {
+                for i in 0u64..world.motion.active.len() {
+                    let entry = world.motion.active[i]
+                    if entry.sec.to_u64() == sec_idx && entry.kind == sector_busy_kind(stype) {
+                        world.motion.active[i].delta_busy_per_120hz = -entry.delta_busy_per_120hz
+                        world.geo.x_sectors[xi].state = target_state
+                        break
+                    }
+                }
+            }
+            return
+        }
+        if xs.busy == target_state << 16u32 {
+            return
+        }
         start_sector_motion(mut world, sec_idx, xi, target_state, causer, mut cmds)
     } else {
         let _ok = set_sector_state(mut world, sec_idx, target_state, causer, mut cmds)
     }
 }
 
-pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, src_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, _src_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     if wall_idx >= world.geo.walls.len() {
         return
     }
@@ -322,10 +285,6 @@ pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, src_type: u8, caus
     let xi = xi_s.to_u64()
     let xw = world.geo.x_walls[xi]
     if xw.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
-        return
-    }
-    let is_self_return = src_type == OBJ_SELF_RETURN
-    if !is_self_return && xw.trigger_once && xw.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
     if cmd == CMD_LOCK {
@@ -341,57 +300,19 @@ pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, src_type: u8, caus
         return
     }
 
-    if w.lotag == WALL_GIB && (cmd == CMD_ON || cmd == CMD_WALL_IMPACT) {
-        kill_wall_gib(mut world, wall_idx)
-        return
-    }
-
     let target_state: u32 = if cmd == CMD_OFF {
         0u32
-    } else if cmd == CMD_ON || cmd == CMD_WALL_IMPACT {
+    } else if cmd == CMD_ON || (w.lotag == WALL_GIB && cmd == CMD_WALL_IMPACT) {
         1u32
     } else {
         if xw.state != 0u32 { 0u32 } else { 1u32 }
     }
-    if (xw.busy & 0xffffu32) == 0u32 && xw.state == target_state {
-        return
-    }
-    if xw.trigger_once && !is_self_return {
-        world.geo.x_walls[xi].is_triggered = true
-    }
-    let _ok = set_wall_state(mut world, wall_idx, target_state, causer, mut cmds)
-}
-
-pub fn tr_trigger_sprite(mut world: World, spr_idx: u64, raw_cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if spr_idx >= world.actors.len() {
-        return
-    }
-    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
-    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
-        return
-    }
-    let xsp = world.geo.x_sprites[xi]
-    let out_cmd = if xsp.command != 0u32 { xsp.command.to_u8() } else { raw_cmd }
-    if xsp.tx_id > 0u32 {
-        cmds.push(WorldCmd.FireEvent {
-            src_type: OBJ_SPRITE,
-            src_idx: spr_idx.to_u16(),
-            tx_id: xsp.tx_id.to_u16(),
-            cmd: out_cmd,
-            causer: causer,
-            delay_ticks: 0u16,
-        })
-    }
-    let kind = world.actors.kind[spr_idx]
-    if kind == THING_WALL_CRACK {
-        let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
-        let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
-        cmds.push(WorldCmd.DespawnActor { target: id })
-    } else if kind == THING_OBJECT_GIB || kind == THING_OBJECT_EXPLODE {
-        let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
-        act_activate_gib_object(mut world, spr_idx, mut cmds)
-    } else {
-        operate_sprite(mut world, spr_idx, raw_cmd, OBJ_SPRITE, spr_idx.to_u16(), causer, mut cmds)
+    if set_wall_state(mut world, wall_idx, target_state, causer, mut cmds) && w.lotag == WALL_GIB {
+        if target_state != 0u32 {
+            break_gib_wall(mut world, wall_idx, clip_range_i32(xw.data, 0i32, 31i32))
+        } else {
+            restore_gib_wall(mut world, wall_idx, xw.trigger_vector)
+        }
     }
 }
 
@@ -405,10 +326,6 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
     }
     let xsp = world.geo.x_sprites[xi]
     if xsp.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
-        return
-    }
-    let is_self_return = src_type == OBJ_SELF_RETURN
-    if !is_self_return && xsp.trigger_once && xsp.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
     if cmd == CMD_LOCK {
@@ -431,6 +348,15 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
 
     let kind = world.actors.kind[spr_idx]
     let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
+    if world.actors.stat[spr_idx] == STAT_DUDE && is_dude_kind(kind) {
+        if cmd == CMD_OFF {
+            let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
+        } else if cmd == CMD_ON || cmd == CMD_SPRITE_PUSH || cmd == CMD_SPRITE_TOUCH || (cmd == CMD_SPRITE_PROXIMITY && xsp.state == 0u32) {
+            let _ok = set_sprite_state(mut world, spr_idx, 1u32, causer, mut cmds)
+            cmds.push(WorldCmd.ActivateDude { target: id })
+        }
+        return
+    }
     if operate_generator(mut world, spr_idx, cmd, causer, mut cmds) {
         return
     }
@@ -493,9 +419,6 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
                 pitch_q16: 0i32,
             })
         }
-        if xsp.trigger_once {
-            world.geo.x_sprites[xi].is_triggered = true
-        }
         let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
         return
     }
@@ -541,22 +464,16 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
         }
         let cur_d1 = world.geo.x_sprites[xi].data1
         let ns = if cur_d1 == xsp.data2 { 1u32 } else { 0u32 }
-        if xsp.trigger_once {
-            world.geo.x_sprites[xi].is_triggered = true
-        }
         let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
         return
     }
 
     let ns: u32 = if cmd == CMD_OFF {
         0u32
-    } else if cmd == CMD_ON || cmd == CMD_WALL_IMPACT {
+    } else if cmd == CMD_ON {
         1u32
     } else {
         if xsp.state != 0u32 { 0u32 } else { 1u32 }
-    }
-    if xsp.trigger_once {
-        world.geo.x_sprites[xi].is_triggered = true
     }
     let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
 }
@@ -580,50 +497,58 @@ pub fn player_use_action(mut world: World, mut cmds: Vec<WorldCmd>) {
         true,
     )
 
-    if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
+    let player = world.player.sprite_id
+    let near = hit.hit_type != HIT_NONE && approx_dist(world.player.x - hit.x, world.player.y - hit.y) < 1024i32
+    if near && hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
         let ai = hit.sprite_id.index.to_u64()
         let xi = world.actors.xspr_idx[ai].raw.to_u64()
         if xi > 0u64 && xi < world.geo.x_sprites.len() {
             let xsp = world.geo.x_sprites[xi]
-            if xsp.push && check_key_allowed(mut world, xsp.key, true) {
-                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id.index, world.player.sprite_id, mut cmds)
-            }
-        }
-        return
-    }
-
-    if hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
-        let wi = hit.wall_idx.to_u64()
-        let w = world.geo.walls[wi]
-        let xwi = w.extra
-        if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
-            let xw = world.geo.x_walls[xwi.to_u64()]
-            if xw.trigger_push && check_key_allowed(mut world, xw.key, true) {
-                operate_wall(mut world, wi, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id, mut cmds)
+            if xsp.push {
+                if check_key_allowed(mut world, xsp.key, true) {
+                    tr_trigger_sprite(mut world, ai, CMD_SPRITE_PUSH, player, mut cmds)
+                }
                 return
             }
         }
-        if w.next_sector >= 0i16 && w.next_sector.to_u64() < world.geo.sectors.len() {
-            let nsi = w.next_sector.to_u64()
-            let nxi = world.geo.sectors[nsi].extra
-            if nxi > 0i16 && nxi.to_u64() < world.geo.x_sectors.len() {
-                let nxs = world.geo.x_sectors[nxi.to_u64()]
-                if nxs.wall_push && check_key_allowed(mut world, nxs.key, true) {
-                    operate_sector(mut world, nsi, CMD_TOGGLE, OBJ_SECTOR, nsi.to_u16(), world.player.sprite_id, mut cmds)
-                    return
+        if world.actors.stat[ai] == STAT_DUDE {
+            let mass = dude_info(world.actors.kind[ai]).mass
+            if mass > 0i32 {
+                let impulse = scale_i32(0xccccci32, 256i32, mass)
+                world.actors.vel_x[ai] = world.actors.vel_x[ai] + mulscale16((c * 16384.0f64).to_i32(), impulse)
+                world.actors.vel_y[ai] = world.actors.vel_y[ai] + mulscale16((s * 16384.0f64).to_i32(), impulse)
+                world.actors.vel_z[ai] = world.actors.vel_z[ai] + mulscale16((dz * 1024.0f64).to_i32(), impulse)
+            }
+        }
+    }
+    if near && hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
+        let wi = hit.wall_idx.to_u64()
+        let wall = world.geo.walls[wi]
+        if wall.extra > 0i16 && wall.extra.to_u64() < world.geo.x_walls.len() {
+            let xw = world.geo.x_walls[wall.extra.to_u64()]
+            if xw.trigger_push {
+                if check_key_allowed(mut world, xw.key, true) {
+                    tr_trigger_wall(mut world, wi, CMD_WALL_PUSH, player, mut cmds)
                 }
+                return
             }
         }
+        if wall.next_sector >= 0i16 && use_sector(mut world, wall.next_sector.to_u64(), true, mut cmds) { return }
     }
+    if near && (hit.hit_type == HIT_SECTOR_FLOOR || hit.hit_type == HIT_SECTOR_CEIL) {
+        if use_sector(mut world, hit.sect.raw.to_u64(), false, mut cmds) { return }
+    }
+    let _used = use_sector(mut world, world.player.sect.raw.to_u64(), false, mut cmds)
+}
 
-    let psi = world.player.sect.raw.to_u64()
-    if psi < world.geo.sectors.len() {
-        let pxi = world.geo.sectors[psi].extra
-        if pxi > 0i16 && pxi.to_u64() < world.geo.x_sectors.len() {
-            let pxs = world.geo.x_sectors[pxi.to_u64()]
-            if pxs.push && check_key_allowed(mut world, pxs.key, true) {
-                operate_sector(mut world, psi, CMD_TOGGLE, OBJ_SECTOR, psi.to_u16(), world.player.sprite_id, mut cmds)
-            }
-        }
+fn use_sector(mut world: World, si: u64, wall_push: bool, mut cmds: Vec<WorldCmd>) -> bool {
+    if si >= world.geo.sectors.len() { return false }
+    let xi = world.geo.sectors[si].extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() { return false }
+    let xs = world.geo.x_sectors[xi.to_u64()]
+    if (wall_push && !xs.wall_push) || (!wall_push && !xs.push) { return false }
+    if check_key_allowed(mut world, xs.key, true) {
+        tr_trigger_sector(mut world, si, CMD_SECTOR_PUSH, world.player.sprite_id, mut cmds)
     }
+    true
 }

@@ -126,7 +126,7 @@
               <div class="drop-icon" aria-hidden="true">▲</div>
               <h2 class="drop-title">Drop Blood 1.21 Assets</h2>
               <p class="drop-desc">
-                Drop <code>BLOOD.RFF</code>, <code>TILES*.ART</code>, optional <code>SOUNDS.RFF</code>,
+                Drop <code>BLOOD.RFF</code>, <code>TILES*.ART</code>, optional <code>SURFACE.DAT</code>, <code>SOUNDS.RFF</code>,
                 and <code>blood02-09.ogg</code> here. Files stay local in your browser and are cached in IndexedDB.
               </p>
               <button id="overlay-pick-btn" class="btn btn-primary" type="button">
@@ -156,7 +156,7 @@
             class="visually-hidden"
             type="file"
             multiple
-            accept=".rff,.art,.ogg,.RFF,.ART,.OGG"
+            accept=".rff,.art,.dat,.DAT,.ogg,.RFF,.ART,.OGG"
           >
 
           <div class="btn-row">
@@ -209,6 +209,16 @@
               <option value="2" selected>2 · Lightly Broiled (18)</option>
               <option value="3">3 · Well Done (25)</option>
               <option value="4">4 · Extra Crispy (26)</option>
+            </select>
+          </div>
+
+          <div class="field-stack">
+            <label for="play-aim-select" class="field-label">Auto-aim</label>
+            <select id="play-aim-select" class="text-input mono skill-select">
+              <option value="0">Off</option>
+              <option value="1" selected>All weapons</option>
+              <option value="2">Hitscan only</option>
+              <option value="3">Pitchfork only</option>
             </select>
           </div>
 

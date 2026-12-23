@@ -1,0 +1,373 @@
+namespace sim
+
+fn contact_rooms() -> World {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -65536i32, 0i32))
+    secs.push(make_empty_sector(4i16, 4i16, -65536i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, 7i16, 1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 4i16, 1i16, 0i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    xsp.push(formats.empty_xsprite())
+    World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+}
+
+fn contact_sprite(mut w: World, x: i32, z: i32, sector: u16, cs: u16) -> SpriteId {
+    w.actors.spawn(x, 512i32, z, 0i16, SectorId { raw: sector }, STAT_THING, THING_TNT_BARREL, 0i16,
+        cs, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 1u16 }, 400i32)
+}
+
+fn contact_ray(w: World, y: i32, use: bool) -> RaycastHit {
+    raycast_world(w, 512i32, y, -4096i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64,
+        2000.0f64, w.player.sprite_id, use)
+}
+
+test "contact landing subtracts floor velocity and projects out wall normal" {
+    let w = make_box_world(-65536i32, 0i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let zr = get_z_range(w, 512i32, 512i32, 0i32, w.player.sect, 192i32)
+    w.player.vz = 0x200000i32
+    player_landing(mut w, zr, mut cmds)
+    assert cmds.len() == 1u64
+    match cmds[0] {
+        .DamagePlayer { dmg, dmg_type, .. } => { assert dmg == 2496i32 && dmg_type == DMG_FALL }
+        _ => { assert false }
+    }
+    cmds.clear()
+    w.floor_vel[0] = 0x100000i32
+    w.player.vz = 0x200000i32
+    player_landing(mut w, zr, mut cmds)
+    assert cmds.len() == 0u64
+    w.floor_vel[0] = 0i32
+    w.player.vz = 0i32
+    w.player.x = 1856i32
+    w.player.vx = 65536i32
+    w.player.vy = 65536i32
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.player.vx == 0i32 && w.player.vy > 0i32
+}
+
+test "contact sprites in unconnected sectors do not displace player" {
+    let w = contact_rooms()
+    w.geo.walls[1].next_sector = -1i16
+    w.geo.walls[7].next_sector = -1i16
+    for i in 4u64..8u64 { w.geo.walls[i].x = w.geo.walls[i].x - 1024i32 }
+    let sid = contact_sprite(mut w, 850i32, 0i32, 1u16, CSTAT_SPR_BLOCK)
+    let move1 = clip_move(w, 512i32, 512i32, 0i32, 48i32, 0i32, w.player.sect, 192i32, 4096i32, 16384i32, 3u32, w.player.sprite_id)
+    assert move1.x == 560i32 && move1.hit_type == HIT_NONE
+    w.actors.sect[sid.index.to_u64()] = w.player.sect
+    let move2 = clip_move(w, 512i32, 512i32, 0i32, 48i32, 0i32, w.player.sect, 192i32, 4096i32, 16384i32, 3u32, w.player.sprite_id)
+    assert move2.hit_sprite == sid
+}
+
+test "contact floor sprite supports player at outer edge and admits upward travel" {
+    let w = contact_rooms()
+    let sid = contact_sprite(mut w, 800i32, -8192i32, 0u16, 97u16)
+    w.actors.tile_h[sid.index.to_u64()] = 96u16
+    let zr = get_z_range(w, 512i32, 512i32, -9200i32, w.player.sect, 0i32)
+    assert zr.floor_z == -8192i32 && zr.floor_hit == HIT_SPRITE
+    let below = get_z_range(w, 512i32, 512i32, -4000i32, w.player.sect, 0i32)
+    assert below.ceil_z == -65536i32
+    w.player.z = -9200i32
+    w.player.vz = 0x50000i32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.player.on_ground && w.player.z == -8192i32
+}
+
+test "contact pan and independent conveyor impulse tick exactly once" {
+    let w = contact_rooms()
+    w.geo.sectors[0].extra = 1i16
+    w.tile_widths.push(32u16)
+    w.tile_heights.push(32u16)
+    w.geo.x_sectors[1].pan_always = true
+    w.geo.x_sectors[1].pan_floor = true
+    w.geo.x_sectors[1].pan_vel = 4u8
+    init_sector_fx(mut w)
+    step_sector_fx(mut w)
+    assert w.sector_fx[0].pan_x == 254u8
+    assert w.player.vx == 2048i32
+    w.geo.x_sectors[1].pan_floor = false
+    step_sector_fx(mut w)
+    assert w.player.vx == 4096i32
+}
+
+test "contact sprite hit mask and transparent pixel select the next target" {
+    let w = contact_rooms()
+    let front = contact_sprite(mut w, 800i32, 0i32, 0u16, 0u16)
+    let back = contact_sprite(mut w, 1400i32, 0i32, 1u16, 256u16)
+    w.actors.picnum[back.index.to_u64()] = 1i16
+    assert contact_ray(w, 512i32, false).sprite_id == back
+    w.actors.cstat[front.index.to_u64()] = 256u16
+    assert contact_ray(w, 512i32, false).sprite_id == front
+    w.tile_widths.push(64u16)
+    w.tile_heights.push(64u16)
+    let bits: Vec<u8> = Vec.new()
+    for _i in 0u64..512u64 { bits.push(255u8) }
+    bits[260] = 254u8
+    w.tile_opaque.push(move bits)
+    assert contact_ray(w, 512i32, false).sprite_id == back
+    assert contact_ray(w, 524i32, false).sprite_id == front
+}
+
+test "contact wall pixels distinguish bars from holes and use blocks on bit 64" {
+    let w = contact_rooms()
+    w.geo.walls[1].cstat = CSTAT_WALL_BLOCK_HITSCAN | CSTAT_WALL_MASKED
+    w.geo.walls[1].xrepeat = 1u8
+    w.tile_widths.push(8u16)
+    w.tile_heights.push(8u16)
+    let bits: Vec<u8> = Vec.new()
+    for _i in 0u64..8u64 { bits.push(255u8) }
+    bits[4] = 0u8
+    w.tile_opaque.push(move bits)
+    assert contact_ray(w, 512i32, false).wall_idx == 5i32
+    assert contact_ray(w, 384i32, false).wall_idx == 1i32
+    assert contact_ray(w, 512i32, true).wall_idx == 1i32
+    w.geo.walls[1].cstat = CSTAT_WALL_BLOCK
+    assert contact_ray(w, 512i32, true).wall_idx == 5i32
+    let switch = contact_sprite(mut w, 1400i32, 0i32, 1u16, 4096u16)
+    assert contact_ray(w, 512i32, true).sprite_id == switch
+}
+
+test "contact visibility is directional and interior to portal planes" {
+    let w = contact_rooms()
+    let a = SectorId { raw: 0u16 }
+    let b = SectorId { raw: 1u16 }
+    w.geo.walls[1].cstat = CSTAT_WALL_1WAY
+    assert !cansee_geom(w, 512i32, 512i32, -4096i32, a, 1536i32, 512i32, -4096i32, b)
+    assert cansee_geom(w, 1536i32, 512i32, -4096i32, b, 512i32, 512i32, -4096i32, a)
+    assert !cansee_geom(w, 1536i32, 512i32, 0i32, b, 512i32, 512i32, 0i32, a)
+}
+
+test "contact use selects the adjacent sector floor and touch fires once" {
+    let w = contact_rooms()
+    w.geo.sectors[1].extra = 1i16
+    w.geo.x_sectors[1].push = true
+    w.geo.x_sectors[1].trigger_once = true
+    w.player.pitch_q16 = -81920i32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    player_use_action(mut w, mut cmds)
+    assert w.geo.x_sectors[1].is_triggered
+    let _sid = contact_sprite(mut w, 840i32, 0i32, 0u16, CSTAT_SPR_BLOCK)
+    w.geo.x_sprites[1].touch = true
+    w.geo.x_sprites[1].trigger_once = true
+    w.player.vx = 65536i32
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.geo.x_sprites[1].is_triggered
+}
+
+test "contact submerged controls, oxygen and floor hazard" {
+    let w = contact_rooms()
+    w.geo.sectors[0].extra = 1i16
+    w.geo.x_sectors[1].underwater = true
+    w.player.z = -8192i32
+    let input = SimInput.empty()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    input.input_bits = INPUT_JUMP
+    step_player(mut w, input, mut cmds)
+    let v = w.player.vz
+    step_player(mut w, input, mut cmds)
+    assert v < 0i32 && w.player.vz < v
+    input.input_bits = INPUT_CROUCH
+    w.player.vz = 0i32
+    w.player.underwater_time = 4i32
+    step_player(mut w, input, mut cmds)
+    assert w.player.vz > 0i32 && w.player.choke_effect == 4i32
+    w.geo.x_sectors[1].underwater = false
+    w.geo.x_sectors[1].damage_type = 2u8
+    w.geo.x_sectors[1].data = 120u32
+    w.player.z = 0i32
+    cmds.clear()
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.player.underwater_time == 1200i32 && w.player.choke_effect == 0i32
+    apply_commands(mut w, cmds)
+    assert w.player.hp == PLAYER_START_HP - 64i32
+}
+
+fn contact_blast(mut w: World, kind: i16, x: i32, z: i32, si: u16) -> SpriteId {
+    let id = w.actors.spawn(x, 512i32, z, 0i16, SectorId { raw: si }, STAT_EXPLOSION, kind, 0i16,
+        0u16, 0i8, 0u8, 16u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32)
+    w.actors.timer[id.index.to_u64()] = 8u16
+    id
+}
+
+test "contact blasts require reachable sectors sight and height before impulse" {
+    let w = contact_rooms()
+    let id = contact_blast(mut w, EXPLOSION_STANDARD, 1200i32, -8192i32, 1u16)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    w.geo.walls[1].next_sector = -1i16
+    w.geo.walls[7].next_sector = -1i16
+    step_explosions(mut w, mut cmds)
+    assert w.player.vx == 0i32 && cmds.len() == 0u64
+    act_radius_damage_in_sector(mut w, SPRITE_NONE, 1200i32, 512i32, -8192i32, SectorId { raw: 1u16 }, 2000i32, DMG_EXPLODE, 10i32, 5i32, 120u16, true, mut cmds)
+    assert cmds.len() == 0u64
+    w.geo.walls[1].next_sector = 1i16
+    w.geo.walls[7].next_sector = 0i16
+    w.actors.timer[id.index.to_u64()] = 16u16
+    w.actors.pos_z[id.index.to_u64()] = -60000i32
+    step_explosions(mut w, mut cmds)
+    assert w.player.vx == 0i32 && cmds.len() == 0u64
+    w.actors.pos_z[id.index.to_u64()] = -8192i32
+    w.geo.walls[1].cstat = CSTAT_WALL_1WAY
+    step_explosions(mut w, mut cmds)
+    assert w.player.vx == 0i32 && cmds.len() == 0u64
+    w.geo.walls[1].cstat = 0u16
+    step_explosions(mut w, mut cmds)
+    assert w.player.vx < 0i32 && cmds.len() > 0u64
+    apply_commands(mut w, cmds)
+    assert w.player.hp < PLAYER_START_HP
+}
+
+test "contact fireball ignites barrel and player then ticks both burn timers" {
+    let w = contact_rooms()
+    let id = contact_blast(mut w, EXPLOSION_FIREBALL, 720i32, -8192i32, 0u16)
+    let barrel = contact_sprite(mut w, 900i32, -4096i32, 0u16, 0u16)
+    let bi = barrel.index.to_u64()
+    let pi = w.player.sprite_id.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_explosions(mut w, mut cmds)
+    let time = (explode_info(EXPLOSION_FIREBALL).burn << 2i32).to_u16()
+    assert time > 4u16 && w.actors.burn_time[bi] == time && w.actors.burn_time[pi] == time
+    let _removed = w.actors.despawn(id)
+    cmds.clear()
+    step_explosions(mut w, mut cmds)
+    apply_commands(mut w, cmds)
+    assert w.actors.burn_time[pi] == time - 4u16 && w.actors.burn_time[bi] == time - 4u16
+    assert w.player.hp == PLAYER_START_HP - 8i32 && w.actors.hp[bi] < 400i32
+}
+
+test "contact nearby blast triggers a vector pane but respects locks" {
+    let w = contact_rooms()
+    w.geo.walls[1].lotag = WALL_GIB
+    w.geo.walls[1].extra = 1i16
+    w.geo.walls[1].cstat = CSTAT_WALL_BLOCK_HITSCAN | CSTAT_WALL_MASKED
+    w.geo.x_walls[1].trigger_vector = true
+    w.geo.x_walls[1].locked = true
+    let _blast = contact_blast(mut w, EXPLOSION_STANDARD, 768i32, -4096i32, 0u16)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_explosions(mut w, mut cmds)
+    assert w.geo.x_walls[1].state == 0u32
+    w.geo.x_walls[1].locked = false
+    step_explosions(mut w, mut cmds)
+    assert w.geo.x_walls[1].state == 1u32
+    assert (w.geo.walls[1].cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16
+}
+
+test "contact armed proximity warning requires sight to the player at 1000 units" {
+    let w = contact_rooms()
+    let bomb = spawn_prox_actor(mut w, 1512i32, 512i32, 0i32, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 1u16 }, w.player.sprite_id)
+    let bi = bomb.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    w.geo.walls[1].next_sector = -1i16
+    w.geo.walls[7].next_sector = -1i16
+    for _i in 0u32..65u32 { step_armed_things(mut w, mut cmds) }
+    assert !has_audio_sfx(w, 452i32) && w.actors.timer[bi] == 0u16
+    w.geo.walls[1].next_sector = 1i16
+    w.geo.walls[7].next_sector = 0i16
+    step_armed_things(mut w, mut cmds)
+    assert has_audio_sfx(w, 452i32) && w.actors.timer[bi] == 30u16
+}
+
+test "contact real player sequences are hidden in first person and hittable" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let tiles = load_real_tiles()?
+        let w = contact_rooms()
+        w.apply_tileset_dims(tiles)
+        let pi = w.player.sprite_id.index.to_u64()
+        let input = SimInput.empty()
+        sim_tick(mut w, assets, input)
+        assert w.actors.seq_id[pi] == SEQ_PLAYER_BASE
+        let mask = CSTAT_SPR_INVISIBLE | CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN
+        assert (w.actors.cstat[pi] & mask) == mask
+        let hit = raycast_world(w, 1500i32, 512i32, -8192i32, SectorId { raw: 1u16 }, -1.0f64, 0.0f64, 0.0f64, 1600.0f64, SPRITE_NONE, false)
+        assert hit.sprite_id == w.player.sprite_id
+        w.player.vx = 131072i32
+        sim_tick(mut w, assets, input)
+        assert w.actors.seq_id[pi] == SEQ_PLAYER_BASE + 8i16
+        assert w.player.x > 512i32 && (w.actors.cstat[pi] & mask) == mask
+        input.input_bits = INPUT_CROUCH
+        sim_tick(mut w, assets, input)
+        assert w.actors.seq_id[pi] == SEQ_PLAYER_BASE + 10i16
+        w.geo.sectors[0].extra = 1i16
+        w.geo.x_sectors[1].underwater = true
+        w.player.vx = 0i32
+        for _i in 0u32..20u32 {
+            sim_tick(mut w, assets, input)
+            assert w.actors.seq_id[pi] == SEQ_PLAYER_BASE + 9i16
+            assert (w.actors.cstat[pi] & mask) == mask
+        }
+    }
+}
+
+test "contact liquid transfer separates body and eye crossing and stops burns" {
+    let w = contact_rooms()
+    let pi = w.player.sprite_id.index.to_u64()
+    w.actors.burn_time[pi] = 192u16
+    w.geo.sectors[1].extra = 1i16
+    w.geo.x_sectors[1].underwater = true
+    w.ror_links.push(RorPairSim {
+        data1: 0i32, up_kind: 9i16, low_kind: 10i16, up_sec: 0u16, low_sec: 1u16,
+        up_x: 512i32, up_y: 512i32, up_z: 0i32, low_x: 1536i32, low_y: 512i32, low_z: -65536i32,
+    })
+    w.player.z = 8000i32
+    assert player_gravity(w, 10485760i32, PLAYER_HEIGHT_STAND) < 20000i32
+    w.player.vz = 65536i32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.player.posture == POSTURE_SWIM && w.player.sect.raw == 1u16
+    assert w.actors.burn_time[pi] == 0u16 && has_audio_sfx(w, 720i32)
+    let hud = build_hud_snapshot(w)
+    assert hud.cur_sector == 0u32 && hud.pal_id == PAL_BLOOD
+    w.player.z = -49152i32
+    step_player(mut w, SimInput.empty(), mut cmds)
+    assert w.player.pal_id == PAL_WATER && w.player.underwater_time == 1196i32
+    w.player.z = -57343i32
+    w.player.vz = -262144i32
+    let input = SimInput.empty()
+    input.input_bits = INPUT_JUMP
+    step_player(mut w, input, mut cmds)
+    assert w.player.posture == POSTURE_STAND && w.player.sect.raw == 0u16
+    assert w.player.vz == -0x6aaaai32 && has_audio_sfx(w, 721i32)
+}
+
+test "contact depth extends the floor and wind scales by busy fraction" {
+    let w = contact_rooms()
+    w.geo.sectors[0].extra = 1i16
+    w.geo.x_sectors[1].depth = 3u8
+    let zr = get_z_range(w, 512i32, 512i32, -4096i32, w.player.sect, PLAYER_RADIUS)
+    assert zr.floor_z == 3072i32
+    w.geo.x_sectors[1].wind_vel = 128u16
+    w.geo.x_sectors[1].busy = 32768u32
+    player_air_drag(mut w, false)
+    assert w.player.vx == 512i32 && w.player.vy == 0i32
+}
+
+test "contact wall sprite offset and one-way face agree between shots and movement" {
+    let w = contact_rooms()
+    let wall = contact_sprite(mut w, 800i32, 0i32, 0u16, 273u16)
+    let wi = wall.index.to_u64()
+    w.actors.xoffset[wi] = 16i8
+    assert contact_ray(w, 810i32, false).sprite_id == wall
+    assert contact_ray(w, 300i32, false).sprite_id != wall
+    w.actors.cstat[wi] = 337u16
+    assert contact_ray(w, 810i32, false).sprite_id != wall
+    let cm = clip_move(w, 512i32, 810i32, 0i32, 400i32, 0i32, w.player.sect, 32i32, 4096i32, 16384i32, 3u32, w.player.sprite_id)
+    assert cm.hit_type == HIT_NONE
+    let reverse = clip_move(w, 912i32, 810i32, 0i32, -200i32, 0i32, w.player.sect, 32i32, 4096i32, 16384i32, 3u32, w.player.sprite_id)
+    assert reverse.hit_sprite == wall
+}

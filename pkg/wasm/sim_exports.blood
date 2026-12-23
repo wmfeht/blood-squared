@@ -33,6 +33,7 @@ fn clone_blood_map(src: formats.BloodMap) -> formats.BloodMap {
         x_sprites.push(v)
     }
     formats.BloodMap {
+        crc: src.crc,
         header: src.header,
         sky_offsets: move sky_offsets,
         sectors: move sectors,
@@ -96,6 +97,9 @@ fn sim_reset_skill_into(mut s: Session, skill: u32) -> i32 {
     }
     let w = sim.World.from_map_skill(move map_clone, skill.to_u8(), sim.GAME_SINGLE_PLAYER)
     w.apply_tileset_dims(s.tiles)
+    for surface in s.surf_type {
+        w.surf_type.push(surface)
+    }
     match s.sim_assets {
         .Some(assets) => sim.init_dude_idle_seqs(mut w, assets),
         .None => {}

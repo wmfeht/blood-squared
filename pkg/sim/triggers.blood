@@ -353,6 +353,9 @@ pub fn handle_fire_event(
     let end = world.events.bucket_head[ch + 1u64].to_u64()
     for bi in start..end {
         let target = world.events.rx_buckets[bi]
+        if target.obj_type == src_type && target.obj_idx == src_idx {
+            continue
+        }
         if target.obj_type == OBJ_SECTOR {
             operate_sector(mut world, target.obj_idx.to_u64(), cmd, src_type, src_idx, causer, mut cmds)
         } else if target.obj_type == OBJ_WALL {

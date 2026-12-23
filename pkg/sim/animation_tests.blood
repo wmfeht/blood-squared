@@ -1,0 +1,140 @@
+namespace sim
+
+test "parity sequence boundary, same-resource transition and removal" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let w = make_box_world(-32768i32, 0i32)
+        let c = spawn_test_cultist(mut w, 1300i32, 512i32, -4096i32, 640i32)
+        let i = c.index.to_u64()
+        let cmds: Vec<WorldCmd> = Vec.new()
+        let n = seq_lut_index(a.seq_assets, SEQ_CULTIST_SHOT_BASE + 9i16).to_u64()
+        a.seq_assets.seqs[n].ticks_per_frame = 8i16
+        a.seq_assets.seqs[n].frames[1].trigger = true
+        a.seq_assets.seqs[n].flags = 2i32
+        ai_new_state(mut w, a, i, AiState.CultistDodge, mut cmds)
+        w.actors.seq_cb[i] = SeqCallback.CultistShot
+        cmds.clear()
+        step_seq_actors(mut w, a, mut cmds)
+        step_seq_actors(mut w, a, mut cmds)
+        assert w.actors.seq_frame[i] == 0u8 && cmds.len() == 0u64
+        step_seq_actors(mut w, a, mut cmds)
+        assert w.actors.seq_frame[i] == 1u8 && cmds.len() > 0u64
+        ai_new_state(mut w, a, i, AiState.CultistChase, mut cmds)
+        assert w.actors.seq_frame[i] == 1u8 && w.actors.seq_timer[i] == 4u16
+        assert w.actors.seq_cb[i] == SeqCallback.CultistShot
+        w.actors.seq_frame[i] = (a.seq_assets.seqs[n].n_frames - 1i16).to_u8()
+        cmds.clear()
+        step_seq_actors(mut w, a, mut cmds)
+        assert cmds.len() == 0u64 && seq_is_playing(w, i)
+        step_seq_actors(mut w, a, mut cmds)
+        assert !seq_is_playing(w, i)
+        apply_commands(mut w, cmds)
+        assert !w.actors.is_live(c)
+    }
+}
+
+test "parity weapon sway wraps continuously" {
+    let w = make_box_world(-32768i32, 0i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let input = SimInput.empty()
+    input.move_fwd = 127i32
+    for tick in 0u32..80u32 {
+        let old = w.player.sway_x
+        w.player.x = 512i32
+        step_player(mut w, input, mut cmds)
+        if tick > 0u32 {
+            assert abs_i32(w.player.sway_x - old) <= 3i32
+        }
+    }
+    assert w.player.sway_phase == (80u32 * 28u32 & 2047u32)
+    assert w.player.bob_strength == 30i32
+    for _tick in 0u32..50u32 {
+        step_player(mut w, SimInput.empty(), mut cmds)
+    }
+    assert w.player.bob_strength == 0i32 && w.player.sway_x == 0i32 && w.player.sway_y == 0i32
+}
+
+test "parity tree SEQ converts into a blocking explosive prop" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        for variant in 0i32..2i32 {
+            let w = make_box_world(-32768i32, 0i32)
+            let xs = formats.empty_xsprite()
+            xs.data1 = variant
+            w.geo.x_sprites.push(xs)
+            let tree = w.actors.spawn(1500i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_FLAMMABLE_TREE, 0i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 1u16 }, 0i32)
+            let i = tree.index.to_u64()
+            let cmds: Vec<WorldCmd> = Vec.new()
+            act_burn_flammable_tree(mut w, a, i, mut cmds)
+            for _tick in 0u32..300u32 {
+                step_seq_actors(mut w, a, mut cmds)
+                apply_commands_assets(mut w, a, cmds)
+                cmds.clear()
+            }
+            assert w.actors.is_live(tree)
+            assert w.actors.kind[i] == THING_OBJECT_EXPLODE && w.actors.hp[i] == 20i32
+            assert (w.actors.cstat[i] & 257u16) == 257u16
+            assert w.geo.x_sprites[1].state == 1u32 && w.geo.x_sprites[1].data4 == 312u32
+            assert !has_audio_sfx(w, 312i32)
+            apply_damage_thing_assets(mut w, a, i, 192i32, DMG_BULLET, SPRITE_NONE, mut cmds)
+            assert w.actors.hp[i] == 20i32
+            apply_damage_thing_assets(mut w, a, i, 20i32, DMG_EXPLODE, SPRITE_NONE, mut cmds)
+            apply_commands_assets(mut w, a, cmds)
+            assert !w.actors.is_live(tree) && has_audio_sfx(w, 312i32)
+        }
+    }
+}
+
+test "parity FX follows a lower adjacent sector and exits the map" {
+    let w = make_box_world(-32768i32, 0i32)
+    let assets = SimAssets.empty()
+    w.geo.sectors.push(make_empty_sector(4i16, 4i16, -32768i32, 8192i32))
+    w.geo.walls.push(make_empty_wall(2048i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    w.geo.walls.push(make_empty_wall(4096i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    w.geo.walls.push(make_empty_wall(4096i32, 2048i32, 7i16, -1i16, -1i16, 0u16))
+    w.geo.walls.push(make_empty_wall(2048i32, 2048i32, 4i16, 1i16, 0i16, 0u16))
+    w.geo.walls[1].next_sector = 1i16
+    w.geo.walls[1].next_wall = 7i16
+    let id = fx_spawn(mut w, SectorId { raw: 0u16 }, 2000i32, 512i32, -12i32, 128i32 << 12i32, 0i32, 32768i32, 2185i16, 16u8, 16u8, 0i8, 0u8, 0u16, 45u16, false)
+    let i = id.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_fx(mut w, assets, mut cmds)
+    assert w.actors.sect[i].raw == 1u16 && w.actors.pos_z[i] > 0i32
+    assert w.actors.timer[i] > 0u16
+    w.actors.pos_x[i] = 4095i32
+    step_fx(mut w, assets, mut cmds)
+    assert w.actors.timer[i] == 0u16 && (w.actors.cstat[i] & CSTAT_SPR_INVISIBLE) != 0u16
+}
+
+test "parity doors start and end with distinct emitter-scoped cues" {
+    let w = make_box_world(-32768i32, 0i32)
+    let xs = formats.empty_xsector()
+    xs.busy_time_a = 10u16
+    xs.busy_time_b = 10u16
+    w.geo.x_sectors.push(xs)
+    w.geo.sectors[0].extra = 1i16
+    let sp = formats.empty_xsprite()
+    sp.data1 = 101i32
+    sp.data2 = 102i32
+    sp.data3 = 103i32
+    sp.data4 = 104u32
+    w.geo.x_sprites.push(sp)
+    for _j in 0u32..2u32 {
+        let _id = w.actors.spawn(1000i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DECORATION, SOUND_SECTOR, 0i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 1u16 }, 0i32)
+    }
+    let cmds: Vec<WorldCmd> = Vec.new()
+    for to in 0u32..2u32 {
+        start_sector_motion(mut w, 0u64, 1u64, to, SPRITE_NONE, mut cmds)
+        sector_end_sound(mut w, 0u64, to, mut cmds)
+        apply_commands(mut w, cmds)
+        cmds.clear()
+        assert w.pending_audio.len() == 4u64
+        assert w.pending_audio[0].emitter != w.pending_audio[1].emitter
+        assert w.pending_audio[0].chan_id == 0i32
+        assert w.pending_audio[0].sfx_id == 103i32 - 2i32 * to.to_i32()
+        assert w.pending_audio[2].sfx_id == 104i32 - 2i32 * to.to_i32()
+        w.pending_audio.clear()
+    }
+}

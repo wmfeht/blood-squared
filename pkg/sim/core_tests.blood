@@ -90,6 +90,7 @@ fn make_test_map(
     let nw = walls.len().to_u16()
     let nsp = sprites.len().to_u16()
     formats.BloodMap {
+        crc: 0u32,
         header: formats.MapHeader {
             version: 0x0700u16,
             encrypted: false,
@@ -399,14 +400,14 @@ test "trigger_once sprite stays latched on repeated external triggers but allows
 
     let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
     let cmds: Vec<WorldCmd> = Vec.new()
-    operate_sprite(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut cmds)
+    tr_trigger_sprite(mut w, 0u64, CMD_TOGGLE, w.player.sprite_id, mut cmds)
     assert w.geo.x_sprites[1].state == 1u32
     assert w.geo.x_sprites[1].is_triggered
     assert w.events.delayed.len() == 1u64
 
     // Repeat external trigger passing target sprite index must NOT bypass trigger_once.
     cmds.clear()
-    operate_sprite(mut w, 0u64, CMD_OFF, OBJ_SPRITE, 0u16, w.player.sprite_id, mut cmds)
+    tr_trigger_sprite(mut w, 0u64, CMD_OFF, w.player.sprite_id, mut cmds)
     assert w.geo.x_sprites[1].state == 1u32
 
     // Self-posted auto-return (OBJ_SELF_RETURN) DOES run and returns sprite to state 0.
@@ -418,7 +419,7 @@ test "trigger_once sprite stays latched on repeated external triggers but allows
 
     // Subsequent external trigger stays latched.
     cmds.clear()
-    operate_sprite(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut cmds)
+    tr_trigger_sprite(mut w, 0u64, CMD_TOGGLE, w.player.sprite_id, mut cmds)
     assert w.geo.x_sprites[1].state == 0u32
 }
 
@@ -485,14 +486,14 @@ test "trigger_once wall allows OBJ_SELF_RETURN auto-return while ignoring second
     assert !w.geo.x_walls[1].is_triggered
 
     // First valid trigger flips to state 1, latches trigger_once, and posts OBJ_SELF_RETURN.
-    operate_wall(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    tr_trigger_wall(mut w, 0u64, CMD_TOGGLE, w.player.sprite_id, mut cmds)
     assert w.geo.x_walls[1].state == 1u32
     assert w.geo.x_walls[1].is_triggered
     assert w.events.delayed.len() == 1u64
 
     // Second external trigger is ignored.
     cmds.clear()
-    operate_wall(mut w, 0u64, CMD_OFF, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    tr_trigger_wall(mut w, 0u64, CMD_OFF, w.player.sprite_id, mut cmds)
     assert w.geo.x_walls[1].state == 1u32
 
     // Self-posted auto-return runs and restores state 0.
@@ -504,7 +505,7 @@ test "trigger_once wall allows OBJ_SELF_RETURN auto-return while ignoring second
 
     // Subsequent external trigger stays latched.
     cmds.clear()
-    operate_wall(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, w.player.sprite_id, mut cmds)
+    tr_trigger_wall(mut w, 0u64, CMD_TOGGLE, w.player.sprite_id, mut cmds)
     assert w.geo.x_walls[1].state == 0u32
 }
 

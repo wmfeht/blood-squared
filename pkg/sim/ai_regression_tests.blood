@@ -1,0 +1,277 @@
+namespace sim
+
+fn block_ai_portal(mut w: World) {
+    w.geo.walls[1].next_sector = -1i16
+    w.geo.walls[1].next_wall = -1i16
+    w.geo.walls[7].next_sector = -1i16
+    w.geo.walls[7].next_wall = -1i16
+}
+
+fn ai_fixture(mut w: World, kind: i16) -> SpriteId {
+    let id = spawn_test_cultist(mut w, 1280i32, 512i32, -8192i32, dude_info(kind).start_health << 4i32)
+    let i = id.index.to_u64()
+    w.actors.kind[i] = kind
+    w.actors.ang[i] = 1024i16
+    w.actors.goal_ang[i] = 1024i16
+    w.actors.sect[i] = SectorId { raw: 1u16 }
+    w.actors.ai_state[i] = initial_ai_state(kind)
+    id
+}
+
+test "parity AI melee checks walls and intercepts before damaging" {
+    let assets = SimAssets.empty()
+    for kind in [DUDE_ZOMBIE_AXE, DUDE_RAT, DUDE_BAT] {
+        let w = contact_rooms()
+        let z = ai_fixture(mut w, kind)
+        let i = z.index.to_u64()
+        ai_set_target_sprite(mut w, i, w.player.sprite_id)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        for phase in 0u32..2u32 {
+            if phase == 1u32 {
+                block_ai_portal(mut w)
+            }
+            cmds.clear()
+            if kind == DUDE_ZOMBIE_AXE {
+                seq_cb_zombie_hack(mut w, z, mut cmds)
+            } else if kind == DUDE_BAT {
+                seq_cb_bat_bite(mut w, assets, z, mut cmds)
+            } else {
+                seq_cb_rat_bite(mut w, z, mut cmds)
+            }
+            if phase == 0u32 {
+                assert cmds.len() == 1u64
+                match cmds[0] {
+                    .DamagePlayer { dmg, .. } => {
+                        let expect = if kind == DUDE_ZOMBIE_AXE { 288i32 } else { 64i32 }
+                        assert dmg == expect
+                    }
+                    _ => { assert false }
+                }
+            } else {
+                assert cmds.len() == 0u64
+            }
+        }
+    }
+    let w = contact_rooms()
+    let z = ai_fixture(mut w, DUDE_ZOMBIE_AXE)
+    ai_set_target_sprite(mut w, z.index.to_u64(), w.player.sprite_id)
+    let other = spawn_test_cultist(mut w, 900i32, 512i32, -6400i32, 640i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    seq_cb_zombie_hack(mut w, z, mut cmds)
+    assert cmds.len() == 1u64
+    match cmds[0] {
+        .DamageActor { target, .. } => { assert target == other }
+        _ => { assert false }
+    }
+}
+
+test "parity AI skill scales player before armor and enemy resistance independently" {
+    let assets = SimAssets.empty()
+    let enemy = [160i32, 120i32, 80i32, 65i32, 50i32]
+    let player = [36i32, 52i32, 64i32, 76i32, 92i32]
+    for skill in 0u8..5u8 {
+        let w = contact_rooms()
+        w.skill = skill
+        let c = ai_fixture(mut w, DUDE_CULTIST_SHOTGUN)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        apply_damage_actor(mut w, assets, c, 160i32, DMG_BULLET, w.player.sprite_id, mut cmds)
+        assert w.actors.hp[c.index.to_u64()] == 640i32 - enemy[skill.to_u64()]
+        assert w.actors.ai_state[c.index.to_u64()] == AiState.CultistDodge
+        apply_damage_player_typed(mut w, 64i32, DMG_BULLET)
+        let before = w.player.hp
+        assert before == PLAYER_START_HP - player[skill.to_u64()]
+        w.player.armor_body = 1600i32
+        let expected = absorb_armor_pool(1600i32, player[skill.to_u64()])
+        apply_damage_player_typed(mut w, 64i32, DMG_BULLET)
+        assert w.player.hp == before - expected.1
+        assert w.player.armor_body == expected.0
+    }
+}
+
+test "parity AI lethal fire, locks and player fractional health" {
+    let w = contact_rooms()
+    let assets = SimAssets.empty()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let z = ai_fixture(mut w, DUDE_ZOMBIE_AXE)
+    let i = z.index.to_u64()
+    w.actors.hp[i] = 16i32
+    w.actors.xspr_idx[i] = XIdx { raw: 1u16 }
+    w.geo.x_sprites[1].locked = true
+    apply_damage_actor(mut w, assets, z, 16i32, DMG_BURN, w.player.sprite_id, mut cmds)
+    assert w.actors.hp[i] == 16i32 && w.actors.ai_state[i] == AiState.ZombieAIdle
+    w.geo.x_sprites[1].locked = false
+    apply_damage_actor(mut w, assets, z, 16i32, DMG_BURN, w.player.sprite_id, mut cmds)
+    assert w.actors.kind[i] == DUDE_BURNING_ZOMBIE
+    assert w.actors.hp[i] == 192i32 && w.kills_found == 0u16
+    w.player.hp = 24i32
+    apply_damage_player_typed(mut w, 8i32, DMG_BULLET)
+    assert !w.player.dead && w.player.hp == 16i32
+    apply_damage_player_typed(mut w, 8i32, DMG_BULLET)
+    assert w.player.dead && w.player.hp == 0i32
+}
+
+test "parity AI recoil is cumulative only within a frame and stand follows knockdown" {
+    let assets = SimAssets.empty()
+    let w = contact_rooms()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let z = ai_fixture(mut w, DUDE_ZOMBIE_AXE)
+    let i = z.index.to_u64()
+    for _n in 0u32..2u32 {
+        apply_damage_actor(mut w, assets, z, 120i32, DMG_FALL, w.player.sprite_id, mut cmds)
+        step_ai(mut w, assets, false, mut cmds)
+        assert w.actors.ai_state[i] != AiState.ZombieARecoil2
+    }
+    for _n in 0u32..2u32 {
+        apply_damage_actor(mut w, assets, z, 120i32, DMG_FALL, w.player.sprite_id, mut cmds)
+    }
+    step_ai(mut w, assets, false, mut cmds)
+    assert w.actors.ai_state[i] == AiState.ZombieARecoil2
+    assert w.actors.ai_timer[i] == 360i32
+    for _n in 0u32..90u32 {
+        step_ai(mut w, assets, false, mut cmds)
+    }
+    assert w.actors.ai_state[i] == AiState.ZombieAStand
+}
+
+test "parity AI hearing starts search and losing sight retains only the last seen position" {
+    let assets = SimAssets.empty()
+    for kind in [DUDE_ZOMBIE_AXE, DUDE_CULTIST_SHOTGUN, DUDE_RAT] {
+        let w = contact_rooms()
+        let id = ai_fixture(mut w, kind)
+        let i = id.index.to_u64()
+        let cmds: Vec<WorldCmd> = Vec.new()
+        ai_set_target_pos(mut w, i, 512i32, 512i32, -8192i32)
+        ai_activate_dude(mut w, assets, i, mut cmds)
+        assert w.actors.ai_state[i] == ai_search_state(kind)
+        assert w.actors.ai_timer[i] == 1800i32
+        ai_set_target_sprite(mut w, i, w.player.sprite_id)
+        ai_activate_dude(mut w, assets, i, mut cmds)
+        block_ai_portal(mut w)
+        w.player.y = 800i32
+        w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 800i32
+        w.tick = i.to_u32()
+        step_ai(mut w, assets, false, mut cmds)
+        assert w.actors.target[i] == SPRITE_NONE
+        assert w.actors.ai_state[i] == ai_goto_state(kind)
+        assert w.actors.target_y[i] == 512i32
+    }
+}
+
+test "parity AI steering permits turning in place and probes drops and blocked dodges" {
+    let w = contact_rooms()
+    let id = ai_fixture(mut w, DUDE_CULTIST_SHOTGUN)
+    let i = id.index.to_u64()
+    w.actors.goal_ang[i] = 0i16
+    ai_move_forward(mut w, i)
+    assert w.actors.vel_x[i] == 0i32 && w.actors.vel_y[i] == 0i32
+    assert w.actors.ang[i] != 1024i16
+    w.actors.ang[i] = 1024i16
+    ai_choose_dodge(mut w, i)
+    assert w.actors.dodge_dir[i] == 0i8
+    ground_actor_to_floor(mut w, i)
+    assert ai_can_move(w, i, 1024i32, 360i32)
+    w.geo.sectors[0].floor_z = 12288i32
+    assert !ai_can_move(w, i, 1024i32, 360i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let assets = SimAssets.empty()
+    w.actors.ai_state[i] = AiState.CultistChase
+    w.actors.goal_ang[i] = 1024i16
+    w.tick = i.to_u32() + 1u32
+    let x = w.actors.pos_x[i]
+    step_ai(mut w, assets, false, mut cmds)
+    assert w.actors.pos_x[i] == x && w.actors.vel_x[i] < 0i32
+    step_ai(mut w, assets, false, mut cmds)
+    assert w.actors.pos_x[i] < x
+}
+
+fn cultist_range_world() -> World {
+    let w = make_box_world(-65536i32, 0i32)
+    w.geo.walls[1].x = 16384i32
+    w.geo.walls[2].x = 16384i32
+    w.geo.walls[2].y = 8192i32
+    w.geo.walls[3].y = 8192i32
+    w.skill = 4u8
+    w
+}
+
+test "parity AI cultist shot keeps stored bearing and slope past 8192" {
+    let w = cultist_range_world()
+    let assets = SimAssets.empty()
+    let c = spawn_test_cultist(mut w, 12512i32, 512i32, -8192i32, 640i32)
+    let i = c.index.to_u64()
+    w.actors.ang[i] = 1024i16
+    w.actors.goal_ang[i] = 1024i16
+    w.actors.ai_state[i] = AiState.CultistChase
+    w.tick = i.to_u32()
+    w.player.z = -12000i32
+    ai_set_target_sprite(mut w, i, w.player.sprite_id)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_ai(mut w, assets, false, mut cmds)
+    assert w.actors.ai_state[i] == AiState.CultistSFire
+    assert w.actors.dude_slope[i] == -1024i32
+    w.player.y = 7600i32
+    w.player.z = 0i32
+    w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 7600i32
+    let intercept = spawn_test_cultist(mut w, 512i32, 512i32, -20200i32, 640i32)
+    w.actors.xrepeat[intercept.index.to_u64()] = 240u8
+    w.actors.yrepeat[intercept.index.to_u64()] = 96u8
+    cmds.clear()
+    seq_cb_cultist_shot(mut w, c, mut cmds)
+    assert cmds.len() > 0u64
+    for cmd in cmds {
+        match cmd {
+            .DamageActor { target, .. } => { assert target == intercept }
+            _ => { assert false }
+        }
+    }
+}
+
+test "parity AI retail cultist TNT sequence spawns armed stick or bundle and returns to shotgun" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        for skill in 2u8..4u8 {
+            let w = cultist_range_world()
+            w.skill = skill
+            let c = spawn_test_cultist(mut w, 9512i32, 512i32, -8192i32, 640i32)
+            let i = c.index.to_u64()
+            w.actors.ang[i] = 1024i16
+            w.actors.goal_ang[i] = 1024i16
+            w.actors.ai_state[i] = AiState.CultistChase
+            ai_set_target_sprite(mut w, i, w.player.sprite_id)
+            let cmds: Vec<WorldCmd> = Vec.new()
+            cultist_attack(mut w, assets, i, 9000i32, 0i32, true, mut cmds)
+            assert w.actors.ai_state[i] == AiState.CultistSFire
+            let pi = w.player.sprite_id.index.to_u64()
+            let flags = w.actors.flags[pi]
+            w.actors.flags[pi] = flags & (255u8 ^ PHYS_GRAVITY)
+            for _k in 0u32..16u32 {
+                cultist_attack(mut w, assets, i, 9000i32, 0i32, false, mut cmds)
+                assert w.actors.ai_state[i] == AiState.CultistSFire
+            }
+            w.actors.flags[pi] = flags
+            for _k in 0u32..32u32 {
+                cultist_attack(mut w, assets, i, 9000i32, 0i32, false, mut cmds)
+                if w.actors.ai_state[i] == AiState.CultistSThrow {
+                    break
+                }
+            }
+            assert w.actors.ai_state[i] == AiState.CultistSThrow
+            assert w.actors.ai_timer[i] == 120i32
+            apply_commands_assets(mut w, assets, cmds)
+            run_ticks(mut w, assets, 30u32)
+            assert w.actors.ai_state[i] == AiState.CultistSFire
+            let expected = if skill == 2u8 { THING_ARMED_TNT_STICK } else { THING_ARMED_TNT_BUNDLE }
+            let n = 0u32
+            for j in 0u64..w.actors.len() {
+                if w.actors.stat[j] == STAT_THING && w.actors.kind[j] == expected {
+                    assert w.actors.owner[j] == c
+                    assert w.actors.pos_x[j] < 9200i32
+                    assert w.actors.timer[j] <= 60u16
+                    n = n + 1u32
+                }
+            }
+            assert n == 1u32
+        }
+    }
+}

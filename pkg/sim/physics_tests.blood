@@ -231,7 +231,8 @@ test "raycast_world handles mid-sector slope, 1WAY vs BLOCK_HITSCAN, and broken 
     w.geo.walls[1].lotag = WALL_GIB
     w.geo.walls[1].extra = 1i16
     w.geo.walls[1].cstat = CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN
-    kill_wall_gib(mut w, 1u64)
+    let impacts: Vec<WorldCmd> = Vec.new()
+    impact_wall(mut w, 1u64, w.player.sprite_id, mut impacts)
     let h_gib_after = raycast_world(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 2000.0f64, w.player.sprite_id, false)
     assert h_gib_after.hit_type == HIT_WALL
     assert h_gib_after.wall_idx == 5i32

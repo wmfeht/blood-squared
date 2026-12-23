@@ -226,6 +226,17 @@ fn seg_dist_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f6
 }
 
 pub fn get_z_range(world: World, x: i32, y: i32, z: i32, sect: SectorId, radius: i32) -> ZRangeResult {
+    body_z_range(world, x, y, z, sect, radius, z)
+}
+
+fn sector_depth(world: World, si: u64) -> i32 {
+    if si >= world.geo.sectors.len() { return 0i32 }
+    let xi = world.geo.sectors[si].extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() { return 0i32 }
+    world.geo.x_sectors[xi.to_u64()].depth.to_i32() << 10i32
+}
+
+fn body_z_range(world: World, x: i32, y: i32, z: i32, sect: SectorId, radius: i32, body_z: i32) -> ZRangeResult {
     let si = sect.raw.to_u64()
     if si >= world.geo.sectors.len() {
         return ZRangeResult { ceil_z: -1048576i32, floor_z: 1048576i32, ceil_hit: HIT_NONE, floor_hit: HIT_NONE }
@@ -294,6 +305,42 @@ pub fn get_z_range(world: World, x: i32, y: i32, z: i32, sect: SectorId, radius:
         }
     }
 
+    let nearby = gather_neighbor_sectors(world, si)
+    for ai in 0u64..world.actors.len() {
+        if !world.actors.alive[ai] || ai == world.player.sprite_id.index.to_u64() {
+            continue
+        }
+        let cs = world.actors.cstat[ai]
+        if (cs & CSTAT_SPR_BLOCK) == 0u16 || !sector_in_list(nearby, world.actors.sect[ai].raw.to_u64()) {
+            continue
+        }
+        let bounds = sprite_z_bounds(world, ai)
+        let align = cs & CSTAT_SPR_ALIGN_MASK
+        if align == 32u16 {
+            let plane = world.actors.pos_z[ai]
+            if !floor_sprite_side(cs, body_z, plane) || !inside_platform(world, ai, x, y, radius + 4i32) {
+                continue
+            }
+            bounds = (plane, plane)
+        } else if align == 16u16 {
+            let p = aligned_sprite_rect(world, ai, x.to_f64(), y.to_f64())
+            let width = p.2 + radius.to_f64()
+            let d = (dmulscale30r(x - world.actors.pos_x[ai], cos_build(world.actors.ang[ai].to_i32()), y - world.actors.pos_y[ai], sin_build(world.actors.ang[ai].to_i32())))
+            if p.0 < -width || p.0 > width || abs_i32(d) > radius { continue }
+        } else {
+            let reach = radius + (world.actors.clipdist[ai].to_i32() << 2i32) + 1i32
+            if abs_i32(x - world.actors.pos_x[ai]) > reach || abs_i32(y - world.actors.pos_y[ai]) > reach { continue }
+        }
+        if body_z <= bounds.0 && bounds.0 < floor_z {
+            floor_z = bounds.0
+            floor_hit = HIT_SPRITE
+        }
+        if body_z > bounds.1 && bounds.1 > ceil_z {
+            ceil_z = bounds.1
+            ceil_hit = HIT_SPRITE
+        }
+    }
+    if floor_hit == HIT_SECTOR_FLOOR { floor_z = floor_z + sector_depth(world, si) }
     ZRangeResult { ceil_z: ceil_z, floor_z: floor_z, ceil_hit: ceil_hit, floor_hit: floor_hit }
 }
 
@@ -381,7 +428,7 @@ fn gather_neighbor_sectors(world: World, start_sec: u64) -> Vec<u64> {
         if we <= world.geo.walls.len() {
             for wi in ws..we {
                 let ns = world.geo.walls[wi].next_sector
-                if ns >= 0i16 && ns.to_u64() < world.geo.sectors.len() {
+                if ns >= 0i16 && ns.to_u64() < world.geo.sectors.len() && (world.geo.walls[wi].cstat & CSTAT_WALL_BLOCK) == 0u16 {
                     let nsu = ns.to_u64()
                     let dup = for existing in out {
                         if existing == nsu {
@@ -484,7 +531,7 @@ fn clip_move_single_masked(
             if ai.to_u16() == ignore_sprite.index && world.actors.gen[ai] == ignore_sprite.gen {
                 continue
             }
-            if (world.actors.cstat[ai] & hit_mask) == 0u16 {
+            if (world.actors.cstat[ai] & hit_mask) == 0u16 || !sector_in_list(sectors_to_check, world.actors.sect[ai].raw.to_u64()) {
                 continue
             }
             let st = world.actors.stat[ai]
@@ -492,23 +539,31 @@ fn clip_move_single_masked(
                 continue
             }
             let sz = world.actors.pos_z[ai]
-            let th = world.actors.tile_h[ai].to_i32()
-            let yr = world.actors.yrepeat[ai].to_i32()
-            let spr_h_z = if th > 0i32 && yr > 0i32 { th * yr * 4i32 } else { 0x2000i32 }
-            let ycenter = (world.actors.cstat[ai] & CSTAT_SPR_YCENTER) != 0u16
-            let spr_top = if ycenter { sz - (spr_h_z >> 1i32) } else { sz - spr_h_z }
-            let spr_bot = if ycenter { sz + (spr_h_z >> 1i32) } else { sz }
-            if spr_bot <= z_top || spr_top >= z_feet {
-                continue
+            let cs = world.actors.cstat[ai]
+            let align = cs & CSTAT_SPR_ALIGN_MASK
+            if align == 32u16 {
+                if sz <= z_top || sz >= z_feet || !floor_sprite_side(cs, z_feet - headroom_z / 2i32, sz) { continue }
+            } else {
+                let bounds = sprite_z_bounds(world, ai)
+                if bounds.1 <= z_top || bounds.0 >= z_feet { continue }
             }
             let sx = world.actors.pos_x[ai].to_f64()
             let sy = world.actors.pos_y[ai].to_f64()
-            let hit = if (world.actors.cstat[ai] & CSTAT_SPR_ALIGN_MASK) == 16u16 {
+            let hit = if align == 32u16 {
+                resolve_platform(world, ai, cur_x, cur_y, rf)
+            } else if align == 16u16 {
                 let hw = (world.actors.tile_w[ai].to_i32() * world.actors.xrepeat[ai].to_i32()).to_f64() * 0.125f64
-                let ang_rad = (world.actors.ang[ai].to_f64() * 6.283185307179586f64) / 2048.0f64
-                let rx = std.f64.sin(ang_rad)
-                let ry = -std.f64.cos(ang_rad)
-                resolve_wall_circle(cur_x, cur_y, rf, sx - rx * hw, sy - ry * hw, sx + rx * hw, sy + ry * hw)
+                let angle = world.actors.ang[ai].to_i32()
+                let rx = sin_build(angle).to_f64() / 1073741824.0f64
+                let ry = -cos_build(angle).to_f64() / 1073741824.0f64
+                if (cs & 64u16) != 0u16 {
+                    if (start_x.to_f64() - sx) * ry > (start_y.to_f64() - sy) * rx { continue }
+                    if dx.to_f64() * ry < dy.to_f64() * rx { continue }
+                }
+                let shift = aligned_sprite_xshift(world, ai)
+                let cx = sx + shift * rx
+                let cy = sy + shift * ry
+                resolve_wall_circle(cur_x, cur_y, rf, cx - rx * hw, cy - ry * hw, cx + rx * hw, cy + ry * hw)
             } else {
                 let sr = (world.actors.clipdist[ai].to_i32() << 2i32).to_f64()
                 let combined = rf + sr
@@ -696,12 +751,12 @@ pub fn check_link(world: World, x: i32, y: i32, z: i32, sect: SectorId) -> Check
     let si = sect.raw.to_u64()
     match find_up_link(world, si) {
         .Some(p) => {
-            let z_link = scene.get_floor_z_of_slope(world.geo, si, x, y)
+            let z_link = if p.up_kind == 7i16 { p.up_z } else { scene.get_floor_z_of_slope(world.geo, si, x, y) }
             if z_link <= z {
                 let nx = x + (p.low_x - p.up_x)
                 let ny = y + (p.low_y - p.up_y)
                 let low_si = p.low_sec.to_u64()
-                let z_link2 = scene.get_ceil_z_of_slope(world.geo, low_si, nx, ny)
+                let z_link2 = if p.low_kind == 6i16 { p.low_z } else { scene.get_ceil_z_of_slope(world.geo, low_si, nx, ny) }
                 // Nudge +1 away from receiving ceiling to prevent exact-equality ping-pong when vz == 0.
                 let nz = z + (z_link2 - z_link)
                 if nz <= z_link2 {
@@ -720,12 +775,12 @@ pub fn check_link(world: World, x: i32, y: i32, z: i32, sect: SectorId) -> Check
     }
     match find_low_link(world, si) {
         .Some(p) => {
-            let z_link = scene.get_ceil_z_of_slope(world.geo, si, x, y)
+            let z_link = if p.low_kind == 6i16 { p.low_z } else { scene.get_ceil_z_of_slope(world.geo, si, x, y) }
             if z_link >= z {
                 let nx = x + (p.up_x - p.low_x)
                 let ny = y + (p.up_y - p.low_y)
                 let up_si = p.up_sec.to_u64()
-                let z_link2 = scene.get_floor_z_of_slope(world.geo, up_si, nx, ny)
+                let z_link2 = if p.up_kind == 7i16 { p.up_z } else { scene.get_floor_z_of_slope(world.geo, up_si, nx, ny) }
                 let nz = z + (z_link2 - z_link)
                 if nz >= z_link2 {
                     nz = z_link2 - 1i32

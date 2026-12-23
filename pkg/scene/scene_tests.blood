@@ -135,6 +135,7 @@ fn make_map(
     let nw = walls.len().to_u16()
     let nsp = sprites.len().to_u16()
     formats.BloodMap {
+        crc: 0u32,
         header: formats.MapHeader {
             version: 0x0700u16,
             encrypted: false,

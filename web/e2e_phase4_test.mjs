@@ -1,4 +1,4 @@
-// Phase 4 E2E Node verification for the 34 WASM exports, skill reset, ambient state, and sector FX.
+// Phase 4 E2E Node verification for the 35 WASM exports, skill reset, ambient state, and sector FX.
 // Usage: node web/e2e_phase4_test.mjs
 
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ const B2_ERR_INVALID_ARG = -9;
 
 const REQUIRED_RUNTIME_EXPORTS = ["memory", "blood_alloc", "blood_free"];
 const REQUIRED_B2_EXPORTS = [
-  "b2_open", "b2_close", "b2_load_rff", "b2_load_art", "b2_load_map",
+  "b2_open", "b2_close", "b2_load_rff", "b2_load_art", "b2_load_surface", "b2_load_map",
   "b2_tile_count", "b2_tile_dims", "b2_map_stats", "b2_render_tile", "b2_render_map2d",
   "b2_pal_rgba_bytes", "b2_plu_bytes", "b2_trans_bytes", "b2_tile_info", "b2_tile_pixels_rowmajor",
   "b2_sky_info", "b2_scene_build", "b2_scene_stats", "b2_scene_draw_ranges", "b2_camera_stack",
@@ -62,12 +62,12 @@ function main() {
   const exports = instance.exports;
   exports.__wasm_call_ctors?.();
 
-  assert.equal(REQUIRED_B2_EXPORTS.length, 34);
+  assert.equal(REQUIRED_B2_EXPORTS.length, 35);
   for (const name of [...REQUIRED_RUNTIME_EXPORTS, ...REQUIRED_B2_EXPORTS]) {
     assert.ok(name in exports, `Missing export: ${name}`);
   }
   const b2ExportNames = Object.keys(exports).filter((k) => k.startsWith("b2_"));
-  assert.equal(b2ExportNames.length, 34, `Expected 34 b2_* exports, got ${b2ExportNames.length}`);
+  assert.equal(b2ExportNames.length, 35, `Expected 35 b2_* exports, got ${b2ExportNames.length}`);
 
   const ambPtr = alloc(exports, 64 * 8);
   const fxPtr = alloc(exports, 155 * 4);
@@ -83,8 +83,12 @@ function main() {
 
     const rff = new Uint8Array(fs.readFileSync(RFF_PATH));
     assert.ok(withBytes(exports, rff, (p, n) => exports.b2_load_rff(handle, p, n)) >= 600);
+    const surface = fs.readFileSync(path.join(ART_DIR, "SURFACE.DAT"));
+    assert.equal(withBytes(exports, surface, (p, n) => exports.b2_load_surface(handle, p, n)), 0);
     const art0 = new Uint8Array(fs.readFileSync(path.join(ART_DIR, "TILES000.ART")));
     assert.ok(withBytes(exports, art0, (p, n) => exports.b2_load_art(handle, p, n)) > 0);
+    const art1 = fs.readFileSync(path.join(ART_DIR, "TILES001.ART"));
+    assert.ok(withBytes(exports, art1, (p, n) => exports.b2_load_art(handle, p, n)) > 0);
     const e1m1 = new TextEncoder().encode("E1M1");
     assert.equal(withBytes(exports, e1m1, (p, n) => exports.b2_load_map(handle, p, n)), 155);
 
@@ -122,12 +126,17 @@ function main() {
 
     // Tick forward to confirm sector_fx updates live (pan delta and shade delta changes).
     const beforePan79 = fxBytes[79 * 4 + 2];
+    assert.equal(beforePan79, 254);
+    assert.equal(fxBytes[81 * 4 + 2], 254);
     const initialShades = Array.from({ length: 155 }, (_, i) => fxBytes[i * 4]);
     let shadeChangedSectors = new Set();
     for (let t = 0; t < 48; t++) {
       assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
       assert.equal(exports.b2_sector_fx_state(handle, fxPtr, 155 * 4), 155);
       const cur = new Uint8Array(exports.memory.buffer, fxPtr, 155 * 4);
+      for (const sector of [79, 81]) {
+        assert.equal(cur[sector * 4 + 2], (254 - 2 * (t + 1)) & 255);
+      }
       for (let i = 0; i < 155; i++) {
         if (cur[i * 4] !== initialShades[i]) shadeChangedSectors.add(i);
       }

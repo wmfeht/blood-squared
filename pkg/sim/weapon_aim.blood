@@ -1,0 +1,77 @@
+namespace sim
+
+@overflow(wrap)
+fn lead_offset(velocity: i32, t: i32, shift: i64) -> i32 {
+    ((velocity.to_i64() * t.to_i64()) >> shift).to_i32()
+}
+
+@overflow(wrap)
+fn update_weapon_aim(mut world: World, mode: u32) {
+    let wpn = world.player.cur_weapon
+    let hitscan = wpn == WPN_SHOTGUN || wpn == WPN_TOMMY || wpn == WPN_PITCHFORK
+    if mode == 0u32 || (mode == 2u32 && !hitscan) || (mode == 3u32 && wpn != WPN_PITCHFORK) {
+        world.player.aim_forward = 16384i32
+        world.player.aim_side = 0i32
+        world.player.aim_slope = 0i32
+        return
+    }
+    let narrow = wpn == WPN_SHOTGUN || wpn == WPN_TOMMY || wpn == WPN_NAPALM
+    let dude_angle = if narrow { 56i32 } else { 113i32 }
+    let thing_angle = if narrow { 28i32 } else if wpn == WPN_SPRAY { 56i32 } else { 85i32 }
+    let predict = if wpn == WPN_PITCHFORK { 0x111111i32 } else if wpn == WPN_FLARE || wpn == WPN_NAPALM { 0x2aaaaai32 } else { 0i32 }
+    let ang = world.player.ang
+    let slope = -world.player.pitch_q16 >> 2i32
+    let origin = check_link(world, world.player.x, world.player.y, world.player.z - player_weapon_above(world.player.posture), world.player.sect)
+    let best = 0x7fffffffffffffffi64
+    let turn = 0i32
+    let elevation = 0i32
+    for ai in 0u64..world.actors.len() {
+        if !world.actors.alive[ai] || (world.actors.flags[ai] & HITAG_AUTO_AIM) == 0u8 || ai == world.player.sprite_id.index.to_u64() {
+            continue
+        }
+        let dude = world.actors.stat[ai] == STAT_DUDE
+        if (!dude && world.actors.stat[ai] != STAT_THING) || world.actors.hp[ai] <= 0i32 {
+            continue
+        }
+        let x = world.actors.pos_x[ai]
+        let y = world.actors.pos_y[ai]
+        let z = world.actors.pos_z[ai]
+        let dist = approx_dist(x - origin.x, y - origin.y)
+        if dist <= 0i32 || dist > 51200i32 {
+            continue
+        }
+        if dude && predict != 0i32 {
+            let t = (dist << 12i32) / predict
+            x = x + lead_offset(world.actors.vel_x[ai], t, 12i64)
+            y = y + lead_offset(world.actors.vel_y[ai], t, 12i64)
+            z = z + lead_offset(world.actors.vel_z[ai], t, 8i64)
+        }
+        let delta = angle_diff(ang, get_angle(x - origin.x, y - origin.y))
+        let limit = if dude { dude_angle } else { thing_angle }
+        if abs_i32(delta) > limit {
+            continue
+        }
+        let lz = origin.z + lead_offset(slope, dist, 10i64)
+        let tolerance = (9460i32 * dist) >> 10i32
+        let bounds = sprite_z_bounds(world, ai)
+        if lz - tolerance > bounds.1 || lz + tolerance < bounds.0 {
+            continue
+        }
+        let dx = ((origin.x + mulscale30(cos_build(ang), dist) - x) >> 4i32).to_i64()
+        let dy = ((origin.y + mulscale30(sin_build(ang), dist) - y) >> 4i32).to_i64()
+        let dz = ((lz - z) >> 8i32).to_i64()
+        let score = dx * dx + dy * dy + dz * dz
+        if score >= best || !cansee_geom(world, origin.x, origin.y, origin.z, origin.sect, x, y, z, world.actors.sect[ai]) {
+            continue
+        }
+        best = score
+        turn = delta
+        let center = if dude { world.actors.yrepeat[ai].to_i32() * dude_info(world.actors.kind[ai]).aim_height * 4i32 } else { 0i32 }
+        elevation = (((z - center - origin.z).to_i64() << 10i64) / dist.to_i64()).to_i32() - slope
+    }
+    let speed = if wpn == WPN_SHOTGUN { 65536i32 } else if wpn == WPN_FLARE { 32768i32 } else { 24576i32 }
+    let z_speed = if wpn == WPN_TOMMY { 32768i32 } else { speed }
+    world.player.aim_forward = world.player.aim_forward + mulscale16((cos_build(turn) >> 16i32) - world.player.aim_forward, speed)
+    world.player.aim_side = world.player.aim_side + mulscale16((sin_build(turn) >> 16i32) - world.player.aim_side, speed)
+    world.player.aim_slope = world.player.aim_slope + mulscale16(elevation - world.player.aim_slope, z_speed)
+}

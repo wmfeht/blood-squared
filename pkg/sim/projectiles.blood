@@ -4,13 +4,10 @@ const THING_FLAG_THROWN: u8 = 16u8
 const THING_FLAG_IMPACT: u8 = 32u8
 const THING_FLAG_ARMED: u8 = 64u8
 
-const FLARE_STUCK_WALL_TICKS: u16 = 90u16
-const FLARE_STUCK_ACTOR_TICKS: u16 = 120u16
 const PROX_ARM_TICKS: u16 = 60u16
-const PROX_TRIGGER_RADIUS: f64 = 512.0f64
+const PROX_WARNING_TICS: u16 = 30u16
 const SPRAY_MAX_TICKS: u16 = 15u16
 const NAPALM_MAX_TICKS: u16 = 300u16
-const NAPALM_BALL_TICKS: u16 = 90u16
 const ARMED_GRAVITY_Z: i32 = 58254i32
 const ARMED_Z_STEP: i32 = 455i32
 
@@ -134,9 +131,29 @@ pub fn spawn_tnt_actor(
     fuse_ticks: u16,
     impact: bool,
 ) -> SpriteId {
+    spawn_thrown_tnt(mut world, THING_ARMED_TNT_BUNDLE, x, y, z, vx, vy, vz, ang, sect, owner, fuse_ticks, impact, SFX_TNT_THROW)
+}
+
+fn spawn_thrown_tnt(
+    mut world: World,
+    kind: i16,
+    x: i32,
+    y: i32,
+    z: i32,
+    vx: i32,
+    vy: i32,
+    vz: i32,
+    ang: i16,
+    sect: SectorId,
+    owner: SpriteId,
+    fuse_ticks: u16,
+    impact: bool,
+    sfx: i32,
+) -> SpriteId {
+    let pic = if kind == THING_ARMED_TNT_STICK { 3422i16 } else { 3433i16 }
     let id = world.actors.spawn(
-        x, y, z, ang, sect, STAT_THING, THING_ARMED_TNT_BUNDLE,
-        3433i16, CSTAT_SPR_BLOCK_HITSCAN, -32i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8,
+        x, y, z, ang, sect, STAT_THING, kind,
+        pic, CSTAT_SPR_BLOCK_HITSCAN, -32i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8,
         XIdx { raw: 0u16 }, 80i32,
     )
     let i = id.index.to_u64()
@@ -146,7 +163,7 @@ pub fn spawn_tnt_actor(
     world.actors.owner[i] = owner
     world.actors.timer[i] = fuse_ticks
     world.actors.flags[i] = THING_FLAG_THROWN | if impact { THING_FLAG_IMPACT } else { 0u8 }
-    emit_audio(mut world, SFX_TNT_THROW, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+    emit_audio(mut world, sfx, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
     id
 }
 
@@ -216,6 +233,7 @@ pub fn spawn_armed_spray_actor(
     sect: SectorId,
     owner: SpriteId,
     fuse_ticks: u16,
+    impact: bool,
 ) -> SpriteId {
     let id = world.actors.spawn(
         x, y, z, ang, sect, STAT_THING, THING_ARMED_SPRAY,
@@ -228,7 +246,7 @@ pub fn spawn_armed_spray_actor(
     world.actors.vel_z[i] = vz
     world.actors.owner[i] = owner
     world.actors.timer[i] = fuse_ticks
-    world.actors.flags[i] = THING_FLAG_THROWN | THING_FLAG_IMPACT
+    world.actors.flags[i] = THING_FLAG_THROWN | if impact { THING_FLAG_IMPACT } else { 0u8 }
     id
 }
 
@@ -257,7 +275,8 @@ pub fn spawn_napalm_ball_actor(
     world.actors.vel_z[i] = vz
     world.actors.owner[i] = owner
     world.actors.ai_timer[i] = clamped
-    world.actors.timer[i] = if clamped > 0i32 { (clamped * 10i32).to_u16() } else { 1u16 }
+    world.actors.burn_time[i] = 600u16
+    world.actors.burn_source[i] = owner
     world.actors.flags[i] = THING_FLAG_THROWN
     id
 }
@@ -376,89 +395,34 @@ fn stick_flare_to_actor(mut world: World, ai: u64, target: SpriteId, fx: i32, fy
     world.actors.vel_y[ai] = 0i32
     world.actors.vel_z[ai] = 0i32
     world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
-    world.actors.timer[ai] = FLARE_STUCK_ACTOR_TICKS
-}
-
-fn stick_flare_to_wall(mut world: World, ai: u64) {
-    world.actors.stat[ai] = STAT_FLARE
-    world.actors.picnum[ai] = FLARE_STUCK_PICNUM
-    world.actors.target[ai] = SPRITE_NONE
-    world.actors.vel_x[ai] = 0i32
-    world.actors.vel_y[ai] = 0i32
-    world.actors.vel_z[ai] = 0i32
-    world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
-    world.actors.timer[ai] = FLARE_STUCK_WALL_TICKS
 }
 
 pub fn step_stuck_flares(mut world: World, mut cmds: Vec<WorldCmd>) {
-    let n = world.actors.len()
-    for ai in 0u64..n {
+    for ai in 0u64..world.actors.len() {
         if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_FLARE {
             continue
         }
-        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-        let owner = world.actors.owner[ai]
         let tgt = world.actors.target[ai]
-
-        if tgt.gen != 0u16 {
-            if !world.actors.is_live(tgt) {
-                cmds.push(WorldCmd.DespawnActor { target: id })
-                continue
-            }
-            let ti = tgt.index.to_u64()
-            if world.actors.stat[ti] == STAT_DUDE && (world.actors.hp[ti] <= 0i32 || world.actors.ai_state[ti] == AiState.Dead) {
-                cmds.push(WorldCmd.DespawnActor { target: id })
-                continue
-            }
-            let dist = world.actors.clipdist[ti].to_i32() * 2i32
-            let ang = world.actors.goal_ang[ai].to_i32() + world.actors.ang[ti].to_i32()
-            let nx = world.actors.pos_x[ti] + dmulscale30r(cos_build(ang), dist, 0i32, 0i32)
-            let ny = world.actors.pos_y[ti] + dmulscale30r(sin_build(ang), dist, 0i32, 0i32)
-            let nz = world.actors.pos_z[ti] + world.actors.target_z[ai]
-            world.actors.pos_x[ai] = nx
-            world.actors.pos_y[ai] = ny
-            world.actors.pos_z[ai] = nz
-            world.actors.sect[ai] = world.actors.sect[ti]
-        }
-
-        if world.actors.timer[ai] == 0u16 {
-            let info = explode_info(EXPLOSION_FIREBALL)
-            let fx = world.actors.pos_x[ai]
-            let fy = world.actors.pos_y[ai]
-            let fz = world.actors.pos_z[ai]
-            if tgt.gen != 0u16 && world.actors.is_live(tgt) {
-                act_radius_damage(mut world, owner, fx, fy, fz, info.radius << 4i32, DMG_BURN, info.dmg, info.dmg_rng, mut cmds)
-                cmds.push(WorldCmd.PlaySfx {
-                    sfx_id: SFX_EXPLODE_FLARE,
-                    chan_id: -1i32,
-                    x: fx,
-                    y: fy,
-                    z: fz,
-                    flags: AUDIO_FLAG_3D,
-                    vol: 255u8,
-                    pitch_q16: 0i32,
-                })
-            }
+        let ti = tgt.index.to_u64()
+        if !world.actors.is_live(tgt) || world.actors.hp[ti] <= 0i32 || world.actors.ai_state[ti] == AiState.Dead {
+            let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
             cmds.push(WorldCmd.DespawnActor { target: id })
             continue
         }
-
-        world.actors.timer[ai] = world.actors.timer[ai] - 1u16
-        if tgt.gen != 0u16 && (world.actors.timer[ai] % 15u16) == 0u16 && world.actors.is_live(tgt) {
-            let ti = tgt.index.to_u64()
-            let st = world.actors.stat[ti]
-            if st == STAT_DUDE || st == STAT_THING {
-                let cap: i32 = if st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 120i32, cap)
-                world.actors.burn_time[ti] = bt.to_u16()
-                world.actors.burn_source[ti] = owner
-            }
-            cmds.push(WorldCmd.DamageActor { target: tgt, dmg: 16i32, dmg_type: DMG_BURN, causer: owner })
-        }
+        let dist = world.actors.clipdist[ti].to_i32() * 2i32
+        let ang = world.actors.goal_ang[ai].to_i32() + world.actors.ang[ti].to_i32()
+        world.actors.pos_x[ai] = world.actors.pos_x[ti] + dmulscale30r(cos_build(ang), dist, 0i32, 0i32)
+        world.actors.pos_y[ai] = world.actors.pos_y[ti] + dmulscale30r(sin_build(ang), dist, 0i32, 0i32)
+        world.actors.pos_z[ai] = world.actors.pos_z[ti] + world.actors.target_z[ai]
+        world.actors.sect[ai] = world.actors.sect[ti]
+        world.actors.vel_x[ai] = world.actors.vel_x[ti]
+        world.actors.vel_y[ai] = world.actors.vel_y[ti]
+        world.actors.vel_z[ai] = world.actors.vel_z[ti]
     }
 }
 
 pub fn step_armed_things(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let splits: Vec<SpriteId> = Vec.new()
     let n = world.actors.len()
     for ai in 0u64..n {
         if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_THING {
@@ -518,7 +482,7 @@ pub fn step_armed_things(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.actors.vel_y[ai] = -(vy / 3i32)
         }
 
-        if kind == THING_ARMED_TNT_BUNDLE || kind == THING_ARMED_SPRAY {
+        if kind == THING_ARMED_TNT_BUNDLE || kind == THING_ARMED_TNT_STICK || kind == THING_ARMED_SPRAY {
             if (flags & THING_FLAG_IMPACT) != 0u8 && hit_surface {
                 cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
                 continue
@@ -530,107 +494,45 @@ pub fn step_armed_things(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.actors.timer[ai] = world.actors.timer[ai] - 1u16
         } else if kind == THING_ARMED_PROX_BOMB {
             if (flags & THING_FLAG_ARMED) == 0u8 {
-                if world.actors.timer[ai] == 0u16 {
-                    world.actors.flags[ai] = flags | THING_FLAG_ARMED
-                    cmds.push(WorldCmd.PlaySfx {
-                        sfx_id: SFX_PROX_ARM,
-                        chan_id: -1i32,
-                        x: world.actors.pos_x[ai],
-                        y: world.actors.pos_y[ai],
-                        z: world.actors.pos_z[ai],
-                        flags: AUDIO_FLAG_3D,
-                        vol: 255u8,
-                        pitch_q16: 0i32,
-                    })
-                } else {
+                if world.actors.timer[ai] > 1u16 {
                     world.actors.timer[ai] = world.actors.timer[ai] - 1u16
+                } else {
+                    world.actors.timer[ai] = 0u16
+                    world.actors.flags[ai] = flags | THING_FLAG_ARMED
+                    emit_audio(mut world, SFX_PROX_ARM, sprite_channel(ai, 0i32), cm.x, cm.y, world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+                }
+            } else if world.actors.timer[ai] > 0u16 {
+                if world.actors.timer[ai] <= K_TICS_PER_FRAME.to_u16() {
+                    cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
+                } else {
+                    world.actors.timer[ai] = world.actors.timer[ai] - K_TICS_PER_FRAME.to_u16()
                 }
             } else {
-                let px = world.actors.pos_x[ai].to_f64()
-                let py = world.actors.pos_y[ai].to_f64()
-                let triggered = for ti in 0u64..n {
-                    if !world.actors.alive[ti] || ti == ai || world.actors.stat[ti] != STAT_DUDE {
-                        continue
+                for ti in 0u64..n {
+                    if !world.actors.alive[ti] || world.actors.stat[ti] != STAT_DUDE { continue }
+                    if world.actors.hp[ti] <= 0i32 || world.actors.ai_state[ti] == AiState.Dead { continue }
+                    if ti == world.player.sprite_id.index.to_u64() && world.player.dead { continue }
+                    let z = world.actors.pos_z[ai]
+                    if check_proximity(world, ti, cm.x, cm.y, z, cm.sect, 96i32) {
+                        world.actors.timer[ai] = PROX_WARNING_TICS
+                        emit_audio(mut world, 452i32, sprite_channel(ai, 0i32), cm.x, cm.y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+                        break
                     }
-                    if world.actors.hp[ti] <= 0i32 || world.actors.ai_state[ti] == AiState.Dead {
-                        continue
-                    }
-                    let dx = world.actors.pos_x[ti].to_f64() - px
-                    let dy = world.actors.pos_y[ti].to_f64() - py
-                    if dx * dx + dy * dy <= PROX_TRIGGER_RADIUS * PROX_TRIGGER_RADIUS {
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if triggered {
-                    cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
                 }
             }
         } else if kind == THING_NAPALM_BALL {
-            let charges = world.actors.ai_timer[ai]
-            if hit_surface && charges > 0i32 && (world.actors.timer[ai] % 10u16) == 0u16 {
-                let info = explode_info(EXPLOSION_NAPALM)
-                act_radius_damage(mut world, owner, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], info.radius << 4i32, DMG_BURN, 10i32 + charges, 10i32, mut cmds)
-                world.actors.ai_timer[ai] = charges - 1i32
-            }
-            if world.actors.timer[ai] == 0u16 || world.actors.ai_timer[ai] <= 0i32 {
-                if world.actors.ai_timer[ai] > 0i32 {
-                    let info = explode_info(EXPLOSION_NAPALM)
-                    act_radius_damage(mut world, owner, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], info.radius << 4i32, DMG_BURN, 10i32 + world.actors.ai_timer[ai] * 3i32, 10i32, mut cmds)
-                }
-                cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
-            } else {
-                world.actors.timer[ai] = world.actors.timer[ai] - 1u16
+            if nz >= zr.floor_z && (world.actors.vel_z[ai] == 0i32 || world.rng.chance(0xA000i32)) {
+                splits.push(id)
             }
         }
     }
-}
-
-fn burn_nearby_for_flare_alt(mut world: World, fx: i32, fy: i32, radius_xy: i32, owner: SpriteId) {
-    let r2 = (radius_xy.to_f64()) * (radius_xy.to_f64())
-    let n = world.actors.len()
-    for ti in 0u64..n {
-        if !world.actors.alive[ti] {
-            continue
-        }
-        let st = world.actors.stat[ti]
-        if st != STAT_DUDE && st != STAT_THING {
-            continue
-        }
-        let dx = (world.actors.pos_x[ti] - fx).to_f64()
-        let dy = (world.actors.pos_y[ti] - fy).to_f64()
-        if dx * dx + dy * dy <= r2 {
-            let cap: i32 = if st == STAT_DUDE { 2400i32 } else { 1200i32 }
-            let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 480i32, cap)
-            world.actors.burn_time[ti] = bt.to_u16()
-            world.actors.burn_source[ti] = owner
-        }
+    for id in splits {
+        napalm_floor_impact(mut world, id, mut cmds)
     }
-}
-
-fn trigger_flare_alt_burst(mut world: World, ai: u64, id: SpriteId, owner: SpriteId, mut cmds: Vec<WorldCmd>) {
-    let info = explode_info(EXPLOSION_FIREBALL)
-    let fx = world.actors.pos_x[ai]
-    let fy = world.actors.pos_y[ai]
-    let fz = world.actors.pos_z[ai]
-    let rxy = info.radius << 4i32
-    burn_nearby_for_flare_alt(mut world, fx, fy, rxy, owner)
-    act_radius_damage(mut world, owner, fx, fy, fz, rxy, DMG_EXPLODE, info.dmg, info.dmg_rng, mut cmds)
-    cmds.push(WorldCmd.PlaySfx {
-        sfx_id: SFX_EXPLODE_FLARE,
-        chan_id: -1i32,
-        x: fx,
-        y: fy,
-        z: fz,
-        flags: AUDIO_FLAG_3D,
-        vol: 255u8,
-        pitch_q16: 0i32,
-    })
-    cmds.push(WorldCmd.DespawnActor { target: id })
 }
 
 pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let splits: Vec<SpriteId> = Vec.new()
     let n = world.actors.len()
     let hit_mask = CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN
     for ai in 0u64..n {
@@ -641,9 +543,7 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
         let kind = world.actors.kind[ai]
         let owner = world.actors.owner[ai]
         if world.actors.timer[ai] == 0u16 {
-            if kind == MISSILE_FLARE_ALT {
-                trigger_flare_alt_burst(mut world, ai, id, owner, mut cmds)
-            } else if kind == MISSILE_FIREBALL_NAPALM {
+            if kind == MISSILE_FIREBALL_NAPALM {
                 cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
             } else {
                 cmds.push(WorldCmd.DespawnActor { target: id })
@@ -669,27 +569,16 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
 
         // Up to 2 retries when breaking a kWallGib portal clears CSTAT_WALL_BLOCK_HITSCAN mid-step.
         let hit_solid = false
-        let stuck = false
         for _retry in 0u32..2u32 {
             let tw = find_blocking_two_sided_trigger_wall(world, ox, oy, oz + vz, vx, vy, sect)
             if tw >= 0i32 {
                 let twu = tw.to_u64()
-                let w = world.geo.walls[twu]
-                if w.lotag == WALL_GIB {
-                    kill_wall_gib(mut world, twu)
-                    if (world.geo.walls[twu].cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16 {
-                        continue
-                    }
-                } else {
-                    operate_wall(mut world, twu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
-                    if kind == MISSILE_FLARE_REGULAR {
-                        stick_flare_to_wall(mut world, ai)
-                        stuck = true
-                    } else {
-                        hit_solid = true
-                    }
-                    break
+                impact_wall(mut world, twu, owner, mut cmds)
+                if (world.geo.walls[twu].cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16 {
+                    continue
                 }
+                hit_solid = true
+                break
             }
 
             // Missile movement uses max_iters = 1 (actor.cpp:5000-5001: no wall sliding).
@@ -711,106 +600,105 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
             if cm.hit_type == HIT_WALL {
                 if cm.hit_wall >= 0i32 {
                     let hwu = cm.hit_wall.to_u64()
-                    if hwu < world.geo.walls.len() {
-                        let hw = world.geo.walls[hwu]
-                        if hw.lotag == WALL_GIB {
-                            kill_wall_gib(mut world, hwu)
-                            continue
-                        }
-                        let hxwi = hw.extra
-                        if hxwi > 0i16 && hxwi.to_u64() < world.geo.x_walls.len() {
-                            if world.geo.x_walls[hxwi.to_u64()].trigger_vector {
-                                operate_wall(mut world, hwu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
-                            }
-                        }
+                    impact_wall(mut world, hwu, owner, mut cmds)
+                    if hwu < world.geo.walls.len() && world.geo.walls[hwu].lotag == WALL_GIB && (world.geo.walls[hwu].cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16 && world.geo.walls[hwu].next_sector >= 0i16 {
+                        continue
                     }
                 }
-                if kind == MISSILE_FLARE_REGULAR {
-                    stick_flare_to_wall(mut world, ai)
-                    stuck = true
-                } else {
-                    hit_solid = true
-                }
+                hit_solid = true
                 break
             }
             if cm.hit_type == HIT_SPRITE && world.actors.is_live(cm.hit_sprite) {
-                let ti = cm.hit_sprite.index.to_u64()
-                let txi = world.actors.xspr_idx[ti].raw.to_u64()
-                if txi > 0u64 && txi < world.geo.x_sprites.len() {
-                    let txsp = world.geo.x_sprites[txi]
-                    if txsp.vector || txsp.impact {
-                        operate_sprite(mut world, ti, CMD_TOGGLE, OBJ_SYSTEM, id.index, id, mut cmds)
-                    }
-                }
-                let ti_st = world.actors.stat[ti]
-                if kind == MISSILE_FLAME_SPRAY {
-                    if ti_st == STAT_DUDE || st_is_burnable_thing(ti_st) {
-                        let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                        let add_bt = (4i32 + world.skill.to_i32()) << 2i32
-                        world.actors.burn_time[ti] = clip_high_i32(world.actors.burn_time[ti].to_i32() + add_bt, cap).to_u16()
-                        world.actors.burn_source[ti] = owner
-                    }
-                    cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: 8i32, dmg_type: DMG_BURN, causer: owner })
-                    hit_solid = true
-                    break
-                }
-                if kind == MISSILE_FIREBALL_NAPALM {
-                    if ti_st == STAT_DUDE || ti_st == STAT_THING {
-                        let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                        world.actors.burn_time[ti] = clip_high_i32(world.actors.burn_time[ti].to_i32() + 480i32, cap).to_u16()
-                        world.actors.burn_source[ti] = owner
-                    }
-                    let direct = (50i32 + world.rng.random(50i32)) << 4i32
-                    cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: direct, dmg_type: DMG_BULLET, causer: owner })
-                    hit_solid = true
-                    break
-                }
-                if kind == MISSILE_FLARE_ALT {
-                    hit_solid = true
-                    break
-                }
-                let dmg = (20i32 + world.rng.random(10i32)) << 4i32
-                if ti_st == STAT_DUDE || ti_st == STAT_THING {
-                    let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                    let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 480i32, cap)
-                    world.actors.burn_time[ti] = bt.to_u16()
-                    world.actors.burn_source[ti] = owner
-                    stick_flare_to_actor(mut world, ai, cm.hit_sprite, fx, fy, fz)
-                    stuck = true
-                }
-                cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: dmg, dmg_type: DMG_BURN, causer: owner })
-                if !stuck {
-                    hit_solid = true
-                }
+                hit_solid = !missile_contact(mut world, ai, cm.hit_sprite, mut cmds)
                 break
             }
             if !lk.crossed && (fz >= zr.floor_z || fz <= zr.ceil_z) {
-                if kind == MISSILE_FLARE_REGULAR {
-                    stick_flare_to_wall(mut world, ai)
-                    stuck = true
-                } else {
-                    hit_solid = true
-                }
-                break
+                hit_solid = true
             }
             break
         }
 
         if hit_solid {
-            if kind == MISSILE_FLARE_ALT {
-                trigger_flare_alt_burst(mut world, ai, id, owner, mut cmds)
-            } else if kind == MISSILE_FIREBALL_NAPALM {
-                cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
-            } else {
-                cmds.push(WorldCmd.DespawnActor { target: id })
-            }
+            finish_missile(mut world, id, mut cmds)
+        } else if kind == MISSILE_FLARE_ALT && world.actors.timer[ai] == FLARE_MAX_TICKS - FLARE_BURST_STEPS {
+            splits.push(id)
         }
+    }
+    for id in splits {
+        flare_burst(mut world, id, mut cmds)
     }
 
     step_stuck_flares(mut world, mut cmds)
     step_armed_things(mut world, mut cmds)
 }
 
-fn st_is_burnable_thing(st: u8) -> bool {
-    st == STAT_THING
+fn finish_missile(mut world: World, id: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let i = id.index.to_u64()
+    let kind = world.actors.kind[i]
+    if kind == MISSILE_FLARE_ALT || kind == MISSILE_FIREBALL_NAPALM {
+        cmds.push(WorldCmd.ExplodeSprite { target: id, causer: world.actors.owner[i] })
+    } else {
+        cmds.push(WorldCmd.DespawnActor { target: id })
+    }
+}
+
+fn missile_contact(mut world: World, ai: u64, target: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    let ti = target.index.to_u64()
+    let owner = world.actors.owner[ai]
+    let kind = world.actors.kind[ai]
+    let txi = world.actors.xspr_idx[ti].raw.to_u64()
+    if txi > 0u64 && txi < world.geo.x_sprites.len() {
+        let txsp = world.geo.x_sprites[txi]
+        if txsp.vector || txsp.impact {
+            tr_trigger_sprite(mut world, ti, CMD_SPRITE_IMPACT, owner, mut cmds)
+        }
+    }
+    if kind == MISSILE_FLARE_REGULAR {
+        return flare_impact(mut world, ai, target, mut cmds)
+    }
+    if kind == MISSILE_FLAME_SPRAY || kind == MISSILE_FIREBALL_NAPALM {
+        let st = world.actors.stat[ti]
+        if st == STAT_DUDE || st == STAT_THING {
+            let cap = if st == STAT_DUDE { 2400i32 } else { 1200i32 }
+            let add = if kind == MISSILE_FLAME_SPRAY { (4i32 + world.skill.to_i32()) << 2i32 } else { 480i32 }
+            world.actors.burn_time[ti] = clip_high_i32(world.actors.burn_time[ti].to_i32() + add, cap).to_u16()
+            world.actors.burn_source[ti] = owner
+        }
+        if kind == MISSILE_FLAME_SPRAY {
+            cmds.push(WorldCmd.DamageActor { target: target, dmg: 8i32, dmg_type: DMG_BURN, causer: owner })
+        } else {
+            let dmg = (50i32 + world.rng.random(50i32)) << 4i32
+            cmds.push(WorldCmd.DamageActor { target: target, dmg: dmg, dmg_type: DMG_BULLET, causer: owner })
+        }
+    }
+    false
+}
+
+fn position_missile(mut world: World, id: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let i = id.index.to_u64()
+    let owner = world.actors.owner[i]
+    if !world.actors.is_live(owner) {
+        return
+    }
+    let oi = owner.index.to_u64()
+    let ang = world.actors.ang[oi].to_i32()
+    let offset = (world.actors.clipdist[i].to_i32() + world.actors.clipdist[oi].to_i32()) << 2i32
+    let dx = world.actors.pos_x[i] - world.actors.pos_x[oi] + dmulscale30r(offset, cos_build(ang), 0i32, 0i32)
+    let dy = world.actors.pos_y[i] - world.actors.pos_y[oi] + dmulscale30r(offset, sin_build(ang), 0i32, 0i32)
+    let cm = clip_move_masked(world, world.actors.pos_x[oi], world.actors.pos_y[oi], world.actors.pos_z[i], dx, dy,
+        world.actors.sect[oi], 16i32, 0i32, 0i32, 1u32, owner, CSTAT_SPR_BLOCK)
+    world.actors.pos_x[i] = cm.x
+    world.actors.pos_y[i] = cm.y
+    world.actors.sect[i] = cm.sect
+    if cm.hit_type == HIT_SPRITE && world.actors.is_live(cm.hit_sprite) {
+        if !missile_contact(mut world, i, cm.hit_sprite, mut cmds) {
+            finish_missile(mut world, id, mut cmds)
+        }
+    } else if cm.hit_type == HIT_WALL && cm.hit_wall >= 0i32 {
+        let wi = cm.hit_wall.to_u64()
+        impact_wall(mut world, wi, owner, mut cmds)
+        if world.geo.walls[wi].next_sector < 0i16 || (world.geo.walls[wi].cstat & CSTAT_WALL_BLOCK) != 0u16 {
+            finish_missile(mut world, id, mut cmds)
+        }
+    }
 }

@@ -134,7 +134,9 @@ pub fn v_door_busy(mut world: World, sec_idx: u64, a2_in: i32, causer: SpriteId,
         }
     }
 
+    let old_floor = world.geo.sectors[sec_idx].floor_z
     z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.floor_vel[sec_idx] = (world.geo.sectors[sec_idx].floor_z - old_floor) << 8i32
     world.geo.x_sectors[xi].busy = a2.to_u32()
     if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
         cmds.push(WorldCmd.FireEvent {
@@ -202,7 +204,9 @@ pub fn h_door_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mu
             true,
         )
     }
+    let old_floor = world.geo.sectors[sec_idx].floor_z
     z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.floor_vel[sec_idx] = (world.geo.sectors[sec_idx].floor_z - old_floor) << 8i32
     world.geo.x_sectors[xi].busy = a2.to_u32()
     if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
         cmds.push(WorldCmd.FireEvent {
@@ -265,7 +269,9 @@ pub fn r_door_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mu
             true,
         )
     }
+    let old_floor = world.geo.sectors[sec_idx].floor_z
     z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.floor_vel[sec_idx] = (world.geo.sectors[sec_idx].floor_z - old_floor) << 8i32
     world.geo.x_sectors[xi].busy = a2.to_u32()
     if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
         cmds.push(WorldCmd.FireEvent {
@@ -289,6 +295,9 @@ pub fn r_door_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mu
 }
 
 pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
+    for velocity in mut world.floor_vel {
+        velocity = 0i32
+    }
     let any_moved = false
     let i = world.motion.active.len()
     while i > 0u64 {

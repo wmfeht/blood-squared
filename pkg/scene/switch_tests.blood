@@ -1,0 +1,26 @@
+namespace scene
+
+test "parity switches select animation groups using state and combo index" {
+    let ts = make_art_tileset([8i16; 4], [8i16; 4], [1u32, 0u32, 0u32, 0u32])?
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(default_sector(0i16, 0i16, -16384i32, 0i32))
+    let sp = default_sprite(0i32, 0i32, 0i32, 0u16, 0i16, 0i16)
+    sp.extra = 1i16
+    sp.lotag = 20i16
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    sprites.push(sp)
+    let m = make_map(move secs, Vec.new(), move sprites)
+    m.x_sprites.push(formats.empty_xsprite())
+    m.x_sprites.push(formats.empty_xsprite())
+    let out: Vec<SceneVertex> = Vec.new()
+    let stack = [0u16]
+    let _off = build_sprite_quads(m, ts, stack, 16.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut out)
+    assert out[0].tile_id == 0u32
+    m.x_sprites[1].state = 1u32
+    let _on = build_sprite_quads(m, ts, stack, 16.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut out)
+    assert out[0].tile_id == 2u32
+    m.sprites[0].lotag = 22i16
+    m.x_sprites[1].data1 = 2i32
+    let _combo = build_sprite_quads(m, ts, stack, 16.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut out)
+    assert out[0].tile_id == 3u32
+}

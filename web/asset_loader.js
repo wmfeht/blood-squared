@@ -46,6 +46,7 @@ export function createAssetLoader({
           ? makeChip("is-error", "SOUNDS.RFF (err)", state.soundsError)
           : makeChip("is-missing", "SOUNDS.RFF"),
     ];
+    if (state.surfaceLoaded) chips.push(makeChip("is-loaded", "SURFACE.DAT"));
     const sortedArtNames = Array.from(state.artFiles.keys()).sort((a, b) => a.localeCompare(b));
     if (sortedArtNames.length === 0) {
       chips.push(makeChip("is-missing", "TILES*.ART (0)"));
@@ -105,6 +106,8 @@ export function createAssetLoader({
   function setAssetStatus(kind, name, ok, count, error) {
     if (kind === "rff") {
       Object.assign(state, { rffLoaded: ok, rffLumps: ok ? count : 0, rffError: ok ? null : error });
+    } else if (kind === "surface") {
+      state.surfaceLoaded = ok;
     } else if (kind === "sounds") {
       Object.assign(state, { soundsLoaded: ok, soundsLumps: ok ? count : 0, soundsError: ok ? null : error });
     } else {
@@ -119,7 +122,7 @@ export function createAssetLoader({
         ? wasm.loadRff(u8)
         : kind === "sounds"
           ? wasm.loadSoundsRff(u8)
-          : wasm.loadArt(u8);
+          : kind === "surface" ? wasm.loadSurface(u8) : wasm.loadArt(u8);
       if (rc === undefined) return false;
       if (rc < 0) {
         setAssetStatus(kind, name, false, 0, `Error code ${rc}`);
@@ -129,6 +132,7 @@ export function createAssetLoader({
         return false;
       }
       setAssetStatus(kind, name, true, rc, null);
+      if (kind === "surface") return true;
       if (kind === "sounds") {
         audio?.setSoundBankReady(true);
         return true;
@@ -157,6 +161,7 @@ export function createAssetLoader({
   async function ingestEntries(entries, { persist = true } = {}) {
     if (!wasm.isReady()) return;
     const rffEntries = [];
+    const surfaceEntries = [];
     const soundsEntries = [];
     const artEntries = [];
     const oggEntries = [];
@@ -166,13 +171,14 @@ export function createAssetLoader({
       const row = { name: upper, data: entry.data, size: entry.data.byteLength, updatedAt: Date.now() };
       if (upper === "BLOOD.RFF") rffEntries.push(row);
       else if (upper === "SOUNDS.RFF") soundsEntries.push(row);
+      else if (upper === "SURFACE.DAT") surfaceEntries.push(row);
       else if (ART_RE.test(upper)) artEntries.push(row);
       else if (OGG_RE.test(upper)) oggEntries.push(row);
       else ignored.push(entry.name);
     }
-    if (rffEntries.length === 0 && soundsEntries.length === 0 && artEntries.length === 0 && oggEntries.length === 0) {
+    if (surfaceEntries.length === 0 && rffEntries.length === 0 && soundsEntries.length === 0 && artEntries.length === 0 && oggEntries.length === 0) {
       if (ignored.length > 0) {
-        showError("No supported assets found", `Expected BLOOD.RFF, SOUNDS.RFF, TILES*.ART, or blood02-09.ogg. Ignored: ${ignored.slice(0, 6).join(", ")}.`);
+        showError("No supported assets found", `Expected BLOOD.RFF, SOUNDS.RFF, SURFACE.DAT, TILES*.ART, or blood02-09.ogg. Ignored: ${ignored.slice(0, 6).join(", ")}.`);
       }
       return;
     }
@@ -184,12 +190,13 @@ export function createAssetLoader({
     const loadGroup = (kind, list) => list.filter((e) => loadAsset(kind, e.name, new Uint8Array(e.data)));
 
     const loadedRff = loadGroup("rff", rffEntries);
+    const loadedSurface = loadGroup("surface", surfaceEntries);
     const loadedArt = loadGroup("art", artEntries);
     const loadedSounds = loadGroup("sounds", soundsEntries);
     for (const ogg of oggEntries) {
       audio?.setMusicTrack(ogg.name, ogg.data);
     }
-    const loadedEntries = [...loadedRff, ...loadedArt, ...loadedSounds, ...oggEntries];
+    const loadedEntries = [...loadedRff, ...loadedSurface, ...loadedArt, ...loadedSounds, ...oggEntries];
 
     onAfterChange?.();
     updateAssetUI();

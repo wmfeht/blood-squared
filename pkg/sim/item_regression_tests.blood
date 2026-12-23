@@ -1,0 +1,131 @@
+namespace sim
+
+test "parity inventory visibility and scaled pickup distance use both sprite bounds" {
+    let w = contact_rooms()
+    let item = spawn_dropped_item(mut w, ITEM_AMMO_FLARES, 1152i32, 512i32, 0i32, SectorId { raw: 1u16 })
+    let i = item.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_pickups_and_proximity(mut w, mut cmds)
+    assert cmds.len() == 1u64
+    cmds.clear()
+    w.actors.pos_x[i] = 1296i32
+    step_pickups_and_proximity(mut w, mut cmds)
+    assert cmds.len() == 0u64
+    w.actors.pos_x[i] = 1152i32
+    w.actors.pos_z[i] = -26000i32
+    step_pickups_and_proximity(mut w, mut cmds)
+    assert cmds.len() == 0u64
+    w.actors.pos_z[i] = -17500i32
+    step_pickups_and_proximity(mut w, mut cmds)
+    assert cmds.len() == 1u64
+    cmds.clear()
+    w.actors.pos_z[i] = -4096i32
+    w.player.x = 800i32
+    block_ai_portal(mut w)
+    step_pickups_and_proximity(mut w, mut cmds)
+    assert cmds.len() == 0u64
+    assert w.actors.is_live(item)
+}
+
+test "parity inventory ammo quantities and weapon-stay duplicate rules" {
+    let w = contact_rooms()
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_AMMO_SPRAY), ITEM_AMMO_SPRAY)
+    assert w.player.ammo[AMMO_SPRAY] == 480i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_WEAPON_NAPALM), ITEM_WEAPON_NAPALM)
+    assert w.player.ammo[AMMO_GASOLINE] == 6i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_AMMO_GASOLINE), ITEM_AMMO_GASOLINE)
+    assert w.player.ammo[AMMO_GASOLINE] == 12i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_AMMO_TOMMY_FEW), ITEM_AMMO_TOMMY_FEW)
+    assert w.player.ammo[AMMO_BULLETS] == 15i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_AMMO_TOMMY_DRUM), ITEM_AMMO_TOMMY_DRUM)
+    assert w.player.ammo[AMMO_BULLETS] == 115i32
+    let weapon = spawn_test_item(mut w, ITEM_WEAPON_SHOTGUN)
+    w.actors.xspr_idx[weapon.index.to_u64()] = XIdx { raw: 1u16 }
+    w.geo.x_sprites[1].respawn = 3u8
+    apply_pickup_item(mut w, weapon, ITEM_WEAPON_SHOTGUN)
+    assert w.actors.is_live(weapon)
+    assert w.player.ammo[AMMO_SHELLS] == 8i32
+    w.player.ammo[AMMO_SHELLS] = 1i32
+    apply_pickup_item(mut w, weapon, ITEM_WEAPON_SHOTGUN)
+    assert w.player.ammo[AMMO_SHELLS] == 1i32
+    let drop = spawn_dropped_item(mut w, ITEM_WEAPON_SHOTGUN, 512i32, 512i32, 0i32, w.player.sect)
+    apply_pickup_item(mut w, drop, ITEM_WEAPON_SHOTGUN)
+    assert w.player.ammo[AMMO_SHELLS] == 9i32
+    assert !w.actors.is_live(drop)
+}
+
+test "parity inventory beast vision illuminates dudes only and returns to medkit" {
+    let w = contact_rooms()
+    let enemy = ai_fixture(mut w, DUDE_CULTIST_SHOTGUN)
+    let other = spawn_test_item(mut w, ITEM_AMMO_SHELLS)
+    w.actors.shade[enemy.index.to_u64()] = 40i8
+    w.actors.shade[other.index.to_u64()] = 30i8
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_BEAST_VISION), ITEM_BEAST_VISION)
+    assert w.player.pack_item_id == PACK_BEAST_VISION.to_i32()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_player(mut w, make_input(INPUT_USE_BEAST_VISION), mut cmds)
+    assert w.player.pal_id == PAL_BLOOD
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    w.export_render_sprites(mut sprites)
+    assert sprites.len() == 2u64
+    for sp in sprites {
+        if sp.statnum == STAT_DUDE.to_i16() {
+            assert sp.shade == -128i8
+        } else {
+            assert sp.shade == 30i8
+        }
+    }
+    assert w.actors.shade[enemy.index.to_u64()] == 40i8
+    step_pack_items(mut w)
+    assert w.player.pack_amounts[PACK_BEAST_VISION] == 99u8
+    w.player.pack_timers[PACK_BEAST_VISION] = 4i32
+    step_pack_items(mut w)
+    assert w.player.pack_item_id == PACK_MEDKIT.to_i32()
+    assert w.player.pack_active_mask == 0u8
+}
+
+test "parity inventory single-player rejects crystal ball and checks all armor caps" {
+    let w = contact_rooms()
+    let ball = spawn_test_item(mut w, ITEM_CRYSTAL_BALL)
+    apply_pickup_item(mut w, ball, ITEM_CRYSTAL_BALL)
+    assert w.actors.is_live(ball)
+    assert w.player.pack_amounts[PACK_CRYSTAL_BALL] == 0u8
+    w.player.armor_body = 1600i32
+    let vest = spawn_test_item(mut w, ITEM_ARMOR_BODY)
+    w.actors.xspr_idx[vest.index.to_u64()] = XIdx { raw: 1u16 }
+    w.geo.x_sprites[1].pickup = true
+    w.geo.x_sprites[1].decoupled = true
+    w.geo.x_sprites[1].tx_id = CHANNEL_SECRET_FOUND.to_u32()
+    w.geo.x_sprites[1].command = CMD_NUMBERIC_MIN.to_u32()
+    apply_pickup_item(mut w, vest, ITEM_ARMOR_BODY)
+    assert !w.actors.is_live(vest)
+    assert w.secret_count == 1u16
+    assert w.player.armor_body == 1600i32 && w.player.armor_fire == 0i32
+    w.player.armor_fire = 1600i32
+    w.player.armor_spirit = 1600i32
+    let extra = spawn_test_item(mut w, ITEM_ARMOR_BODY)
+    apply_pickup_item(mut w, extra, ITEM_ARMOR_BODY)
+    assert w.actors.is_live(extra)
+}
+
+test "parity inventory timed protection blocks damage before armor" {
+    let w = contact_rooms()
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_JUMP_BOOTS), ITEM_JUMP_BOOTS)
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_DIVING_SUIT), ITEM_DIVING_SUIT)
+    pack_use_item(mut w.player, PACK_JUMP_BOOTS)
+    pack_use_item(mut w.player, PACK_DIVING_SUIT)
+    apply_damage_player_typed(mut w, 160i32, DMG_FALL)
+    apply_damage_player_typed(mut w, 160i32, DMG_DROWN)
+    assert w.player.hp == PLAYER_START_HP
+    w.player.armor_body = 1600i32
+    apply_pickup_item(mut w, spawn_test_item(mut w, ITEM_DEATH_MASK), ITEM_DEATH_MASK)
+    let duplicate = spawn_test_item(mut w, ITEM_DEATH_MASK)
+    apply_pickup_item(mut w, duplicate, ITEM_DEATH_MASK)
+    assert w.actors.is_live(duplicate)
+    apply_damage_player_typed(mut w, 160i32, DMG_BULLET)
+    assert w.player.hp == PLAYER_START_HP && w.player.armor_body == 1600i32
+    w.player.death_mask_timer = 4i32
+    step_pack_items(mut w)
+    apply_damage_player_typed(mut w, 160i32, DMG_BULLET)
+    assert w.player.hp == PLAYER_START_HP - 70i32
+}

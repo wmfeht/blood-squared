@@ -137,6 +137,7 @@ pub fn fx_spawn(
     if ai >= world.actors.len() {
         return SPRITE_NONE
     }
+    seq_stop(mut world, ai)
     world.actors.pos_x[ai] = x
     world.actors.pos_y[ai] = y
     world.actors.pos_z[ai] = z
@@ -240,15 +241,30 @@ pub fn fx_spawn_smoke(mut world: World, x: i32, y: i32, z: i32, sect: SectorId, 
     }
 }
 
-pub fn fx_spawn_shell(mut world: World, x: i32, y: i32, z: i32, ang: i16, sect: SectorId, is_shotgun: bool) {
-    let side_ang = (ang.to_i32() + 512i32) & 2047i32
-    let speed = if is_shotgun { 160i32 } else { 192i32 }
-    let vx = dmulscale30r(speed << 12i32, cos_build(side_ang), 0i32, 0i32)
-    let vy = dmulscale30r(speed << 12i32, sin_build(side_ang), 0i32, 0i32)
-    let vz = -(420i32 + world.rng.random(180i32)) << 8i32
-    let pic = if is_shotgun { FX_PIC_SHELL_SHOTGUN } else { FX_PIC_SHELL_BRASS }
-    let rep: u8 = if is_shotgun { 7u8 } else { 6u8 }
-    let _id = fx_spawn(mut world, sect, x, y, z, vx, vy, vz, pic, rep, rep, -16i8, 0u8, 0u16, 45u16, true)
+@overflow(wrap)
+fn eject_casing(mut world: World, assets: SimAssets, shotgun: bool, side: i32, speed: i32, mut cmds: Vec<WorldCmd>) {
+    let a = world.player.ang
+    let fwd = (PLAYER_CLIPDIST.to_i32() - 4i32) << 2i32
+    let x = world.player.x + dmulscale30r(fwd, cos_build(a), -side, sin_build(a))
+    let y = world.player.y + dmulscale30r(fwd, sin_build(a), side, cos_build(a))
+    let eye = world.player.z - player_eye_above(world.player.posture)
+    let mount = world.player.z - player_weapon_above(world.player.posture)
+    let z = eye + (mount - eye) / (if shotgun { 4i32 } else { 2i32 })
+    let link = check_link(world, x, y, z, world.player.sect)
+    let sect = update_sector(world.geo, link.x, link.y, link.z, link.sect)
+    let pic = if shotgun { FX_PIC_SHELL_SHOTGUN } else { FX_PIC_SHELL_BRASS }
+    let seq = (if shotgun { 65i16 } else { 62i16 }) + world.rng.random(3i32).to_i16()
+    let vel = (speed << 18i32) / 120i32 + world.rng.random2(((abs_i32(speed) / 4i32) << 18i32) / 120i32)
+    let dir = a + 512i32 + world.rng.random2(56i32)
+    let vz = world.player.vz - 0x20000i32 - (world.rng.random2(if shotgun { 20i32 } else { 40i32 }) << 18i32) / 120i32
+    let id = fx_spawn(mut world, sect, link.x, link.y, link.z, mulscale30(vel, cos_build(dir)), mulscale30(vel, sin_build(dir)), vz, pic, 10u8, 10u8, -16i8, 0u8, 0u16, 240u16, true)
+    if world.actors.is_live(id) {
+        let ai = id.index.to_u64()
+        world.actors.kind[ai] = seq - 25i16
+        if assets.seq_assets.has_seq(seq) {
+            seq_spawn(mut world, assets, ai, seq, SeqCallback.None, mut cmds)
+        }
+    }
 }
 
 /// Maps NBlood 0-indexed GIBTYPE (gib.cpp:226-258) to FX debris bursts.
@@ -408,7 +424,40 @@ pub fn act_burn_flammable_tree(mut world: World, assets: SimAssets, spr_idx: u64
     }
 }
 
-pub fn step_fx(mut world: World) {
+fn retire_fx(mut world: World, ai: u64) {
+    seq_stop(mut world, ai)
+    world.actors.timer[ai] = 0u16
+    if world.actors.init_type[ai] == FX_POOL_TAG {
+        world.actors.cstat[ai] = CSTAT_SPR_INVISIBLE
+    } else {
+        let _d = world.actors.despawn(SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] })
+    }
+}
+
+fn land_casing(mut world: World, ai: u64) {
+    let shotgun = world.actors.kind[ai] >= 40i16
+    let vz = -mulscale16(world.actors.vel_z[ai], 0x9000i32)
+    if vz > -0x20000i32 {
+        seq_stop(mut world, ai)
+        world.actors.vel_x[ai] = 0i32
+        world.actors.vel_y[ai] = 0i32
+        world.actors.vel_z[ai] = 0i32
+        world.actors.flags[ai] = 0u8
+        world.actors.kind[ai] = 51i16
+        world.actors.picnum[ai] = if shotgun { 2464i16 } else { 2465i16 }
+        world.actors.xrepeat[ai] = 10u8
+        world.actors.yrepeat[ai] = 10u8
+        refresh_actor_tile_dims(mut world, ai)
+        return
+    }
+    world.actors.vel_z[ai] = vz
+    if !shotgun { let _skip = world.rng.random(3i32) }
+    let variant = world.rng.random(2i32)
+    let snd = if shotgun { 610i32 + variant * 2i32 } else { 608i32 + variant }
+    emit_audio(mut world, snd, 28i32 + (ai.to_i32() & 2i32), world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+}
+
+pub fn step_fx(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
     let na = world.actors.len()
     for ai in 0u64..na {
         if !world.actors.alive[ai] {
@@ -448,50 +497,60 @@ pub fn step_fx(mut world: World) {
         if rem == 0u16 {
             continue
         }
-        if rem == 1u16 {
-            world.actors.timer[ai] = 0u16
-            if world.actors.init_type[ai] == FX_POOL_TAG {
-                world.actors.cstat[ai] = CSTAT_SPR_INVISIBLE
-            } else {
-                let _d = world.actors.despawn(SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] })
-            }
+        if rem == 1u16 || world.actors.sect[ai].raw.to_u64() >= world.geo.sectors.len() {
+            retire_fx(mut world, ai)
             continue
         }
         world.actors.timer[ai] = rem - 1u16
-        let si = world.actors.sect[ai].raw.to_u64()
-        if si >= world.geo.sectors.len() {
-            world.actors.timer[ai] = 0u16
-            world.actors.cstat[ai] = CSTAT_SPR_INVISIBLE
+        if (world.actors.flags[ai] & PHYS_MOVE) == 0u8 {
             continue
         }
-        let vx = world.actors.vel_x[ai]
-        let vy = world.actors.vel_y[ai]
-        let vz = world.actors.vel_z[ai]
-        if (world.actors.flags[ai] & PHYS_GRAVITY) != 0u8 {
-            vz = vz + FX_GRAVITY_STEP
-        }
+        let casing = world.actors.kind[ai] >= 37i16 && world.actors.kind[ai] <= 42i16
+        let blood = world.actors.picnum[ai] == FX_PIC_BLOOD_CHUNK
+        let trail = world.actors.kind[ai] == 12i16
+        let drag = if casing { 1024i32 } else if trail { 8192i32 } else { 2048i32 }
+        let vx = world.actors.vel_x[ai] - mulscale16(world.actors.vel_x[ai], drag)
+        let vy = world.actors.vel_y[ai] - mulscale16(world.actors.vel_y[ai], drag)
+        let vz = world.actors.vel_z[ai] - mulscale16(world.actors.vel_z[ai], drag)
         let nx = world.actors.pos_x[ai] + (vx >> 12i32)
         let ny = world.actors.pos_y[ai] + (vy >> 12i32)
         let nz = world.actors.pos_z[ai] + (vz >> 8i32)
-        let fz = scene.get_floor_z_of_slope(world.geo, si, nx, ny)
-        let cz = scene.get_ceil_z_of_slope(world.geo, si, nx, ny)
-        if nz >= fz {
-            nz = fz
-            vz = -(vz >> 1i32)
-            vx = vx >> 1i32
-            vy = vy >> 1i32
-            if abs_i32(vz) < 4096i32 {
-                vz = 0i32
+        let sect = world.actors.sect[ai]
+        if !inside(world.geo, nx, ny, sect.raw.to_u64()) {
+            sect = update_sector(world.geo, nx, ny, nz, sect)
+            if !inside(world.geo, nx, ny, sect.raw.to_u64()) {
+                retire_fx(mut world, ai)
+                continue
             }
-        } else if nz <= cz {
-            nz = cz
-            vz = abs_i32(vz >> 1i32)
         }
+        let si = sect.raw.to_u64()
+        let floor = scene.get_floor_z_of_slope(world.geo, si, nx, ny)
+        let ceil = scene.get_ceil_z_of_slope(world.geo, si, nx, ny)
+        if nz < ceil && (world.geo.sectors[si].ceiling_stat & 1u16) == 0u16 {
+            retire_fx(mut world, ai)
+            continue
+        }
+        world.actors.sect[ai] = sect
         world.actors.pos_x[ai] = nx
         world.actors.pos_y[ai] = ny
         world.actors.pos_z[ai] = nz
-        world.actors.vel_x[ai] = vx - mulscale16(vx, 2048i32)
-        world.actors.vel_y[ai] = vy - mulscale16(vy, 2048i32)
+        world.actors.vel_x[ai] = vx
+        world.actors.vel_y[ai] = vy
         world.actors.vel_z[ai] = vz
+        if nz >= floor && vz >= 0i32 {
+            world.actors.pos_z[ai] = floor
+            if casing {
+                land_casing(mut world, ai)
+            } else if blood && assets.seq_assets.has_seq(8i16) {
+                world.actors.flags[ai] = 0u8
+                seq_spawn(mut world, assets, ai, 8i16, SeqCallback.None, mut cmds)
+            } else {
+                retire_fx(mut world, ai)
+            }
+        } else if trail {
+            world.actors.vel_z[ai] = vz - 256i32
+        } else if (world.actors.flags[ai] & PHYS_GRAVITY) != 0u8 {
+            world.actors.vel_z[ai] = vz + if casing || blood { 46603i32 } else { FX_GRAVITY_STEP }
+        }
     }
 }

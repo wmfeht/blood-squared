@@ -136,9 +136,8 @@ fn apply_floor_pan_drag(mut world: World, sec_idx: u64, pan_angle: u16, pan_vel:
     if (floor_stat & 64u16) != 0u16 {
         angle = (angle + wall_angle_build(world, wall_ptr) + 512i32) & 2047i32
     }
-    // 30 Hz step = 4x 120 Hz tics (actor.cpp:5435-5444).
-    let dvx = mulscale30(speed, cos_build(angle)) * K_TICS_PER_FRAME.to_i32()
-    let dvy = mulscale30(speed, sin_build(angle)) * K_TICS_PER_FRAME.to_i32()
+    let dvx = mulscale30(speed, cos_build(angle))
+    let dvy = mulscale30(speed, sin_build(angle))
     let target = sec_idx.to_u16()
 
     if !world.player.dead && world.player.sect.raw == target && world.player.on_ground {
@@ -250,6 +249,9 @@ pub fn step_sector_fx(mut world: World) {
             }
         }
 
+        if xs.pan_vel != 0u8 && (xs.pan_always || xs.busy != 0u32 || xs.state != 0u32) {
+            apply_floor_pan_drag(mut world, si, xs.pan_angle, xs.pan_vel, xs.busy, xs.pan_always, sec.floor_stat, sec.wall_ptr)
+        }
         if xs.pan_vel != 0u8 && (xs.pan_always || xs.busy != 0u32) {
             let base_speed = xs.pan_vel.to_i32() << 10i32
             if !xs.pan_always && (xs.busy & 0xFFFFu32) != 0u32 {
@@ -265,10 +267,8 @@ pub fn step_sector_fx(mut world: World) {
                 let step_y = mulscale30(base_speed << 2i32, sin_build(angle)) >> bits.1
                 let px = (world.geo.sectors[si].floor_xpanning.to_i32() << 8i32) + world.geo.x_sectors[xi].floor_xpan_frac.to_i32()
                 let py = (world.geo.sectors[si].floor_ypanning.to_i32() << 8i32) + world.geo.x_sectors[xi].floor_ypan_frac.to_i32()
-                for _t in 0u32..K_TICS_PER_FRAME {
-                    px = px + step_x
-                    py = py - step_y
-                }
+                px = px + step_x
+                py = py - step_y
                 let cur_x = ((px >> 8i32) & 255i32).to_u8()
                 let cur_y = ((py >> 8i32) & 255i32).to_u8()
                 world.geo.sectors[si].floor_xpanning = cur_x
@@ -277,9 +277,6 @@ pub fn step_sector_fx(mut world: World) {
                 world.geo.x_sectors[xi].floor_ypan_frac = (py & 255i32).to_u8()
                 world.sector_fx[si].pan_x = pan_delta_u8(cur_x, world.base_floor_xpan[si])
                 world.sector_fx[si].pan_y = pan_delta_u8(cur_y, world.base_floor_ypan[si])
-                if xs.drag {
-                    apply_floor_pan_drag(mut world, si, xs.pan_angle, xs.pan_vel, xs.busy, xs.pan_always, sec.floor_stat, sec.wall_ptr)
-                }
             }
             if xs.pan_ceil {
                 let bits = tile_pan_bits(world, sec.ceiling_picnum, sec.ceiling_stat)
@@ -291,10 +288,8 @@ pub fn step_sector_fx(mut world: World) {
                 let step_y = mulscale30(base_speed << 2i32, sin_build(-angle)) >> bits.1
                 let px = (world.geo.sectors[si].ceiling_xpanning.to_i32() << 8i32) + world.geo.x_sectors[xi].ceil_xpan_frac.to_i32()
                 let py = (world.geo.sectors[si].ceiling_ypanning.to_i32() << 8i32) + world.geo.x_sectors[xi].ceil_ypan_frac.to_i32()
-                for _t in 0u32..K_TICS_PER_FRAME {
-                    px = px + step_x
-                    py = py - step_y
-                }
+                px = px + step_x
+                py = py - step_y
                 let cur_x = ((px >> 8i32) & 255i32).to_u8()
                 let cur_y = ((py >> 8i32) & 255i32).to_u8()
                 world.geo.sectors[si].ceiling_xpanning = cur_x

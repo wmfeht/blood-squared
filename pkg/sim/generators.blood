@@ -61,7 +61,33 @@ pub fn activate_generator(mut world: World, spr_idx: u64, mut cmds: Vec<WorldCmd
     }
 }
 
-/// Handles 700/701/702/708 generators and 711 player one-liners (triggers.cpp:588-626).
+fn schedule_generator(mut world: World, ai: u64, xsp: formats.XSprite, causer: SpriteId) {
+    let jitter = world.rng.random2(xsp.data1)
+    let delay = clip_low_i32(3i32 * (xsp.busy_time.to_i32() + jitter), 1i32)
+    ev_post(mut world.events, world.tick, delay.to_u32(), OBJ_SPRITE, ai.to_u16(), OBJ_SPRITE, ai.to_u16(), CMD_REPEAT, causer)
+}
+
+fn init_generators(mut world: World) {
+    for ai in 0u64..world.geo.sprites.len() {
+        let kind = world.actors.kind[ai]
+        if !world.actors.alive[ai] || (kind != GEN_TRIGGER && kind != GEN_DRIP_WATER && kind != GEN_DRIP_BLOOD && kind != GEN_SOUND) {
+            continue
+        }
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+            continue
+        }
+        if kind == GEN_TRIGGER {
+            world.actors.cstat[ai] = (world.actors.cstat[ai] & (65535u16 ^ CSTAT_SPR_BLOCK)) | CSTAT_SPR_INVISIBLE
+        }
+        let xsp = world.geo.x_sprites[xi]
+        if xsp.state != xsp.rest_state.to_u32() && xsp.busy_time > 0u16 {
+            let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            schedule_generator(mut world, ai, xsp, id)
+        }
+    }
+}
+
 pub fn operate_generator(mut world: World, spr_idx: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
     if spr_idx >= world.actors.len() || !world.actors.alive[spr_idx] {
         return false
@@ -114,19 +140,7 @@ pub fn operate_generator(mut world: World, spr_idx: u64, cmd: u8, causer: Sprite
             })
         }
         if xsp.busy_time > 0u16 {
-            let jitter = world.rng.random2(xsp.data1)
-            let delay = clip_low_i32(3i32 * (xsp.busy_time.to_i32() + jitter), 1i32)
-            ev_post(
-                mut world.events,
-                world.tick,
-                delay.to_u32(),
-                OBJ_SPRITE,
-                spr_idx.to_u16(),
-                OBJ_SPRITE,
-                spr_idx.to_u16(),
-                CMD_REPEAT,
-                causer,
-            )
+            schedule_generator(mut world, spr_idx, xsp, causer)
         }
     } else if xsp.state == 0u32 {
         let _ok = set_sprite_state(mut world, spr_idx, 1u32, causer, mut cmds)
@@ -165,7 +179,7 @@ pub fn sector_start_sound(mut world: World, sec_idx: u64, state: u32, mut cmds: 
         if sfx > 0i32 {
             cmds.push(WorldCmd.PlaySfx {
                 sfx_id: sfx,
-                chan_id: 0i32,
+                chan_id: sprite_channel(ai, 0i32),
                 x: world.actors.pos_x[ai],
                 y: world.actors.pos_y[ai],
                 z: world.actors.pos_z[ai],
@@ -197,7 +211,7 @@ pub fn sector_end_sound(mut world: World, sec_idx: u64, state: u32, mut cmds: Ve
         if sfx > 0i32 {
             cmds.push(WorldCmd.PlaySfx {
                 sfx_id: sfx,
-                chan_id: 0i32,
+                chan_id: sprite_channel(ai, 0i32),
                 x: world.actors.pos_x[ai],
                 y: world.actors.pos_y[ai],
                 z: world.actors.pos_z[ai],

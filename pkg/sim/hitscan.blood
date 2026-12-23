@@ -1,0 +1,94 @@
+namespace sim
+
+fn opaque_at(world: World, pic: i16, x: i32, y: i32) -> bool {
+    if pic < 0i16 || pic.to_u64() >= world.tile_opaque.len() || pic.to_u64() >= world.tile_heights.len() {
+        return true
+    }
+    let pi = pic.to_u64()
+    if world.tile_opaque[pi].len() == 0u64 { return true }
+    let width = world.tile_widths[pi].to_i32()
+    let height = world.tile_heights[pi].to_i32()
+    if x < 0i32 || y < 0i32 || x >= width || y >= height { return false }
+    let pixel = x.to_u64() * height.to_u64() + y.to_u64()
+    let byte_idx = pixel >> 3u64
+    if byte_idx >= world.tile_opaque[pi].len() { return true }
+    (world.tile_opaque[pi][byte_idx] & (1u8 << (pixel & 7u64).to_u8())) != 0u8
+}
+
+fn wall_pixel_blocks(world: World, si: u64, w: formats.Wall, w2: formats.Wall, hx: i32, hy: i32, hz: i32) -> bool {
+    let pic = w.overpicnum
+    if (w.cstat & (CSTAT_WALL_MASKED | CSTAT_WALL_1WAY)) == 0u16 || pic < 0i16 || pic.to_u64() >= world.tile_widths.len() {
+        return true
+    }
+    let width = world.tile_widths[pic.to_u64()].to_i32()
+    let height = world.tile_heights[pic.to_u64()].to_i32()
+    let len = approx_dist(w2.x - w.x, w2.y - w.y)
+    if width <= 0i32 || height <= 0i32 || len == 0i32 { return true }
+    let cur = world.geo.sectors[si]
+    let next = world.geo.sectors[w.next_sector.to_u64()]
+    let base = if (w.cstat & 4u16) != 0u16 {
+        clip_high_i32(cur.floor_z, next.floor_z)
+    } else {
+        clip_low_i32(cur.ceiling_z, next.ceiling_z)
+    }
+    let v = (hz - base) >> 8i32
+    if (w.cstat & 256u16) != 0u16 { v = -v }
+    v = (v * w.yrepeat.to_i32()) / 8i32 + (height * w.ypanning.to_i32()) / 256i32
+    let dist = if (w.cstat & 8u16) != 0u16 {
+        approx_dist(hx - w2.x, hy - w2.y)
+    } else {
+        approx_dist(hx - w.x, hy - w.y)
+    }
+    let u = w.xpanning.to_i32() + scale_i32(dist, w.xrepeat.to_i32() * 8i32, len)
+    opaque_at(world, pic, u % width, ((v % height) + height) % height)
+}
+
+fn sprite_ray_t(world: World, ai: u64, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, is_use: bool) -> (bool, f64) {
+    let cs = world.actors.cstat[ai]
+    let align = cs & CSTAT_SPR_ALIGN_MASK
+    let cx = world.actors.pos_x[ai].to_f64()
+    let cy = world.actors.pos_y[ai].to_f64()
+    let player = ai == world.player.sprite_id.index.to_u64()
+    if !player && align == 32u16 {
+        let z = world.actors.pos_z[ai]
+        if dz == 0.0f64 || !floor_sprite_side(cs, oz.to_i32(), z) { return (false, 0.0f64) }
+        let t = (z.to_f64() - oz) / dz
+        return (t > 0.0f64 && inside_platform(world, ai, (ox + dx * t).to_i32(), (oy + dy * t).to_i32(), 0i32), t)
+    }
+    let bounds = sprite_z_bounds(world, ai)
+    let width = world.actors.tile_w[ai].to_i32()
+    let height = world.actors.tile_h[ai].to_i32()
+    let span = width * world.actors.xrepeat[ai].to_i32() / 4i32
+    if !player && align == 16u16 {
+        let ang = world.actors.ang[ai].to_i32()
+        let s = sin_build(ang).to_f64() / 1073741824.0f64
+        let c = cos_build(ang).to_f64() / 1073741824.0f64
+        let dot = c * dx + s * dy
+        if dot == 0.0f64 || (dot > 0.0f64 && (cs & 64u16) != 0u16) { return (false, 0.0f64) }
+        let t = ((cx - ox) * c + (cy - oy) * s) / dot
+        let hz = oz + t * dz
+        if t <= 0.0f64 || hz < bounds.0.to_f64() || hz > bounds.1.to_f64() { return (false, 0.0f64) }
+        let p = aligned_sprite_rect(world, ai, ox + dx * t, oy + dy * t)
+        return (p.0 >= -p.2 && p.0 <= p.2, t)
+    }
+    let len2 = dx * dx + dy * dy
+    if len2 < 0.000001f64 { return (false, 0.0f64) }
+    let t = ((cx - ox) * dx + (cy - oy) * dy) / len2
+    let hz = oz + dz * t
+    if t <= 0.0f64 || hz < bounds.0.to_f64() || hz > bounds.1.to_f64() {
+        return (false, 0.0f64)
+    }
+    let sideways = ((oy - cy) * dx - (ox - cx) * dy) / std.f64.sqrt(len2)
+    let pic = world.actors.picnum[ai]
+    if player && (pic <= 0i16 || pic.to_u64() >= world.tile_opaque.len()) {
+        return (sideways >= -96.0f64 && sideways <= 96.0f64, t)
+    }
+    let full = if is_use { span } else { span * 3i32 / 4i32 }
+    if full <= 0i32 || bounds.1 <= bounds.0 { return (false, 0.0f64) }
+    let x = scale_i32(sideways.to_i32(), width, full) + tile_x_offset(world, ai) + width / 2i32
+    if x < 0i32 || x >= width { return (false, 0.0f64) }
+    if is_use { return (true, t) }
+    let y = scale_i32(bounds.1 - hz.to_i32(), height, bounds.1 - bounds.0)
+    if (cs & 8u16) == 0u16 { y = height - y }
+    (opaque_at(world, world.actors.picnum[ai], x, y), t)
+}

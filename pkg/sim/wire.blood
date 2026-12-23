@@ -21,7 +21,7 @@ pub struct AudioEvent {
     pub pos: [f32; 3],
     pub flags: u8,
     pub vol: u8,
-    pub _pad: u16,
+    pub emitter: u16,
     pub pitch_q16: i32,
 }
 
@@ -108,7 +108,7 @@ pub fn AudioEvent.write_to_bytes(e: AudioEvent, mut out: [u8], at: u64) {
     write_f32_le(mut out, at + 16u64, e.pos[2])
     out[at + 20u64] = e.flags
     out[at + 21u64] = e.vol
-    write_u16_le(mut out, at + 22u64, e._pad)
+    write_u16_le(mut out, at + 22u64, e.emitter)
     write_i32_le(mut out, at + 24u64, e.pitch_q16)
 }
 

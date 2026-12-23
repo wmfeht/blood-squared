@@ -1,419 +1,210 @@
 namespace sim
 
-pub fn seq_cb_cultist_shot(mut world: World, target: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if !world.actors.is_live(target) {
-        return
-    }
-    let ai = target.index.to_u64()
-    let tgt = world.actors.target[ai]
-    if !world.actors.is_live(tgt) {
-        return
-    }
-    let ox = world.actors.pos_x[ai]
-    let oy = world.actors.pos_y[ai]
-    let oz = world.actors.pos_z[ai] - dude_eye_above(world, ai)
-    let ti = tgt.index.to_u64()
-    let tx = world.actors.pos_x[ti]
-    let ty = world.actors.pos_y[ti]
-    let tgt_eye_above = if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
-        player_eye_above(world.player.posture)
-    } else if is_dude_kind(world.actors.kind[ti]) {
-        dude_eye_above(world, ti)
-    } else {
-        0i32
-    }
-    let tz = world.actors.pos_z[ti] - tgt_eye_above
-    let raw_dx = (tx - ox).to_f64()
-    let raw_dy = (ty - oy).to_f64()
-    let raw_dz = (tz - oz).to_f64()
-    let xy_len = std.f64.sqrt(raw_dx * raw_dx + raw_dy * raw_dy)
-    if xy_len < 1.0f64 {
-        return
-    }
-    let skill_err = clip_low_i32((5i32 - world.skill.to_i32()) * 1000i32 - 500i32, 1i32)
-    let skill_z_err = clip_low_i32((5i32 - world.skill.to_i32()) * 500i32, 1i32)
-    let ux = raw_dx / xy_len + world.rng.random2(skill_err).to_f64() / 16384.0f64
-    let uy = raw_dy / xy_len + world.rng.random2(skill_err).to_f64() / 16384.0f64
-    let uz = raw_dz / xy_len + world.rng.random2(skill_z_err).to_f64() / 1024.0f64
-    let sfx = SFX_CULTIST_FIRE_1 + world.rng.random(2i32)
-    emit_audio(mut world, sfx, -1i32, ox, oy, oz, AUDIO_FLAG_3D, 255u8, 0i32)
+fn ai_goto_state(kind: i16) -> AiState {
+    if kind == DUDE_CULTIST_SHOTGUN { AiState.CultistGoto }
+    else if kind == DUDE_BAT { AiState.BatGoto }
+    else if kind == DUDE_RAT { AiState.RatGoto }
+    else { AiState.ZombieAGoto }
+}
 
-    for _p in 0i32..8i32 {
-        let dx = ux + world.rng.random3(1000i32).to_f64() / 16384.0f64
-        let dy = uy + world.rng.random3(1000i32).to_f64() / 16384.0f64
-        let dz = uz + world.rng.random3(500i32).to_f64() / 1024.0f64
-        let hit = raycast_world(
-            world, ox, oy, oz, world.actors.sect[ai],
-            dx, dy, dz, 8192.0f64, target, false,
-        )
-        if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
-            let hi = hit.sprite_id.index.to_u64()
-            let hkind = world.actors.kind[hi]
-            if hkind == DUDE_CULTIST_SHOTGUN {
-                continue
-            }
-            if hit.sprite_id.index == world.player.sprite_id.index && hit.sprite_id.gen == world.player.sprite_id.gen {
-                cmds.push(WorldCmd.DamagePlayer { dmg: 4i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-            } else {
-                cmds.push(WorldCmd.DamageActor { target: hit.sprite_id, dmg: 4i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-            }
-        }
+fn ai_search_state(kind: i16) -> AiState {
+    if kind == DUDE_CULTIST_SHOTGUN { AiState.CultistSearch }
+    else if kind == DUDE_BAT { AiState.BatSearch }
+    else if kind == DUDE_RAT { AiState.RatSearch }
+    else { AiState.ZombieASearch }
+}
+
+fn ai_advance(mut world: World, ai: u64) {
+    ai_move_forward(mut world, ai)
+    if world.actors.kind[ai] == DUDE_BAT {
+        let dz = clip_range_i32(world.actors.target_z[ai] - world.actors.pos_z[ai], -512i32, 512i32)
+        world.actors.vel_z[ai] = dz << 8i32
     }
 }
 
-/// Guards !actors.is_live(target) (vanilla aizomba.cpp:77-78 crashes when target == -1).
-pub fn seq_cb_zombie_hack(mut world: World, target: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if !world.actors.is_live(target) {
-        return
-    }
-    let ai = target.index.to_u64()
-    let tgt = world.actors.target[ai]
-    if !world.actors.is_live(tgt) {
-        return
-    }
-    let ox = world.actors.pos_x[ai]
-    let oy = world.actors.pos_y[ai]
-    let oz = world.actors.pos_z[ai]
-    emit_audio(mut world, SFX_ZOMBIE_SWIPE, -1i32, ox, oy, oz, AUDIO_FLAG_3D, 255u8, 0i32)
-    let ti = tgt.index.to_u64()
-    let dist = approx_dist(world.actors.pos_x[ti] - ox, world.actors.pos_y[ti] - oy)
-    if dist <= 1024i32 {
-        if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
-            cmds.push(WorldCmd.DamagePlayer { dmg: 18i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-        } else {
-            cmds.push(WorldCmd.DamageActor { target: tgt, dmg: 18i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
+fn ai_search(mut world: World, assets: SimAssets, ai: u64, state: AiState, think: bool, mut cmds: Vec<WorldCmd>) {
+    let kind = world.actors.kind[ai]
+    ai_advance(mut world, ai)
+    if think {
+        let dx = world.actors.target_x[ai] - world.actors.pos_x[ai]
+        let dy = world.actors.target_y[ai] - world.actors.pos_y[ai]
+        let going = state == ai_goto_state(kind)
+        let goal = if going { get_angle(dx, dy) } else { world.actors.goal_ang[ai].to_i32() }
+        ai_choose_direction(mut world, ai, goal)
+        if going && approx_dist(dx, dy) < 921i32
+            && abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal)) < dude_info(kind).periphery {
+            ai_new_state(mut world, assets, ai, ai_search_state(kind), mut cmds)
         }
+        ai_think_target(mut world, assets, ai, mut cmds)
+    }
+    if world.actors.ai_state[ai] == state && world.actors.ai_timer[ai] == 0i32 {
+        world.actors.target[ai] = SPRITE_NONE
+        ai_new_state(mut world, assets, ai, initial_ai_state(kind), mut cmds)
     }
 }
 
-pub fn seq_cb_zombie_stand(mut world: World, assets: SimAssets, target: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if !world.actors.is_live(target) {
+fn cultist_attack(mut world: World, assets: SimAssets, ai: u64, dist: i32, delta: i32, running: bool, mut cmds: Vec<WorldCmd>) {
+    let target = world.actors.target[ai]
+    let ti = target.index.to_u64()
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let z = world.actors.pos_z[ai]
+    let dx = world.actors.target_x[ai] - x
+    let dy = world.actors.target_y[ai] - y
+    world.actors.dude_slope[ai] = scale_i32(world.actors.target_z[ai] - z, 1024i32, dist)
+    let throwing = dist > 0x1400i32 && dist < 0x2c00i32 && world.skill >= 2u8 && target == world.player.sprite_id
+        && (world.actors.flags[ti] & PHYS_GRAVITY) != 0u8 && !running && world.actors.medium[ai] == MEDIUM_NORMAL
+        && !target_near_explosion(world, world.actors.sect[ti]) && world.rng.chance(0x8000i32)
+    if dist == 0i32 || (!throwing && (dist >= 0x3200i32 || delta >= 28i32)) {
         return
     }
-    ai_new_state(mut world, assets, target.index.to_u64(), AiState.ZombieAChase, mut cmds)
-}
-
-/// Guards !actors.is_live(target) per NBlood workaround (aibat.cpp:84-88).
-pub fn seq_cb_bat_bite(mut world: World, assets: SimAssets, target: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if !world.actors.is_live(target) {
-        return
-    }
-    let ai = target.index.to_u64()
-    let tgt = world.actors.target[ai]
-    if !world.actors.is_live(tgt) {
-        ai_new_state(mut world, assets, ai, AiState.BatSearch, mut cmds)
-        return
-    }
-    let ti = tgt.index.to_u64()
-    let dist = approx_dist(world.actors.pos_x[ti] - world.actors.pos_x[ai], world.actors.pos_y[ti] - world.actors.pos_y[ai])
-    if dist <= 921i32 {
-        if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
-            cmds.push(WorldCmd.DamagePlayer { dmg: 4i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-        } else {
-            cmds.push(WorldCmd.DamageActor { target: tgt, dmg: 4i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-        }
-    }
-}
-
-/// Only bites player sprites (airat.cpp:67-68).
-pub fn seq_cb_rat_bite(mut world: World, target: SpriteId, mut cmds: Vec<WorldCmd>) {
-    if !world.actors.is_live(target) {
-        return
-    }
-    let ai = target.index.to_u64()
-    let tgt = world.actors.target[ai]
-    if !world.actors.is_live(tgt) {
-        return
-    }
-    if tgt.index != world.player.sprite_id.index || tgt.gen != world.player.sprite_id.gen {
-        return
-    }
-    let dist = approx_dist(world.player.x - world.actors.pos_x[ai], world.player.y - world.actors.pos_y[ai])
-    if dist <= 921i32 {
-        cmds.push(WorldCmd.DamagePlayer { dmg: 4i32 << 4i32, dmg_type: DMG_BULLET, causer: target })
-    }
-}
-
-fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
-    if st == .CultistIdle {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        return
-    }
-    let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .CultistSFire {
-        // Timed attack state (aicult.cpp:74): moveFunc is NULL and exit ignores early SEQ end.
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.CultistChase, mut cmds)
-        }
-        return
-    }
-    if st == .CultistRecoil {
-        if !seq_is_playing(world, ai) {
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let hit = raycast_world(world, x, y, z, world.actors.sect[ai],
+        dx.to_f64() / dist.to_f64(), dy.to_f64() / dist.to_f64(), 0.0f64, HITSCAN_MAX_RANGE, id, false)
+    if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id)
+        && world.actors.kind[hit.sprite_id.index.to_u64()] == DUDE_CULTIST_SHOTGUN {
+        if !throwing {
             ai_new_state(mut world, assets, ai, AiState.CultistDodge, mut cmds)
         }
-        return
+    } else if throwing {
+        if hit.hit_type != HIT_WALL {
+            ai_new_state(mut world, assets, ai, AiState.CultistSThrow, mut cmds)
+        }
+    } else {
+        ai_new_state(mut world, assets, ai, AiState.CultistSFire, mut cmds)
     }
-    let tgt = world.actors.target[ai]
-    let has_tgt = world.actors.is_live(tgt) && !world.player.dead
-    let dx = if has_tgt { world.actors.pos_x[tgt.index.to_u64()] - world.actors.pos_x[ai] } else { world.actors.target_x[ai] - world.actors.pos_x[ai] }
-    let dy = if has_tgt { world.actors.pos_y[tgt.index.to_u64()] - world.actors.pos_y[ai] } else { world.actors.target_y[ai] - world.actors.pos_y[ai] }
-    let dist = approx_dist(dx, dy)
-    let goal_ang = get_angle(dx, dy)
-    let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
-
-    if st == .CultistBurnGoto || st == .CultistBurnSearch {
-        let wander = (world.actors.ang[ai].to_i32() + world.rng.random2(64i32)) & 2047i32
-        ai_move_turn(mut world, ai, wander)
-        ai_move_forward(mut world, ai, 16i32)
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.CultistBurnSearch, mut cmds)
-        }
-        return
-    }
-    if st == .CultistDodge {
-        ai_move_turn(mut world, ai, goal_ang)
-        ai_move_dodge(mut world, ai)
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.CultistChase, mut cmds)
-        }
-        return
-    }
-    if !has_tgt {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        ai_move_turn(mut world, ai, goal_ang)
-        ai_move_forward(mut world, ai, 12i32)
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.CultistIdle, mut cmds)
-        }
-        return
-    }
-    ai_move_turn(mut world, ai, goal_ang)
-    if think_tick && dist < 0x3200i32 && d_ang < 28i32 {
-        let eye_z = world.actors.pos_z[ai] - dude_eye_above(world, ai)
-        let ti = tgt.index.to_u64()
-        let tgt_eye_above = if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
-            player_eye_above(world.player.posture)
-        } else if is_dude_kind(world.actors.kind[ti]) {
-            dude_eye_above(world, ti)
-        } else {
-            0i32
-        }
-        let tgt_z = world.actors.pos_z[ti] - tgt_eye_above
-        let ox = world.actors.pos_x[ai]
-        let oy = world.actors.pos_y[ai]
-        let tx = world.actors.pos_x[ti]
-        let ty = world.actors.pos_y[ti]
-        if cansee_geom(world, ox, oy, eye_z, world.actors.sect[ai], tx, ty, tgt_z, world.actors.sect[ti]) {
-            let self_id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-            let rdx = (tx - ox).to_f64()
-            let rdy = (ty - oy).to_f64()
-            let rdz = (tgt_z - eye_z).to_f64()
-            let rxy = std.f64.sqrt(rdx * rdx + rdy * rdy)
-            let hit = if rxy > 1.0f64 {
-                raycast_world(
-                    world, ox, oy, eye_z, world.actors.sect[ai],
-                    rdx / rxy, rdy / rxy, rdz / rxy,
-                    rxy, self_id, false,
-                )
-            } else {
-                raycast_miss()
-            }
-            // Dodge instead of shooting another cultist in the line of fire (aicult.cpp:427-445).
-            if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) && world.actors.kind[hit.sprite_id.index.to_u64()] == DUDE_CULTIST_SHOTGUN {
-                ai_new_state(mut world, assets, ai, AiState.CultistDodge, mut cmds)
-            } else {
-                ai_new_state(mut world, assets, ai, AiState.CultistSFire, mut cmds)
-            }
-            return
-        }
-    }
-    ai_move_forward(mut world, ai, 16i32)
 }
 
-fn step_zombie(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
-    if st == .ZombieEIdle {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
+priv fn ai_chase(mut world: World, assets: SimAssets, ai: u64, think: bool, running: bool, mut cmds: Vec<WorldCmd>) {
+    let kind = world.actors.kind[ai]
+    let ponder = world.actors.ai_state[ai] == AiState.ZombieAPonder
+    if ponder {
+        ai_move_turn(mut world, ai, world.actors.goal_ang[ai].to_i32())
+    } else {
+        ai_advance(mut world, ai)
+    }
+    if !think {
         return
     }
-    let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .ZombieEUp {
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieEUp2, mut cmds)
-        }
+    let target = world.actors.target[ai]
+    let ti = target.index.to_u64()
+    if !world.actors.is_live(target) || world.actors.hp[ti] <= 0i32 || (target == world.player.sprite_id && world.player.dead) {
+        world.actors.target[ai] = SPRITE_NONE
+        ai_new_state(mut world, assets, ai, ai_search_state(kind), mut cmds)
         return
     }
-    if st == .ZombieAIdle {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        return
-    }
-    if st == .ZombieAHack {
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAPonder, mut cmds)
-        }
-        return
-    }
-    if st == .ZombieARecoil2 {
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAStand, mut cmds)
-        }
-        return
-    }
-    if st == .ZombieARecoil {
-        if !seq_is_playing(world, ai) {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAPonder, mut cmds)
-        }
-        return
-    }
-    if st == .ZombieAStand {
-        if !seq_is_playing(world, ai) {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
-        }
-        return
-    }
-    if st == .ZombieABurnGoto || st == .ZombieABurnSearch {
-        let wander = (world.actors.ang[ai].to_i32() + world.rng.random2(64i32)) & 2047i32
-        ai_move_turn(mut world, ai, wander)
-        ai_move_forward(mut world, ai, 16i32)
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieABurnSearch, mut cmds)
-        }
-        return
-    }
-    let tgt = world.actors.target[ai]
-    let has_tgt = world.actors.is_live(tgt) && !world.player.dead
-    let dx = if has_tgt { world.actors.pos_x[tgt.index.to_u64()] - world.actors.pos_x[ai] } else { world.actors.target_x[ai] - world.actors.pos_x[ai] }
-    let dy = if has_tgt { world.actors.pos_y[tgt.index.to_u64()] - world.actors.pos_y[ai] } else { world.actors.target_y[ai] - world.actors.pos_y[ai] }
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let dx = world.actors.pos_x[ti] - x
+    let dy = world.actors.pos_y[ti] - y
     let dist = approx_dist(dx, dy)
-    let goal_ang = get_angle(dx, dy)
-    let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
-    if st == .ZombieAPonder {
-        ai_move_turn(mut world, ai, goal_ang)
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        if timer_done {
+    let goal = get_angle(dx, dy)
+    let delta = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal))
+    let info = dude_info(kind)
+    let eye = world.actors.pos_z[ai] - dude_eye_above(world, ai)
+    if dist > info.see_dist || delta > info.periphery
+        || !cansee_geom(world, world.actors.pos_x[ti], world.actors.pos_y[ti], ai_target_center_z(world, target),
+            world.actors.sect[ti], x, y, eye, world.actors.sect[ai]) {
+        world.actors.target[ai] = SPRITE_NONE
+        ai_choose_direction(mut world, ai, get_angle(world.actors.target_x[ai] - x, world.actors.target_y[ai] - y))
+        ai_new_state(mut world, assets, ai, ai_goto_state(kind), mut cmds)
+        return
+    }
+    ai_set_target_sprite(mut world, ai, target)
+    ai_choose_direction(mut world, ai, goal)
+    if kind == DUDE_CULTIST_SHOTGUN {
+        cultist_attack(mut world, assets, ai, dist, delta, running, mut cmds)
+    } else if kind == DUDE_ZOMBIE_AXE {
+        if dist < 1024i32 && delta < 85i32 {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAHack, mut cmds)
+        } else if ponder && dist >= 1024i32 {
             ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
         }
-        return
-    }
-    ai_move_turn(mut world, ai, goal_ang)
-    if think_tick && has_tgt && dist < 0x400i32 && d_ang < 85i32 {
-        ai_new_state(mut world, assets, ai, AiState.ZombieAHack, mut cmds)
-        return
-    }
-    if !has_tgt {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAIdle, mut cmds)
-            return
-        }
-    }
-    ai_move_forward(mut world, ai, 16i32)
-}
-
-fn step_bat(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
-    if st == .BatIdle {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        return
-    }
-    let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .BatBite {
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.BatChase, mut cmds)
-        }
-        return
-    }
-    if st == .BatRecoil {
-        if !seq_is_playing(world, ai) {
-            ai_new_state(mut world, assets, ai, AiState.BatChase, mut cmds)
-        }
-        return
-    }
-    let tgt = world.actors.target[ai]
-    let has_tgt = world.actors.is_live(tgt) && !world.player.dead
-    let tx = if has_tgt { world.actors.pos_x[tgt.index.to_u64()] } else { world.actors.target_x[ai] }
-    let ty = if has_tgt { world.actors.pos_y[tgt.index.to_u64()] } else { world.actors.target_y[ai] }
-    let tz = if has_tgt { world.actors.pos_z[tgt.index.to_u64()] - player_eye_above(world.player.posture) } else { world.actors.target_z[ai] }
-    let dist = approx_dist(tx - world.actors.pos_x[ai], ty - world.actors.pos_y[ai])
-    let goal_ang = get_angle(tx - world.actors.pos_x[ai], ty - world.actors.pos_y[ai])
-    ai_move_turn(mut world, ai, goal_ang)
-    if think_tick && has_tgt && dist < 0x200i32 && abs_i32(tz - world.actors.pos_z[ai]) < 0x2000i32 {
+    } else if kind == DUDE_BAT && dist < 512i32 && delta < 85i32 {
         ai_new_state(mut world, assets, ai, AiState.BatBite, mut cmds)
-        return
-    }
-    if !has_tgt {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.BatIdle, mut cmds)
-            return
-        }
-    }
-    ai_move_fly(mut world, ai, tz)
-}
-
-fn step_rat(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
-    if st == .RatIdle {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        return
-    }
-    let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .RatBite {
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.RatChase, mut cmds)
-        }
-        return
-    }
-    if st == .RatRecoil {
-        if !seq_is_playing(world, ai) {
-            ai_new_state(mut world, assets, ai, AiState.RatChase, mut cmds)
-        }
-        return
-    }
-    let tgt = world.actors.target[ai]
-    let has_tgt = world.actors.is_live(tgt) && !world.player.dead
-    let dx = if has_tgt { world.actors.pos_x[tgt.index.to_u64()] - world.actors.pos_x[ai] } else { world.actors.target_x[ai] - world.actors.pos_x[ai] }
-    let dy = if has_tgt { world.actors.pos_y[tgt.index.to_u64()] - world.actors.pos_y[ai] } else { world.actors.target_y[ai] - world.actors.pos_y[ai] }
-    let dist = approx_dist(dx, dy)
-    let goal_ang = get_angle(dx, dy)
-    let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
-    ai_move_turn(mut world, ai, goal_ang)
-    if think_tick && has_tgt && dist < 0x399i32 && d_ang < 85i32 {
+    } else if kind == DUDE_RAT && dist < 921i32 && delta < 85i32 {
         ai_new_state(mut world, assets, ai, AiState.RatBite, mut cmds)
-        return
     }
-    if !has_tgt {
-        if think_tick {
-            ai_think_target(mut world, assets, ai, mut cmds)
-        }
-        if timer_done {
-            ai_new_state(mut world, assets, ai, AiState.RatIdle, mut cmds)
-            return
-        }
-    }
-    ai_move_forward(mut world, ai, 16i32)
 }
 
-pub fn step_ai(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
+priv fn ai_step_state(mut world: World, assets: SimAssets, ai: u64, st: AiState, think: bool, running: bool, mut cmds: Vec<WorldCmd>) {
+    let done = world.actors.ai_timer[ai] == 0i32
+    let next = AiState.None
+    match st {
+        .CultistIdle | .ZombieAIdle | .ZombieEIdle | .BatIdle | .RatIdle => {
+            if think {
+                ai_think_target(mut world, assets, ai, mut cmds)
+            }
+        }
+        .CultistSearch | .CultistGoto | .ZombieASearch | .ZombieAGoto | .BatSearch | .BatGoto | .RatSearch | .RatGoto => {
+            ai_search(mut world, assets, ai, st, think, mut cmds)
+        }
+        .CultistChase | .ZombieAChase | .ZombieAPonder | .BatChase | .BatSwoop | .RatChase => {
+            ai_chase(mut world, assets, ai, think, running, mut cmds)
+        }
+        .CultistBurnGoto | .CultistBurnSearch | .ZombieABurnGoto | .ZombieABurnSearch => {
+            let wander = (world.actors.ang[ai].to_i32() + world.rng.random2(64i32)) & 2047i32
+            world.actors.goal_ang[ai] = wander.to_i16()
+            ai_move_forward(mut world, ai)
+            if done {
+                next = if world.actors.kind[ai] == DUDE_BURNING_CULTIST { AiState.CultistBurnSearch } else { AiState.ZombieABurnSearch }
+            }
+        }
+        .CultistDodge => {
+            ai_move_dodge(mut world, ai)
+            if done { next = AiState.CultistChase }
+        }
+        .CultistSFire => {
+            if done { next = AiState.CultistChase }
+        }
+        .CultistSThrow => {
+            if done { next = AiState.CultistSFire }
+        }
+        .CultistRecoil => {
+            if !seq_is_playing(world, ai) { next = AiState.CultistDodge }
+        }
+        .ZombieEUp => {
+            if done { next = AiState.ZombieEUp2 }
+        }
+        .ZombieAHack => {
+            if done { next = AiState.ZombieAPonder }
+        }
+        .ZombieARecoil2 => {
+            if done { next = AiState.ZombieAStand }
+        }
+        .ZombieARecoil | .ZombieAStand => {
+            if !seq_is_playing(world, ai) { next = AiState.ZombieAPonder }
+        }
+        .BatBite => {
+            if done { next = AiState.BatChase }
+        }
+        .BatRecoil => {
+            if !seq_is_playing(world, ai) { next = AiState.BatChase }
+        }
+        .RatBite => {
+            if done { next = AiState.RatChase }
+        }
+        .RatRecoil => {
+            if !seq_is_playing(world, ai) { next = AiState.RatChase }
+        }
+        .ZombieEUp2 | .Dead | .None => {}
+    }
+    if next != AiState.None {
+        ai_new_state(mut world, assets, ai, next, mut cmds)
+    }
+}
+
+pub fn step_ai(mut world: World, assets: SimAssets, running: bool, mut cmds: Vec<WorldCmd>) {
     let step = K_TICS_PER_FRAME.to_i32()
     let p_idx = world.player.sprite_id.index
     let p_gen = world.player.sprite_id.gen
     let na = world.actors.len()
+    for ai in 0u64..na {
+        if world.actors.alive[ai] && world.actors.stat[ai] == STAT_DUDE
+            && (ai.to_u16() != p_idx || world.actors.gen[ai] != p_gen) {
+            ai_integrate(mut world, ai, mut cmds)
+        }
+    }
     for ai in 0u64..na {
         if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE {
             continue
@@ -428,17 +219,8 @@ pub fn step_ai(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
         if world.actors.ai_timer[ai] > 0i32 {
             world.actors.ai_timer[ai] = clip_low_i32(world.actors.ai_timer[ai] - step, 0i32)
         }
-        // Matches NBlood ai.cpp:1396: stagger thinkFunc to 7.5 Hz.
-        let think_tick = (world.tick & 3u32) == (ai & 3u64).to_u32()
-        let kind = world.actors.kind[ai]
-        if kind == DUDE_CULTIST_SHOTGUN || kind == DUDE_BURNING_CULTIST {
-            step_cultist(mut world, assets, ai, st, think_tick, mut cmds)
-        } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED || kind == DUDE_BURNING_ZOMBIE {
-            step_zombie(mut world, assets, ai, st, think_tick, mut cmds)
-        } else if kind == DUDE_BAT {
-            step_bat(mut world, assets, ai, st, think_tick, mut cmds)
-        } else if kind == DUDE_RAT {
-            step_rat(mut world, assets, ai, st, think_tick, mut cmds)
-        }
+        let think = (world.tick & 3u32) == (ai & 3u64).to_u32()
+        ai_step_state(mut world, assets, ai, st, think, running, mut cmds)
+        ai_apply_recoil(mut world, assets, ai, mut cmds)
     }
 }

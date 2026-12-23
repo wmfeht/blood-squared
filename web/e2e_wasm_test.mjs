@@ -2,6 +2,7 @@
 // Usage: node web/e2e_wasm_test.mjs
 
 import assert from "node:assert/strict";
+import "./audio_test.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +40,7 @@ const SFX_META_LEN = 5;
 const SFX_META_BYTES = SFX_META_LEN * 4;
 const INPUT_FIRE = 1;
 const INPUT_ALT_FIRE = 2;
+const INPUT_JUMP = 8;
 const INPUT_WPN_SLOT_SHIFT = 8;
 const INPUT_GRANT_TEST_WEAPONS = 4096;
 
@@ -48,6 +50,7 @@ const REQUIRED_B2_EXPORTS = [
   "b2_close",
   "b2_load_rff",
   "b2_load_art",
+  "b2_load_surface",
   "b2_load_map",
   "b2_tile_count",
   "b2_tile_dims",
@@ -341,7 +344,7 @@ function main() {
     });
 
     const startStack = exports.b2_camera_stack(handle, 22);
-    assert.ok(startStack >= 0, `Expected valid stack for E1M1 start sector 22, got ${startStack}`);
+    assert.ok(startStack >= 0, `Expected valid stack for E1M1 header sector 22, got ${startStack}`);
     assert.equal(exports.b2_camera_stack(handle, -1), startStack);
     assert.equal(exports.b2_camera_stack(handle, -2), -1);
     assert.equal(exports.b2_camera_stack(handle, 9999), -1);
@@ -531,7 +534,7 @@ function main() {
       const hud0 = readHud();
       assert.equal(hud0.health, 100);
       assert.equal(hud0.weaponId, 1);
-      assert.equal(hud0.curSector, 22);
+      assert.equal(hud0.curSector, 29);
       assert.equal(hud0.palId, 0);
 
       // Phase 3: loading SOUNDS.RFF mid-session must return 1747 and keep Session.world/scene intact.
@@ -540,7 +543,7 @@ function main() {
       assert.equal(soundsLumpCount, 1747, `Expected SOUNDS.RFF lump count 1747, got ${soundsLumpCount}`);
       assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
       hudFinal = readHud();
-      assert.equal(hudFinal.curSector, 22);
+      assert.equal(hudFinal.curSector, 29);
 
       sfx411Len = exports.b2_sfx_pcm_len(handle, 411);
       assert.ok(sfx411Len > 0, `Expected non-empty SFX 411 PCM len, got ${sfx411Len}`);
@@ -631,6 +634,36 @@ function main() {
       assert.equal(hudReset.weaponId, 1);
       assert.ok(approxEq(hudReset.eyeX, hud0.eyeX, 1e-3), `Reset eyeX mismatch: ${hudReset.eyeX} vs ${hud0.eyeX}`);
       assert.ok(approxEq(hudReset.eyeZ, hud0.eyeZ, 1e-3), `Reset eyeZ mismatch: ${hudReset.eyeZ} vs ${hud0.eyeZ}`);
+
+      const playOpening = (skill) => {
+        assert.equal(exports.b2_sim_reset_skill(handle, skill), 0);
+        const trace = [];
+        const escapeRoute = new Set();
+        for (let t = 0; t < 300; t++) {
+          let bits = t >= 65 && t % 40 === 0 ? INPUT_JUMP : 0;
+          if (t === 165) bits |= INPUT_GRANT_TEST_WEAPONS | switchShot;
+          if (t >= 200 && t % 30 === 0) bits |= INPUT_FIRE;
+          const forward = t >= 65 ? 127 : 0;
+          assert.ok(exports.b2_sim_tick(handle, bits, forward, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+          const hud = readHud();
+          if (t < 165) escapeRoute.add(hud.curSector);
+          if (t === 164) assert.equal(hud.health, 100);
+          const count = exports.b2_sim_pop_audio(handle, audioPtr, AUDIO_EVENT_BYTES * 32);
+          assert.ok(count >= 0 && count <= 32);
+          const audio = new Uint8Array(exports.memory.buffer, audioPtr, count * AUDIO_EVENT_BYTES).slice();
+          trace.push({ hud, audio });
+        }
+        for (const sector of [29, 30, 28, 150]) {
+          assert.ok(escapeRoute.has(sector), `Missed sector ${sector} leaving the grave via ${[...escapeRoute]}`);
+        }
+        assert.ok(trace.some(({ hud }) => hud.weaponId === 3));
+        return trace;
+      };
+      for (let skill = 0; skill <= 4; skill++) {
+        const first = playOpening(skill);
+        const replay = playOpening(skill);
+        first.forEach((frame, t) => assert.deepEqual(replay[t], frame, `Replay diverged at skill ${skill}, step ${t}`));
+      }
 
       // Reloading map/ART/RFF and calling b2_scene_build must clear Session.world while preserving s.sounds.
       assert.equal(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);

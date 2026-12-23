@@ -1,0 +1,148 @@
+namespace sim
+
+fn send_decoupled(src: u8, idx: u64, tx: u32, cmd: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    cmds.push(WorldCmd.FireEvent {
+        src_type: src, src_idx: idx.to_u16(), tx_id: tx.to_u16(), cmd: cmd.to_u8(), causer: causer, delay_ticks: 0u16,
+    })
+}
+
+pub fn tr_trigger_sector(mut world: World, si: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if si >= world.geo.sectors.len() {
+        return
+    }
+    let xi = world.geo.sectors[si].extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() {
+        return
+    }
+    let x = world.geo.x_sectors[xi.to_u64()]
+    if x.locked || x.is_triggered {
+        return
+    }
+    if x.trigger_once {
+        world.geo.x_sectors[xi.to_u64()].is_triggered = true
+    }
+    if x.decoupled && x.tx_id > 0u32 {
+        send_decoupled(OBJ_SECTOR, si, x.tx_id, x.command, causer, mut cmds)
+    } else {
+        operate_sector(mut world, si, cmd, OBJ_SYSTEM, 0u16, causer, mut cmds)
+    }
+}
+
+pub fn tr_trigger_wall(mut world: World, wi: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if wi >= world.geo.walls.len() {
+        return
+    }
+    let xi = world.geo.walls[wi].extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_walls.len() {
+        return
+    }
+    let x = world.geo.x_walls[xi.to_u64()]
+    if x.locked || x.is_triggered {
+        return
+    }
+    if x.trigger_once {
+        world.geo.x_walls[xi.to_u64()].is_triggered = true
+    }
+    if x.decoupled && x.tx_id > 0u32 {
+        send_decoupled(OBJ_WALL, wi, x.tx_id, x.command, causer, mut cmds)
+    } else {
+        operate_wall(mut world, wi, cmd, OBJ_SYSTEM, causer, mut cmds)
+    }
+}
+
+pub fn tr_trigger_sprite(mut world: World, ai: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    let xi = world.actors.xspr_idx[ai].raw.to_u64()
+    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+        return
+    }
+    let x = world.geo.x_sprites[xi]
+    if x.locked || x.is_triggered {
+        return
+    }
+    if x.trigger_once {
+        world.geo.x_sprites[xi].is_triggered = true
+    }
+    if x.decoupled && x.tx_id > 0u32 {
+        send_decoupled(OBJ_SPRITE, ai, x.tx_id, x.command, causer, mut cmds)
+    } else {
+        operate_sprite(mut world, ai, cmd, OBJ_SYSTEM, 0u16, causer, mut cmds)
+    }
+}
+
+pub fn impact_wall(mut world: World, wi: u64, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if wi >= world.geo.walls.len() {
+        return
+    }
+    let xi = world.geo.walls[wi].extra
+    if xi > 0i16 && xi.to_u64() < world.geo.x_walls.len() && world.geo.x_walls[xi.to_u64()].trigger_vector {
+        tr_trigger_wall(mut world, wi, CMD_WALL_IMPACT, causer, mut cmds)
+    }
+}
+
+fn sector_boundary_triggers(mut world: World, old: SectorId, dest: SectorId, id: SpriteId, player: bool, mut cmds: Vec<WorldCmd>) {
+    if old.raw == dest.raw {
+        return
+    }
+    for side in 0u8..2u8 {
+        let si = if side == 0u8 { old.raw.to_u64() } else { dest.raw.to_u64() }
+        if si >= world.geo.sectors.len() {
+            continue
+        }
+        let xi = world.geo.sectors[si].extra
+        if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() {
+            continue
+        }
+        let x = world.geo.x_sectors[xi.to_u64()]
+        if !player && x.dude_lockout {
+            continue
+        }
+        if side == 0u8 && x.exit {
+            tr_trigger_sector(mut world, si, CMD_SECTOR_EXIT, id, mut cmds)
+        } else if side == 1u8 && x.enter {
+            tr_trigger_sector(mut world, si, CMD_SECTOR_ENTER, id, mut cmds)
+        }
+    }
+}
+
+fn actor_cross_triggers(mut world: World, ai: u64, old_sect: SectorId, hit: ClipMoveResult, mut cmds: Vec<WorldCmd>) {
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let kind = world.actors.kind[ai]
+    let can_push = kind != DUDE_BAT && kind != DUDE_RAT
+    if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.hit_sprite) {
+        let other = hit.hit_sprite.index.to_u64()
+        let xi = world.actors.xspr_idx[other].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let x = world.geo.x_sprites[xi]
+            if x.touch && x.state == 0u32 {
+                tr_trigger_sprite(mut world, other, CMD_SPRITE_TOUCH, id, mut cmds)
+            }
+            if can_push && x.push && x.key == 0u8 && !x.dude_lockout && world.geo.x_sprites[xi].state == 0u32 && world.geo.x_sprites[xi].busy == 0u32 {
+                tr_trigger_sprite(mut world, other, CMD_SPRITE_PUSH, id, mut cmds)
+            }
+        }
+    } else if can_push && hit.hit_type == HIT_WALL && hit.hit_wall >= 0i32 && hit.hit_wall.to_u64() < world.geo.walls.len() {
+        let wi = hit.hit_wall.to_u64()
+        let wall = world.geo.walls[wi]
+        if wall.extra > 0i16 && wall.extra.to_u64() < world.geo.x_walls.len() {
+            let x = world.geo.x_walls[wall.extra.to_u64()]
+            if x.trigger_push && x.key == 0u8 && !x.dude_lockout && x.state == 0u32 && x.busy == 0u32 {
+                tr_trigger_wall(mut world, wi, CMD_WALL_PUSH, id, mut cmds)
+            }
+        }
+        if wall.next_sector >= 0i16 && wall.next_sector.to_u64() < world.geo.sectors.len() {
+            let si = wall.next_sector.to_u64()
+            let xi = world.geo.sectors[si].extra
+            if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+                let x = world.geo.x_sectors[xi.to_u64()]
+                if x.wall_push && x.key == 0u8 && !x.dude_lockout && x.state == 0u32 && x.busy == 0u32 {
+                    tr_trigger_sector(mut world, si, CMD_SECTOR_PUSH, id, mut cmds)
+                }
+            }
+        }
+    }
+    let dest = world.actors.sect[ai]
+    sector_boundary_triggers(mut world, old_sect, dest, id, false, mut cmds)
+}

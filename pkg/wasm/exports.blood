@@ -27,6 +27,7 @@ struct Session {
     pal_set: Option<formats.PaletteSet>,
     plu_set: Option<formats.PluSet>,
     trans_tbl: Option<formats.TransTable>,
+    surf_type: Vec<u8>,
     tiles: formats.TileSet,
     map: Option<formats.BloodMap>,
     walls2d: Vec<render2d.Wall2D>,
@@ -307,6 +308,7 @@ pub fn b2_open(width: u32, height: u32) -> u64 {
         pal_set: .None,
         plu_set: .None,
         trans_tbl: .None,
+        surf_type: Vec.new(),
         tiles: formats.TileSet.new(),
         map: .None,
         walls2d: Vec.new(),
@@ -344,6 +346,35 @@ pub fn b2_load_rff(handle: u64, data: [u8]) -> i32 {
 @export("b2_load_art")
 pub fn b2_load_art(handle: u64, data: [u8]) -> i32 {
     match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_art_into(mut s, data) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+fn load_surface_into(mut s: Session, data: [u8]) -> i32 {
+    if data.len() == 0u64 || data.len() > 65536u64 {
+        return B2_ERR_INVALID_ARG
+    }
+    s.surf_type.clear()
+    for v in data {
+        s.surf_type.push(v)
+    }
+    match move s.world {
+        .Some(w) => {
+            w.surf_type.clear()
+            for v in data {
+                w.surf_type.push(v)
+            }
+            s.world = .Some(move w)
+        },
+        .None => { s.world = .None }
+    }
+    B2_OK
+}
+
+@export("b2_load_surface")
+pub fn b2_load_surface(handle: u64, data: [u8]) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_surface_into(mut s, data) }) {
         .Some(rc) => rc,
         .None => B2_ERR_BAD_HANDLE,
     }

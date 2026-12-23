@@ -18,12 +18,14 @@ pub const SPRITE_NONE: SpriteId = SpriteId { index: 0u16, gen: 0u16 }
 pub enum SeqCallback {
     None,
     CultistShot,
+    CultistThrow,
     ZombieHack,
     ZombieStand,
     BatBite,
     RatBite,
     DudeToGib,
     TreeToGib,
+    NapalmTrail,
 }
 
 @derive(Copy, Eq)
@@ -35,6 +37,7 @@ pub enum AiState {
     CultistGoto,
     CultistSearch,
     CultistSFire,
+    CultistSThrow,
     CultistRecoil,
     CultistBurnGoto,
     CultistBurnSearch,
@@ -116,7 +119,8 @@ pub enum WorldCmd {
         owner: SpriteId,
     },
     DespawnActor { target: SpriteId },
-    KillWallGib { wall: WallId },
+    ActivateDude { target: SpriteId },
+    StartSequence { target: SpriteId, seq: i16 },
     ExplodeSprite { target: SpriteId, causer: SpriteId },
     SeqTrigger { target: SpriteId, cb: SeqCallback },
     SpawnDrop { kind: i16, x: i32, y: i32, z: i32, sect: SectorId },
@@ -128,6 +132,10 @@ pub enum WorldCmd {
 @derive(Copy, Eq)
 pub struct RorPairSim {
     pub data1: i32,
+    pub up_kind: i16,
+    pub low_kind: i16,
+    pub up_z: i32,
+    pub low_z: i32,
     pub up_sec: u16,
     pub low_sec: u16,
     pub up_x: i32,
@@ -204,6 +212,7 @@ pub struct ActorStore {
     pub medium: Vec<u8>,
     pub dodge_dir: Vec<i8>,
     pub dude_slope: Vec<i32>,
+    pub cumul_damage: Vec<i32>,
     pub init_type: Vec<i16>,
     pub flags: Vec<u8>,
     pub tile_w: Vec<u16>,
@@ -261,6 +270,7 @@ pub fn ActorStore.new() -> ActorStore {
         medium: Vec.new(),
         dodge_dir: Vec.new(),
         dude_slope: Vec.new(),
+        cumul_damage: Vec.new(),
         init_type: Vec.new(),
         flags: Vec.new(),
         tile_w: Vec.new(),
@@ -349,6 +359,7 @@ pub fn ActorStore.spawn(
         store.medium[i] = MEDIUM_NORMAL
         store.dodge_dir[i] = 0i8
         store.dude_slope[i] = 0i32
+        store.cumul_damage[i] = 0i32
         store.init_type[i] = kind
         store.flags[i] = 0u8
         store.tile_w[i] = 64u16
@@ -398,6 +409,7 @@ pub fn ActorStore.spawn(
     store.medium.push(MEDIUM_NORMAL)
     store.dodge_dir.push(0i8)
     store.dude_slope.push(0i32)
+    store.cumul_damage.push(0i32)
     store.init_type.push(kind)
     store.flags.push(0u8)
     store.tile_w.push(64u16)
@@ -463,6 +475,8 @@ pub struct PlayerState {
     pub sect: SectorId,
     pub posture: u8,
     pub on_ground: bool,
+    pub jump_held: bool,
+    pub underwater_time: i32,
     pub hp: i32,
     pub armor_body: i32,
     pub armor_fire: i32,
@@ -471,6 +485,13 @@ pub struct PlayerState {
     pub has_weapon: [bool; 14],
     pub cur_weapon: u8,
     pub next_weapon: u8,
+    pub requested_weapon: u8,
+    pub spray_fuse: u16,
+    pub aim_forward: i32,
+    pub aim_side: i32,
+    pub aim_slope: i32,
+    pub sway_phase: u32,
+    pub bob_strength: i32,
     pub weapon_state: i8,
     pub weapon_ammo: i8,
     pub weapon_qav: i16,
@@ -487,7 +508,8 @@ pub struct PlayerState {
     pub choke_effect: i32,
     pub pal_id: i32,
     pub two_guns_timer: i32,
-    pub beast_vision_timer: i32,
+    pub death_mask_timer: i32,
+    pub pack_timers: [i32; 5],
     pub death_time: i32,
     pub death_roll_rad: f32,
     pub throw_power: i32,
@@ -507,40 +529,29 @@ pub struct Rng { pub state: u32 }
 
 @overflow(wrap)
 pub fn Rng.next_u32(mut r: Rng) -> u32 {
-    let x = if r.state == 0u32 { 0x6D2B79F5u32 } else { r.state }
-    let x1 = x ^ (x << 13u32)
-    let x2 = x1 ^ (x1 >> 17u32)
-    let x3 = x2 ^ (x2 << 5u32)
-    r.state = x3
-    x3
+    r.state = 1103515245u32 * r.state + 12345u32
+    (r.state >> 16u32) & 32767u32
 }
 
+@overflow(wrap)
 pub fn Rng.random(mut r: Rng, n: i32) -> i32 {
-    if n <= 0i32 {
-        return 0i32
-    }
-    (r.next_u32() % n.to_u32()).to_i32()
+    ((r.next_u32().to_i64() * n.to_i64()) >> 15i64).to_i32()
 }
 
+@overflow(wrap)
 pub fn Rng.random2(mut r: Rng, n: i32) -> i32 {
-    if n <= 0i32 {
-        return 0i32
-    }
-    let range = (n * 2i32).to_u32()
-    (r.next_u32() % range).to_i32() - n
+    ((r.next_u32().to_i64() * n.to_i64()) >> 14i64).to_i32() - n
 }
 
+@overflow(wrap)
 pub fn Rng.random3(mut r: Rng, n: i32) -> i32 {
-    if n <= 0i32 {
-        return 0i32
-    }
-    let a = r.random(n)
-    let b = r.random(n)
-    a - b
+    let a = r.next_u32()
+    let b = r.next_u32()
+    (((a + b).to_i64() * n.to_i64()) >> 15i64).to_i32() - n
 }
 
 pub fn Rng.chance(mut r: Rng, prob_q16: i32) -> bool {
-    r.random(65536i32) < prob_q16
+    r.next_u32().to_i32() < (prob_q16 >> 1i32)
 }
 
 pub struct World {
@@ -557,7 +568,11 @@ pub struct World {
     pub rng: Rng,
     pub pending_audio: Vec<AudioEvent>,
     pub dirty_sectors: Vec<u32>,
+    pub surf_type: Vec<u8>,
     pub tile_widths: Vec<u16>,
+    pub tile_xofs: Vec<i8>,
+    pub tile_opaque: Vec<Vec<u8>>,
+    pub floor_vel: Vec<i32>,
     pub tile_heights: Vec<u16>,
     pub tile_yofs: Vec<i8>,
     pub cascade_overflows: u32,
@@ -661,6 +676,8 @@ pub fn ground_actor_to_floor(mut world: World, ai: u64) {
 pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
     let tc = ts.tile_count()
     let tc_u64 = tc.to_u64()
+    world.tile_xofs.clear()
+    world.tile_opaque.clear()
     world.tile_widths.clear()
     world.tile_heights.clear()
     world.tile_yofs.clear()
@@ -671,7 +688,22 @@ pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
         let dims = ts.tile_dims(pi)
         world.tile_widths.push(dims.0.to_u16())
         world.tile_heights.push(dims.1.to_u16())
-        world.tile_yofs.push(ts.tile_picanm_decoded(pi).y_ofs)
+        let anim = ts.tile_picanm_decoded(pi)
+        world.tile_yofs.push(anim.y_ofs)
+        world.tile_xofs.push(anim.x_ofs)
+        let pixels = ts.tile_pixels(pi)
+        let bits: Vec<u8> = Vec.with_capacity((pixels.len() + 7u64) >> 3u64)
+        let mask = 0u8
+        for i in 0u64..pixels.len() {
+            if pixels[i] != 255u8 {
+                mask = mask | (1u8 << (i & 7u64).to_u8())
+            }
+            if (i & 7u64) == 7u64 || i + 1u64 == pixels.len() {
+                bits.push(mask)
+                mask = 0u8
+            }
+        }
+        world.tile_opaque.push(move bits)
     }
     let na = world.actors.len()
     for i in 0u64..na {
@@ -687,7 +719,8 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
     let eye_above = if p.dead { dead_eye_above(p) } else { player_eye_above(p.posture) }
     let eye_bob = if p.dead { 0i32 } else { p.bob_amp }
     let eye_z = p.z - eye_above + eye_bob
-    let eye_gl = scene.build_to_gl(p.x.to_f32(), p.y.to_f32(), eye_z.to_f32())
+    let eye = check_link(world, p.x, p.y, eye_z, p.sect)
+    let eye_gl = scene.build_to_gl(eye.x.to_f32(), eye.y.to_f32(), eye.z.to_f32())
     let yaw_rad = (p.ang.to_f32() * std.f32.TAU) / 2048.0f32
     let pitch_rad = std.f32.atan(p.pitch_q16.to_f32() / 65536.0f32)
     let raw_hp = if p.hp < 0i32 { 0i32 } else { p.hp >> 4i32 }
@@ -740,7 +773,7 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
         ammo_cur: ammo_cur,
         ammo_reserve: ammo_reserve,
         keys_mask: p.keys_mask,
-        cur_sector: p.sect.raw.to_u32(),
+        cur_sector: eye.sect.raw.to_u32(),
         msg_id: p.msg_id,
         eye_pos: eye_gl,
         yaw_rad: yaw_rad,
@@ -773,6 +806,7 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
 pub fn World.export_render_sprites(world: World, mut out: Vec<formats.Sprite>) {
     out.clear()
     let n = world.actors.len()
+    let beast = (world.player.pack_active_mask & (1u8 << PACK_BEAST_VISION.to_u8())) != 0u8
     let p_idx = world.player.sprite_id.index
     let p_gen = world.player.sprite_id.gen
     for i in 0u64..n {
@@ -796,7 +830,7 @@ pub fn World.export_render_sprites(world: World, mut out: Vec<formats.Sprite>) {
             z: world.actors.pos_z[i],
             cstat: cstat,
             picnum: world.actors.picnum[i],
-            shade: world.actors.shade[i],
+            shade: if beast && st == STAT_DUDE { -128i8 } else { world.actors.shade[i] },
             pal: world.actors.pal[i],
             clipdist: world.actors.clipdist[i],
             blend: 0u8,
@@ -828,6 +862,11 @@ pub fn World.mark_sector_dirty(mut world: World, sec: SectorId) {
     world.dirty_sectors.push(raw)
 }
 
+// A zero high word reserves the player channel namespace while -1 stays unkeyed.
+fn sprite_channel(ai: u64, channel: i32) -> i32 {
+    ((ai.to_i32() + 1i32) << 16i32) | channel
+}
+
 pub fn emit_audio(
     mut world: World,
     sfx_id: i32,
@@ -842,13 +881,14 @@ pub fn emit_audio(
     if sfx_id <= 0i32 {
         return
     }
+    let scoped = chan_id >= 65536i32
     world.pending_audio.push(AudioEvent {
         sfx_id: sfx_id,
-        chan_id: chan_id,
+        chan_id: if scoped { chan_id & 65535i32 } else { chan_id },
         pos: scene.build_to_gl(x.to_f32(), y.to_f32(), z.to_f32()),
         flags: flags,
         vol: vol,
-        _pad: 0u16,
+        emitter: if scoped { (chan_id >> 16i32).to_u16() } else { 0u16 },
         pitch_q16: pitch_q16,
     })
 }

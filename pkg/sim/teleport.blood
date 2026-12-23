@@ -1,0 +1,67 @@
+namespace sim
+
+fn teleport_occupants(mut world: World, si: u64, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let xi = world.geo.sectors[si].extra
+    let marker = world.geo.x_sectors[xi.to_u64()].marker0.to_u64()
+    if marker >= world.actors.len() || !world.actors.alive[marker] {
+        return
+    }
+    let dest = world.actors.sect[marker]
+    if dest.raw.to_u64() >= world.geo.sectors.len() || dest.raw.to_u64() == si {
+        return
+    }
+    let dz = world.geo.sectors[dest.raw.to_u64()].floor_z - world.geo.sectors[si].floor_z
+    let pi = world.player.sprite_id.index.to_u64()
+    let n = world.actors.len()
+    let occupied = for i in 0u64..n {
+        if world.actors.alive[i] && world.actors.stat[i] == STAT_DUDE && world.actors.sect[i].raw == dest.raw {
+            break true
+        }
+    } else { false }
+    let cursor = n
+    while cursor > 0u64 {
+        cursor = cursor - 1u64
+        let ai = cursor
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE || world.actors.sect[ai].raw.to_u64() != si {
+            continue
+        }
+        if ai != pi && occupied {
+            continue
+        }
+        for i in 0u64..n {
+            if !world.actors.alive[i] || world.actors.sect[i].raw != dest.raw {
+                continue
+            }
+            let st = world.actors.stat[i]
+            if st == STAT_DUDE || st == STAT_THING {
+                let id = SpriteId { index: i.to_u16(), gen: world.actors.gen[i] }
+                let dmg = if st == STAT_DUDE { 4000i32 } else { 8000i32 }
+                cmds.push(WorldCmd.DamageActor { target: id, dmg: dmg, dmg_type: DMG_EXPLODE, causer: causer })
+            }
+        }
+        world.actors.pos_x[ai] = world.actors.pos_x[marker]
+        world.actors.pos_y[ai] = world.actors.pos_y[marker]
+        world.actors.pos_z[ai] = world.actors.pos_z[ai] + dz
+        world.actors.ang[ai] = world.actors.ang[marker]
+        world.actors.sect[ai] = dest
+        world.actors.vel_x[ai] = 0i32
+        world.actors.vel_y[ai] = 0i32
+        world.actors.vel_z[ai] = 0i32
+        occupied = true
+        emit_audio(mut world, 201i32, -1i32, world.actors.pos_x[marker], world.actors.pos_y[marker], world.actors.pos_z[marker], AUDIO_FLAG_3D, 255u8, 0i32)
+        if ai == pi {
+            world.player.x = world.actors.pos_x[ai]
+            world.player.y = world.actors.pos_y[ai]
+            world.player.z = world.actors.pos_z[ai]
+            world.player.ang = world.actors.ang[ai].to_i32() & 2047i32
+            world.player.sect = dest
+            world.player.vx = 0i32
+            world.player.vy = 0i32
+            world.player.vz = 0i32
+            world.player.bob_amp = 0i32
+            world.player.bob_strength = 0i32
+            world.player.sway_x = 0i32
+            world.player.sway_y = 0i32
+        }
+    }
+}

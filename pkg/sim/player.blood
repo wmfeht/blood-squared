@@ -10,16 +10,6 @@ fn posture_accel(posture: u8) -> i32 {
     }
 }
 
-fn posture_jump_z(posture: u8) -> i32 {
-    if posture == POSTURE_SWIM {
-        JUMP_Z_SWIM
-    } else if posture == POSTURE_CROUCH {
-        0i32
-    } else {
-        JUMP_Z_STAND
-    }
-}
-
 pub fn is_sector_underwater(world: World, sec_idx: u64) -> bool {
     if sec_idx >= world.geo.sectors.len() {
         return false
@@ -43,10 +33,20 @@ pub fn apply_damage_player_typed(mut world: World, raw_dmg: i32, dmg_type: u8) {
     if world.player.dead || raw_dmg <= 0i32 {
         return
     }
-    let dmg = player_damage_armor(mut world.player, dmg_type, raw_dmg)
+    let mask = world.player.pack_active_mask
+    if world.player.death_mask_timer > 0i32
+        || (dmg_type == DMG_FALL && (mask & (1u8 << PACK_JUMP_BOOTS.to_u8())) != 0u8)
+        || (dmg_type == DMG_DROWN && (mask & (1u8 << PACK_DIVING_SUIT.to_u8())) != 0u8) {
+        return
+    }
+    let handicap = [144i32, 208i32, 256i32, 304i32, 368i32]
+    let base = if dmg_type == DMG_TESLA { 288i32 } else { 256i32 }
+    let factor = mulscale8(handicap[clip_high_i32(world.skill.to_i32(), 4i32).to_u64()], base)
+    let dmg = player_damage_armor(mut world.player, dmg_type, mulscale8(raw_dmg, factor))
     world.player.pain_effect = clip_high_i32(world.player.pain_effect + (dmg >> 3i32), 600i32)
     world.player.hp = world.player.hp - dmg
-    if world.player.hp <= 0i32 {
+    if world.player.hp < 16i32 {
+        let death_type = if world.player.hp > 0i32 { DMG_BULLET } else { dmg_type }
         world.player.hp = 0i32
         world.player.dead = true
         world.player.death_time = 0i32
@@ -55,11 +55,11 @@ pub fn apply_damage_player_typed(mut world: World, raw_dmg: i32, dmg_type: u8) {
         world.player.throw_power = 0i32
         set_player_msg(mut world, MSG_DEAD, 0u16)
         // Exact NBlood player.cpp:2349-2381 death screams.
-        if dmg_type == DMG_EXPLODE && dmg >= (9i32 << 4i32) {
+        if death_type == DMG_EXPLODE && dmg >= (9i32 << 4i32) {
             emit_audio(mut world, SFX_DIE_GIB, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
-        } else if dmg_type == DMG_BURN {
+        } else if death_type == DMG_BURN {
             emit_audio(mut world, SFX_PLAYER_DIE_BURN, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
-        } else if dmg_type != DMG_DROWN {
+        } else if death_type != DMG_DROWN {
             emit_audio(mut world, SFX_PLAYER_DIE_1, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
         }
     } else {
@@ -230,10 +230,9 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     }
 
     // NBlood actor.cpp:5896-5899 actAirDrag (5376 water, 128 air) before MoveDude.
-    let air_drag = if underwater { 5376i32 } else { 128i32 }
-    world.player.vx = world.player.vx - mulscale16(world.player.vx, air_drag)
-    world.player.vy = world.player.vy - mulscale16(world.player.vy, air_drag)
-
+    let bob_speed = approx_dist(world.player.vx, world.player.vy) >> 16i32
+    vertical_input(mut world, input, underwater)
+    player_air_drag(mut world, underwater)
     let dx = world.player.vx >> 12i32
     let dy = world.player.vy >> 12i32
     let h = player_height(world.player.posture)
@@ -255,36 +254,47 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     world.player.y = cm.y
     world.player.sect = cm.sect
 
-    if (input.input_bits & INPUT_JUMP) != 0u32 && (world.player.on_ground || underwater) {
-        world.player.vz = posture_jump_z(world.player.posture)
-        world.player.on_ground = false
+    player_contact(mut world, cm, mut cmds)
+    let prior_z = world.player.z
+    world.player.z = prior_z + (world.player.vz >> 8i32)
+    let zr = body_z_range(world, cm.x, cm.y, world.player.z, cm.sect, PLAYER_RADIUS + 16i32, prior_z - h / 2i32)
+    world.player.on_ground = false
+    let gravity = player_gravity(world, zr.floor_z, h)
+    world.player.z = world.player.z + (gravity >> 7i32)
+    world.player.vz = world.player.vz + gravity
+    let lk = check_link(world, world.player.x, world.player.y, world.player.z - h / 2i32, world.player.sect)
+    if lk.crossed {
+        world.player.x = lk.x
+        world.player.y = lk.y
+        world.player.z = lk.z + h / 2i32
+        world.player.sect = lk.sect
+        zr = body_z_range(world, lk.x, lk.y, world.player.z, lk.sect, PLAYER_RADIUS + 16i32, lk.z)
     }
-
-    // Exact NBlood actor.cpp:4592-4632 order: integrate vz BEFORE get_z_range, player wd += 16.
-    if world.player.vz != 0i32 {
-        world.player.z = world.player.z + (world.player.vz >> 8i32)
-    }
-    let zr = get_z_range(world, world.player.x, world.player.y, world.player.z, world.player.sect, PLAYER_RADIUS + 16i32)
-    if !underwater && world.player.z < zr.floor_z {
-        world.player.z = world.player.z + 455i32
-        world.player.vz = world.player.vz + 58254i32
-        world.player.on_ground = false
+    let now_underwater = is_sector_underwater(world, world.player.sect.raw.to_u64())
+    if now_underwater {
+        world.player.posture = POSTURE_SWIM
+    } else if underwater {
+        world.player.posture = POSTURE_STAND
+        if (input.input_bits & INPUT_JUMP) != 0u32 {
+            world.player.vz = -0x6aaaai32
+            world.player.jump_held = true
+        }
     }
     if world.player.z >= zr.floor_z {
         world.player.z = zr.floor_z
-        world.player.vz = 0i32
-        world.player.on_ground = true
+        player_landing(mut world, zr, mut cmds)
+        if zr.floor_hit == HIT_SECTOR_FLOOR { player_floor_damage(mut world, mut cmds) }
     }
     if world.player.z - h < zr.ceil_z {
         world.player.z = zr.ceil_z + h
         if world.player.vz < 0i32 {
-            world.player.vz = 0i32
+            world.player.vz = mulscale16(-world.player.vz, 0x2000i32)
         }
     }
 
     // NBlood actor.cpp:2359,4921-4929 gDudeDrag = 0x2a00 scales down to 0 over height 0..256.
     let height_post = if zr.floor_z > world.player.z { (zr.floor_z - world.player.z) >> 8i32 } else { 0i32 }
-    if !underwater && height_post < 256i32 {
+    if !now_underwater && height_post < 256i32 {
         let dude_drag = if height_post > 0i32 {
             0x2a00i32 - ((0x2a00i64 * height_post.to_i64()) / 256i64).to_i32()
         } else {
@@ -298,23 +308,7 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         }
     }
 
-    let lk = check_link(world, world.player.x, world.player.y, world.player.z, world.player.sect)
-    if lk.crossed {
-        world.player.x = lk.x
-        world.player.y = lk.y
-        world.player.z = lk.z
-        world.player.sect = lk.sect
-    }
-
-    let now_underwater = is_sector_underwater(world, world.player.sect.raw.to_u64())
-    let beast_active = (world.player.pack_active_mask & (1u8 << PACK_BEAST_VISION.to_u8())) != 0u8 && world.player.beast_vision_timer > 0i32
-    world.player.pal_id = if now_underwater {
-        PAL_WATER
-    } else if beast_active {
-        PAL_BEAST
-    } else {
-        PAL_BLOOD
-    }
+    player_medium(mut world, underwater, mut cmds)
 
     if world.actors.is_live(world.player.sprite_id) {
         let pi = world.player.sprite_id.index.to_u64()
@@ -323,68 +317,37 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.actors.pos_z[pi] = world.player.z
         world.actors.ang[pi] = world.player.ang.to_i16()
         world.actors.sect[pi] = world.player.sect
-        world.actors.medium[pi] = if now_underwater { MEDIUM_WATER } else { MEDIUM_NORMAL }
     }
 
-    let speed = std.f32.sqrt((dx * dx + dy * dy).to_f32())
-    if world.player.on_ground && speed > 1.0f32 {
-        let pace: u32 = if world.player.posture == POSTURE_CROUCH {
+    let crouched = world.player.posture == POSTURE_CROUCH
+    let strength = clip_low_i32(world.player.bob_strength - K_TICS_PER_FRAME.to_i32(), 0i32)
+    if now_underwater {
+        world.player.bob_phase = (world.player.bob_phase + 17u32) & 2047u32
+        world.player.sway_phase = (world.player.sway_phase + 17u32) & 2047u32
+    } else if height_post < 256i32 {
+        let pace: u32 = if crouched {
             if run_mul > 1i32 { 28u32 } else { 22u32 }
         } else {
             if run_mul > 1i32 { 17u32 } else { 14u32 }
         }
         world.player.bob_phase = (world.player.bob_phase + pace * 4u32) & 2047u32
-        let sb = sin_build(world.player.bob_phase.to_i32())
-        let cb = cos_build((world.player.bob_phase >> 1u32).to_i32())
-        world.player.bob_amp = (sb >> 22i32)
-        world.player.sway_x = (cb >> 26i32)
-        world.player.sway_y = abs_i32(sb >> 26i32)
-    } else {
-        world.player.bob_amp = world.player.bob_amp - (world.player.bob_amp >> 2i32)
-        world.player.sway_x = world.player.sway_x - (world.player.sway_x >> 2i32)
-        world.player.sway_y = world.player.sway_y - (world.player.sway_y >> 2i32)
+        world.player.sway_phase = (world.player.sway_phase + pace * 2u32) & 2047u32
+        let limit = 30i32 * run_mul
+        if strength < limit {
+            strength = clip_range_i32(strength + bob_speed, 0i32, limit)
+        }
     }
+    world.player.bob_strength = strength
+    let sway_h = if crouched { 40i32 } else { 80i32 }
+    let sway_v = if crouched { 16i32 } else { 32i32 }
+    let bob = if now_underwater { 10i32 } else { strength }
+    world.player.bob_amp = mulscale30(24i32 * bob, sin_build(world.player.bob_phase.to_i32() * 2i32))
+    world.player.sway_x = mulscale30(sway_h * strength, sin_build(world.player.sway_phase.to_i32() - 341i32)) >> 8i32
+    world.player.sway_y = mulscale30(sway_v * strength, sin_build(world.player.sway_phase.to_i32() * 2i32)) >> 8i32
 
-    if world.player.sect.raw != old_sect.raw {
-        let old_si = old_sect.raw.to_u64()
-        if old_si < world.geo.sectors.len() {
-            let oxi = world.geo.sectors[old_si].extra
-            if oxi > 0i16 && oxi.to_u64() < world.geo.x_sectors.len() {
-                let oxs = world.geo.x_sectors[oxi.to_u64()]
-                if oxs.exit && !oxs.locked && oxs.tx_id > 0u32 {
-                    cmds.push(WorldCmd.FireEvent {
-                        src_type: OBJ_SECTOR,
-                        src_idx: old_sect.raw,
-                        tx_id: oxs.tx_id.to_u16(),
-                        cmd: oxs.command.to_u8(),
-                        causer: world.player.sprite_id,
-                        delay_ticks: 0u16,
-                    })
-                }
-            }
-        }
-        let new_si = world.player.sect.raw.to_u64()
-        if new_si < world.geo.sectors.len() {
-            let nxi = world.geo.sectors[new_si].extra
-            if nxi > 0i16 && nxi.to_u64() < world.geo.x_sectors.len() {
-                let nxs = world.geo.x_sectors[nxi.to_u64()]
-                if nxs.enter && !nxs.locked {
-                    if world.geo.sectors[new_si].lotag == SECTOR_TELEPORT {
-                        operate_teleport(mut world, new_si)
-                    } else if nxs.tx_id > 0u32 {
-                        cmds.push(WorldCmd.FireEvent {
-                            src_type: OBJ_SECTOR,
-                            src_idx: world.player.sect.raw,
-                            tx_id: nxs.tx_id.to_u16(),
-                            cmd: nxs.command.to_u8(),
-                            causer: world.player.sprite_id,
-                            delay_ticks: 0u16,
-                        })
-                    }
-                }
-            }
-        }
-    }
+    let dest = world.player.sect
+    let mover = world.player.sprite_id
+    sector_boundary_triggers(mut world, old_sect, dest, mover, true, mut cmds)
 
     if (input.input_bits & INPUT_USE) != 0u32 {
         player_use_action(mut world, mut cmds)

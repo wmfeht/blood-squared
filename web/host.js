@@ -36,7 +36,7 @@ const DOM_IDS = {
   sfxVolume: "sfx-volume", sfxMuteBtn: "sfx-mute-btn", sfxReadout: "sfx-readout",
   musicVolume: "music-volume", musicMuteBtn: "music-mute-btn", musicReadout: "music-readout",
   musicTrackSelect: "music-track-select",
-  playMapBadge: "play-map-badge", playSkillSelect: "play-skill-select",
+  playMapBadge: "play-map-badge", playSkillSelect: "play-skill-select", playAimSelect: "play-aim-select",
   playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
   playFps: "play-stat-fps", playHp: "play-stat-hp", playAmmo: "play-stat-ammo",
   playWeapon: "play-stat-weapon", playKeys: "play-stat-keys", playSector: "play-stat-sector",
@@ -68,7 +68,7 @@ let glRenderer = null;
 let glInitError = null;
 
 const state = {
-  rffLoaded: false, rffLumps: 0, rffError: null,
+  surfaceLoaded: false, rffLoaded: false, rffLumps: 0, rffError: null,
   soundsLoaded: false, soundsLumps: 0, soundsError: null,
   artFiles: new Map(), totalArtTiles: 0, tileCount: 0,
   atlasDirty: false, atlasFailed: false, palDirty: false,
@@ -116,6 +116,7 @@ function ensureGlRenderer() {
 }
 
 const input = createInputController(dom.glCanvas, {
+  getAutoAim: () => Number(dom.playAimSelect.value),
   getMode: () => state.mode,
   onFreeCamLook(dYaw, dPitch) {
     state.cam3d.yaw += dYaw;
@@ -200,7 +201,7 @@ const assets = createAssetLoader({
     state.artFiles.clear();
     glRenderer?.clearScene();
     Object.assign(state, {
-      rffLoaded: false, rffLumps: 0, rffError: null,
+      surfaceLoaded: false, rffLoaded: false, rffLumps: 0, rffError: null,
       soundsLoaded: false, soundsLumps: 0, soundsError: null,
       totalArtTiles: 0, tileCount: 0, atlasDirty: false, atlasFailed: false,
       palDirty: false, tileIdx: 0, mapLoaded: false, mapName: "", mapStats: null,

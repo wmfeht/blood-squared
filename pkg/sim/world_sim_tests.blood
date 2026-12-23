@@ -124,7 +124,8 @@ test "fx ring cap, breakable 328 drop_msg=109, invisible 416 guard, explosions, 
         assert w.player.msg_item_kind == 4i32
 
         w.pending_audio.clear()
-        kill_wall_gib(mut w, 180u64)
+        let impacts: Vec<WorldCmd> = Vec.new()
+        impact_wall(mut w, 180u64, w.player.sprite_id, mut impacts)
         let saw_glass = for ae in w.pending_audio {
             if ae.sfx_id == SFX_GLASS_HIT { break true }
         } else { false }
@@ -249,6 +250,9 @@ test "E1M1 raycast_world and cansee_geom block walls, closed door, ROR floors, a
     provide { std.sys.SystemFs } {
         let loaded = load_real_e1m1()?
         let w = World.from_map_skill(move loaded.0, 4u8, GAME_SINGLE_PLAYER)
+
+        let tiles = load_real_tiles()?
+        w.apply_tileset_dims(tiles)
 
         // Cultist spr=540 in sec=65 (ROR lower) cannot see sec=59 / sec=22 / sec=23 through ROR floor/walls.
         let c540x = w.actors.pos_x[540]

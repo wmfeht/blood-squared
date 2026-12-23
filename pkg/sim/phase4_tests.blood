@@ -29,7 +29,7 @@ fn has_audio_sfx(world: World, sfx_id: i32) -> bool {
     false
 }
 
-test "phase4: flare hits idle 202 cultist (cstat=0x0180), sticks as STAT_FLARE pic=2123, burns and bursts" {
+test "phase4: flare hits idle 202 cultist (cstat=0x0180), sticks as STAT_FLARE pic=2123 and expires with its target" {
     let w = make_box_world(-65536i32, 0i32)
     let cult = spawn_test_cultist(mut w, 768i32, 1024i32, -8192i32, 1600i32)
     let ci = cult.index.to_u64()
@@ -59,15 +59,16 @@ test "phase4: flare hits idle 202 cultist (cstat=0x0180), sticks as STAT_FLARE p
         step_projectiles(mut w, mut cb)
         apply_commands(mut w, cb)
     }
-    assert(w.actors.hp[ci] < hp_before)
+    assert(hp_before < 1600i32)
+    assert(w.actors.hp[ci] == hp_before)
     assert(w.actors.burn_time[ci] > 0u16)
 
-    w.actors.timer[fi] = 0u16
+    w.actors.hp[ci] = 0i32
     let cmds3: Vec<WorldCmd> = Vec.new()
     step_projectiles(mut w, mut cmds3)
     apply_commands(mut w, cmds3)
     assert(!w.actors.is_live(flare))
-    assert(has_audio_sfx(w, SFX_EXPLODE_FLARE))
+    assert(!has_audio_sfx(w, SFX_EXPLODE_FLARE))
 }
 
 test "phase4: alt flare starburst MISSILE_FLARE_ALT falls back below 8 ammo and bursts with SFX 306" {
@@ -111,7 +112,10 @@ test "phase4: alt flare starburst MISSILE_FLARE_ALT falls back below 8 ammo and 
     let cmds_hit: Vec<WorldCmd> = Vec.new()
     step_projectiles(mut w, mut cmds_hit)
     apply_commands(mut w, cmds_hit)
-    assert(!w.actors.is_live(alt))
+    assert(w.actors.stat[alt.index.to_u64()] == STAT_EXPLOSION)
+    let blast: Vec<WorldCmd> = Vec.new()
+    step_explosions(mut w, mut blast)
+    apply_commands(mut w, blast)
     assert(w.actors.is_live(cult))
     assert(w.actors.hp[ci] < 1600i32)
     assert(w.actors.burn_time[ci] > 0u16)
@@ -173,7 +177,7 @@ test "phase4: Napalm 46 primary missile and alt ball charges scaling" {
     for ai in 0u64..w.actors.len() {
         if w.actors.alive[ai] && w.actors.kind[ai] == THING_NAPALM_BALL {
             assert(w.actors.ai_timer[ai] == 12i32)
-            assert(w.actors.timer[ai] == 120u16)
+            assert(w.actors.burn_time[ai] == 600u16)
             found_ball = true
         }
     }
@@ -181,7 +185,7 @@ test "phase4: Napalm 46 primary missile and alt ball charges scaling" {
 
     let clamped_ball = spawn_napalm_ball_actor(mut w, 0i32, 0i32, -4096i32, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id, 99u16)
     assert(w.actors.ai_timer[clamped_ball.index.to_u64()] == 12i32)
-    assert(w.actors.timer[clamped_ball.index.to_u64()] == 120u16)
+    assert(w.actors.burn_time[clamped_ball.index.to_u64()] == 600u16)
 }
 
 test "phase4: TNT 62 unlit impact=true vs lit impact=false and CB_TNT_BOOM reset" {
@@ -265,7 +269,7 @@ test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60
     }
     assert(found_prox)
     assert((w.actors.flags[prox_idx] & 64u8) == 0u8)
-    for _t in 0u32..61u32 {
+    for _t in 0u32..60u32 {
         let cp: Vec<WorldCmd> = Vec.new()
         step_armed_things(mut w, mut cp)
         apply_commands(mut w, cp)
@@ -276,6 +280,13 @@ test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60
     let py = w.actors.pos_y[prox_idx]
     let _victim = spawn_test_cultist(mut w, px + 100i32, py, w.actors.pos_z[prox_idx], 800i32)
     let cmds_prox_det: Vec<WorldCmd> = Vec.new()
+    step_armed_things(mut w, mut cmds_prox_det)
+    assert(has_audio_sfx(w, 452i32))
+    assert(w.actors.timer[prox_idx] == 30u16)
+    for _t in 0u32..7u32 {
+        step_armed_things(mut w, mut cmds_prox_det)
+    }
+    assert(cmds_prox_det.len() == 0u64)
     step_armed_things(mut w, mut cmds_prox_det)
     let saw_prox_explode = false
     for c in cmds_prox_det {
@@ -382,7 +393,7 @@ test "phase4: pack cycling/use (prev, next, use, hotkeys) and MedKit healing" {
     let cmds_bv: Vec<WorldCmd> = Vec.new()
     step_player(mut w, make_input(INPUT_USE_BEAST_VISION), mut cmds_bv)
     assert((w.player.pack_active_mask & (1u8 << 3u8)) != 0u8)
-    assert(build_hud_snapshot(w).pal_id == PAL_BEAST)
+    assert(build_hud_snapshot(w).pal_id == PAL_BLOOD)
 }
 
 test "phase4: Caleb death screams (716/717/718/silent drown), dead_eye_above, and death_roll_rad" {

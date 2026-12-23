@@ -1,0 +1,149 @@
+namespace sim
+
+fn ai_target_center_z(world: World, target: SpriteId) -> i32 {
+    if target == world.player.sprite_id {
+        world.player.z - player_height(world.player.posture) / 2i32
+    } else {
+        world.actors.pos_z[target.index.to_u64()]
+    }
+}
+
+fn ai_vector(mut world: World, shooter: SpriteId, dx: i32, dy: i32, dz: i32, dist: f64, damage: i32, mut cmds: Vec<WorldCmd>) {
+    let ai = shooter.index.to_u64()
+    let hit = raycast_world(world, world.actors.pos_x[ai], world.actors.pos_y[ai],
+        world.actors.pos_z[ai], world.actors.sect[ai], dx.to_f64() / 16384.0f64,
+        dy.to_f64() / 16384.0f64, dz.to_f64() / 1024.0f64, HITSCAN_MAX_RANGE, shooter, false)
+    if hit.hit_type == HIT_NONE || approx_dist(hit.x - world.actors.pos_x[ai], hit.y - world.actors.pos_y[ai]).to_f64() > dist {
+        return
+    }
+    if hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
+        impact_wall(mut world, hit.wall_idx.to_u64(), shooter, mut cmds)
+    } else if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
+        let ti = hit.sprite_id.index.to_u64()
+        if hit.sprite_id == world.player.sprite_id {
+            cmds.push(WorldCmd.DamagePlayer { dmg: damage, dmg_type: DMG_BULLET, causer: shooter })
+        } else {
+            cmds.push(WorldCmd.DamageActor { target: hit.sprite_id, dmg: damage, dmg_type: DMG_BULLET, causer: shooter })
+        }
+        let xi = world.actors.xspr_idx[ti].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() && world.geo.x_sprites[xi].vector {
+            tr_trigger_sprite(mut world, ti, CMD_SPRITE_IMPACT, shooter, mut cmds)
+        }
+    }
+}
+
+pub fn seq_cb_cultist_shot(mut world: World, shooter: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(shooter) {
+        return
+    }
+    let ai = shooter.index.to_u64()
+    let ang = world.actors.ang[ai].to_i32()
+    let err = (5i32 - world.skill.to_i32()) * 500i32
+    let x = (cos_build(ang) >> 16i32) + world.rng.random2(2i32 * err - 500i32)
+    let y = (sin_build(ang) >> 16i32) + world.rng.random2(2i32 * err - 500i32)
+    let z = world.actors.dude_slope[ai] + world.rng.random2(err)
+    for _pellet in 0u32..8u32 {
+        let dz = z + world.rng.random3(500i32)
+        let dy = y + world.rng.random3(1000i32)
+        let dx = x + world.rng.random3(1000i32)
+        ai_vector(mut world, shooter, dx, dy, dz, HITSCAN_MAX_RANGE, 64i32, mut cmds)
+    }
+    let sfx = SFX_CULTIST_FIRE_1 + if world.rng.chance(32768i32) { 0i32 } else { 1i32 }
+    emit_audio(mut world, sfx, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+}
+
+fn target_near_explosion(world: World, sect: SectorId) -> bool {
+    for i in 0u64..world.actors.len() {
+        if world.actors.alive[i] && world.actors.sect[i] == sect
+            && (world.actors.kind[i] == THING_ARMED_TNT_STICK || world.actors.stat[i] == STAT_EXPLOSION) {
+            return true
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn seq_cb_cultist_throw(mut world: World, shooter: SpriteId) {
+    let ai = shooter.index.to_u64()
+    let target = world.actors.target[ai]
+    if !world.actors.is_live(target) {
+        return
+    }
+    let ti = target.index.to_u64()
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let z = world.actors.pos_z[ai]
+    let dist = approx_dist(world.actors.pos_x[ti] - x, world.actors.pos_y[ti] - y)
+    let speed = ((dist / 540i32) << 23i32) / 120i32
+    let slope = (ai_target_center_z(world, target) - z) / 128i32 - 14500i32
+    let ang = world.actors.ang[ai]
+    let c = cos_build(ang.to_i32())
+    let s = sin_build(ang.to_i32())
+    let vx = (mulscale30(speed, c) + world.actors.vel_x[ai] / 2i32) >> 12i32
+    let vy = (mulscale30(speed, s) + world.actors.vel_y[ai] / 2i32) >> 12i32
+    let vz = ((slope.to_i64() * speed.to_i64()) >> 14i64).to_i32() + world.actors.vel_z[ai] / 2i32
+    let reach = world.actors.clipdist[ai].to_i32() << 2i32
+    let cm = ai_clip(world, ai, mulscale30(reach, c), mulscale30(reach, s), 1u32)
+    let impact = world.rng.chance(0x6000i32) && dist <= 0x1e00i32
+    let fuse = if impact { 65535u16 } else { (30i32 * (1i32 + world.rng.random(2i32))).to_u16() }
+    let kind = if world.skill > 2u8 { THING_ARMED_TNT_BUNDLE } else { THING_ARMED_TNT_STICK }
+    let _id = spawn_thrown_tnt(mut world, kind, cm.x, cm.y, z, vx, vy, vz, ang, cm.sect, shooter, fuse, impact, 455i32)
+}
+
+fn ai_target_eye_height(world: World, target: SpriteId) -> i32 {
+    let ti = target.index.to_u64()
+    if is_dude_kind(world.actors.kind[ti]) { dude_eye_above(world, ti) } else { 0i32 }
+}
+
+pub fn seq_cb_zombie_hack(mut world: World, shooter: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(shooter) {
+        return
+    }
+    let ai = shooter.index.to_u64()
+    let target = world.actors.target[ai]
+    if !world.actors.is_live(target) {
+        return
+    }
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let ang = get_angle(world.actors.target_x[ai] - x, world.actors.target_y[ai] - y)
+    let dz = dude_eye_above(world, ai) - ai_target_eye_height(world, target)
+    emit_audio(mut world, SFX_ZOMBIE_SWIPE, -1i32, x, y, world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+    ai_vector(mut world, shooter, cos_build(ang) >> 16i32, sin_build(ang) >> 16i32, dz, 1024.0f64, 288i32, mut cmds)
+}
+
+pub fn seq_cb_zombie_stand(mut world: World, target: SpriteId) {
+    if world.actors.is_live(target) {
+        let ai = target.index.to_u64()
+        emit_audio(mut world, SFX_ZOMBIE_STAND, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+    }
+}
+
+pub fn seq_cb_bat_bite(mut world: World, assets: SimAssets, shooter: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(shooter) {
+        return
+    }
+    let ai = shooter.index.to_u64()
+    let target = world.actors.target[ai]
+    if !world.actors.is_live(target) {
+        ai_new_state(mut world, assets, ai, AiState.BatSearch, mut cmds)
+        return
+    }
+    let ang = world.actors.ang[ai].to_i32()
+    let dz = ai_target_eye_height(world, target) - dude_eye_above(world, ai)
+    ai_vector(mut world, shooter, cos_build(ang) >> 16i32, sin_build(ang) >> 16i32, dz, 921.0f64, 64i32, mut cmds)
+}
+
+pub fn seq_cb_rat_bite(mut world: World, shooter: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(shooter) {
+        return
+    }
+    let ai = shooter.index.to_u64()
+    let target = world.actors.target[ai]
+    if target != world.player.sprite_id || !world.actors.is_live(target) {
+        return
+    }
+    let ang = world.actors.ang[ai].to_i32()
+    let dz = ai_target_center_z(world, target) - world.actors.pos_z[ai]
+    ai_vector(mut world, shooter, cos_build(ang) >> 16i32, sin_build(ang) >> 16i32, dz, 921.0f64, 64i32, mut cmds)
+}

@@ -1,0 +1,150 @@
+namespace sim
+
+fn ai_clip(world: World, ai: u64, dx: i32, dy: i32, iterations: u32) -> ClipMoveResult {
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let feet = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
+    let radius = clip_low_i32(world.actors.clipdist[ai].to_i32() << 2i32, 64i32)
+    let height = clip_low_i32((world.actors.tile_h[ai].to_i32() * world.actors.yrepeat[ai].to_i32()) << 2i32, 1024i32)
+    clip_move(world, world.actors.pos_x[ai], world.actors.pos_y[ai], feet, dx, dy,
+        world.actors.sect[ai], radius, PLAYER_STEP_UP_Z, height, iterations, id)
+}
+
+fn ai_can_move(world: World, ai: u64, angle: i32, dist: i32) -> bool {
+    let cm = ai_clip(world, ai, mulscale30(dist, cos_build(angle)), mulscale30(dist, sin_build(angle)), 1u32)
+    if cm.hit_type != HIT_NONE {
+        return cm.hit_type == HIT_SPRITE && cm.hit_sprite == world.actors.target[ai]
+    }
+    let si = cm.sect.raw.to_u64()
+    if si >= world.geo.sectors.len() {
+        return false
+    }
+    let sec = world.geo.sectors[si]
+    let xi = sec.extra
+    let depth = false
+    let danger = sec.lotag == 618i16
+    if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+        let xs = world.geo.x_sectors[xi.to_u64()]
+        depth = xs.depth != 0u8 || xs.underwater
+        danger = danger || xs.damage_type > 0u8
+    }
+    let kind = world.actors.kind[ai]
+    if kind == DUDE_BAT {
+        return !depth
+    }
+    let feet = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
+    let drop = scene.get_floor_z_of_slope(world.geo, si, cm.x, cm.y) - feet
+    !danger && !(depth && kind == DUDE_RAT) && (depth || drop <= 0x2000i32)
+}
+
+fn ai_choose_dodge(mut world: World, ai: u64) {
+    let ang = world.actors.ang[ai].to_i32()
+    let dir = if world.rng.chance(32768i32) { 1i32 } else { -1i32 }
+    if !ai_can_move(world, ai, ang - 512i32 * dir, 512i32) {
+        dir = -dir
+        if !ai_can_move(world, ai, ang - 512i32 * dir, 512i32) {
+            dir = 0i32
+        }
+    }
+    world.actors.dodge_dir[ai] = dir.to_i8()
+}
+
+fn ai_choose_direction(mut world: World, ai: u64, goal: i32) {
+    let ang = world.actors.ang[ai].to_i32()
+    let diff = angle_diff(ang, goal)
+    let side = if diff < 0i32 { -341i32 } else { 341i32 }
+    let forward = dmulscale30r(world.actors.vel_x[ai], cos_build(ang), world.actors.vel_y[ai], sin_build(ang))
+    let dist = scale_i32(forward, 15i32, 8192i32)
+    let offsets = [diff, diff / 2i32, -diff / 2i32, side, 0i32, -side]
+    let chosen = ang + 341i32
+    for delta in offsets {
+        if ai_can_move(world, ai, ang + delta, dist) {
+            chosen = ang + delta
+            break
+        }
+    }
+    world.actors.goal_ang[ai] = (chosen & 2047i32).to_i16()
+}
+
+fn ai_accelerate(mut world: World, ai: u64, ang: i32, speed: i32) {
+    world.actors.vel_x[ai] = world.actors.vel_x[ai] + mulscale30(speed, cos_build(ang))
+    world.actors.vel_y[ai] = world.actors.vel_y[ai] + mulscale30(speed, sin_build(ang))
+}
+
+fn ai_move_forward(mut world: World, ai: u64) {
+    let goal = world.actors.goal_ang[ai].to_i32()
+    let error = angle_diff(world.actors.ang[ai].to_i32(), goal)
+    ai_move_turn(mut world, ai, goal)
+    if abs_i32(error) <= 341i32 {
+        let speed = dude_info(world.actors.kind[ai]).fwd_speed
+        ai_accelerate(mut world, ai, world.actors.ang[ai].to_i32(), speed)
+    }
+}
+
+fn ai_move_dodge(mut world: World, ai: u64) {
+    ai_move_turn(mut world, ai, world.actors.goal_ang[ai].to_i32())
+    let dir = world.actors.dodge_dir[ai].to_i32()
+    if dir != 0i32 {
+        let ang = world.actors.ang[ai].to_i32() - dir * 512i32
+        ai_accelerate(mut world, ai, ang, dude_info(world.actors.kind[ai]).side_speed)
+    }
+}
+
+fn ai_integrate(mut world: World, ai: u64, mut cmds: Vec<WorldCmd>) {
+    let old = world.actors.sect[ai]
+    let drag = if is_sector_underwater(world, old.raw.to_u64()) { 5376i32 } else { 128i32 }
+    let vx = world.actors.vel_x[ai]
+    let vy = world.actors.vel_y[ai]
+    let vz = world.actors.vel_z[ai]
+    if vx == 0i32 && vy == 0i32 && vz == 0i32 && (world.actors.flags[ai] & PHYS_FALLING) == 0u8 {
+        return
+    }
+    vx = vx - mulscale16(vx, drag)
+    vy = vy - mulscale16(vy, drag)
+    vz = vz - mulscale16(vz, drag)
+    let cm = ai_clip(world, ai, vx >> 12i32, vy >> 12i32, 3u32)
+    world.actors.pos_x[ai] = cm.x
+    world.actors.pos_y[ai] = cm.y
+    world.actors.sect[ai] = cm.sect
+    let si = cm.sect.raw.to_u64()
+    let water = is_sector_underwater(world, si)
+    world.actors.medium[ai] = if water { MEDIUM_WATER } else { MEDIUM_NORMAL }
+    let floor = scene.get_floor_z_of_slope(world.geo, si, cm.x, cm.y)
+    let ceiling = scene.get_ceil_z_of_slope(world.geo, si, cm.x, cm.y)
+    let z = world.actors.pos_z[ai] + (vz >> 8i32)
+    if world.actors.kind[ai] == DUDE_BAT {
+        z = clip_range_i32(z, ceiling + 1024i32, floor - 1024i32)
+    } else {
+        let offset = sprite_bottom_offset_z(world, ai)
+        let height = (world.actors.tile_h[ai].to_i32() * world.actors.yrepeat[ai].to_i32()) << 2i32
+        if !water && z + offset < floor {
+            z = z + 455i32
+            vz = vz + 58254i32
+            world.actors.flags[ai] = world.actors.flags[ai] | PHYS_FALLING
+        }
+        if z + offset >= floor {
+            z = floor - offset
+            vz = 0i32
+            world.actors.flags[ai] = world.actors.flags[ai] & (255u8 ^ PHYS_FALLING)
+        } else if z + offset - height < ceiling && vz < 0i32 {
+            z = ceiling + height - offset
+            vz = 0i32
+        }
+    }
+    world.actors.pos_z[ai] = z
+    let height_above = clip_low_i32((floor - z - sprite_bottom_offset_z(world, ai)) >> 8i32, 0i32)
+    if !water && height_above < 256i32 {
+        let friction = 0x2a00i32 - mulscale8(0x2a00i32, height_above)
+        vx = vx - mulscale16(vx, friction)
+        vy = vy - mulscale16(vy, friction)
+        if approx_dist(vx, vy) < 4096i32 {
+            vx = 0i32
+            vy = 0i32
+        }
+    }
+    world.actors.vel_x[ai] = vx
+    world.actors.vel_y[ai] = vy
+    world.actors.vel_z[ai] = vz
+    if old != cm.sect || cm.hit_type != HIT_NONE {
+        actor_cross_triggers(mut world, ai, old, cm, mut cmds)
+    }
+}

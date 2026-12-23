@@ -1,0 +1,194 @@
+namespace sim
+
+test "parity queued weapon input survives the attack and firing the last flare selects a loaded weapon" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let w = make_box_world(-32768i32, 0i32)
+        w.player.has_weapon[WPN_FLARE.to_u64()] = true
+        w.player.ammo[AMMO_FLARES] = 1i32
+        sim_tick(mut w, a, make_input(INPUT_FIRE))
+        assert w.player.weapon_timer > 4i32
+        sim_tick(mut w, a, make_input(2u32 << INPUT_WPN_SLOT_SHIFT))
+        run_ticks(mut w, a, 60u32)
+        assert w.player.cur_weapon == WPN_FLARE
+        w.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
+        w.player.ammo[AMMO_SHELLS] = 2i32
+        sim_tick(mut w, a, make_input(INPUT_FIRE))
+        run_ticks(mut w, a, 60u32)
+        assert w.player.ammo[AMMO_FLARES] == 0i32 && w.player.cur_weapon == WPN_SHOTGUN
+        w.player.cur_weapon = WPN_REMOTE
+        w.player.weapon_state = 11i8
+        run_ticks(mut w, a, 60u32)
+        assert w.player.cur_weapon == WPN_REMOTE
+    }
+}
+
+test "parity death lets the active QAV expire" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let w = make_box_world(-32768i32, 0i32)
+        sim_tick(mut w, a, make_input(INPUT_FIRE))
+        let tm = w.player.weapon_timer
+        assert tm > 4i32
+        apply_damage_player(mut w, 10000i32)
+        run_ticks(mut w, a, 1u32)
+        assert w.player.dead && w.player.weapon_timer == tm - 4i32
+        run_ticks(mut w, a, 90u32)
+        let out: Vec<QavQuad> = Vec.new()
+        build_qav_quads(w, a, mut out)
+        assert w.player.weapon_timer == 0i32 && out.len() == 0u64
+    }
+}
+
+test "parity spray fuse detonates in hand and carries to thrown and dropped cans" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        for action in 0u32..3u32 {
+            let w = make_box_world(-32768i32, 0i32)
+            w.player.has_weapon[WPN_SPRAY.to_u64()] = true
+            w.player.ammo[AMMO_SPRAY] = 480i32
+            sim_tick(mut w, a, make_input(7u32 << INPUT_WPN_SLOT_SHIFT))
+            run_ticks(mut w, a, 60u32)
+            assert w.player.cur_weapon == WPN_SPRAY
+            sim_tick(mut w, a, make_input(INPUT_ALT_FIRE))
+            run_ticks(mut w, a, 5u32)
+            if action == 0u32 {
+                run_ticks(mut w, a, 180u32)
+                assert w.player.hp < PLAYER_START_HP
+            } else {
+                let cmds: Vec<WorldCmd> = Vec.new()
+                if action == 2u32 {
+                    step_weapons(mut w, a, make_input(INPUT_FIRE), mut cmds)
+                }
+                let fuse = (w.player.weapon_timer - 1i32) / 4i32
+                let bits = if action == 1u32 { INPUT_ALT_FIRE } else { 0u32 }
+                step_weapons(mut w, a, make_input(bits), mut cmds)
+                for _tick in 0u32..24u32 {
+                    step_weapons(mut w, a, SimInput.empty(), mut cmds)
+                }
+                let found = false
+                for ai in 0u64..w.actors.len() {
+                    if w.actors.alive[ai] && w.actors.kind[ai] == THING_ARMED_SPRAY {
+                        assert w.actors.timer[ai].to_i32() == fuse
+                        assert ((w.actors.flags[ai] & THING_FLAG_IMPACT) != 0u8) == (action == 2u32)
+                        found = true
+                    }
+                }
+                assert found
+            }
+            assert w.player.ammo[AMMO_SPRAY] == 192i32
+        }
+    }
+}
+
+test "parity QAV sound-only frames play once, honor priority, and stop matching sounds" {
+    let w = make_box_world(-32768i32, 0i32)
+    let q = make_synth_qav(8i32, [-1i32, 0i32], [])
+    q.frames[0].sound.sound = 455i32
+    q.frames[0].sound.priority = 3u8
+    q.frames[1].sound.snd_flags = 1u8
+    q.frames[1].sound.priority = 3u8
+    let cmds: Vec<WorldCmd> = Vec.new()
+    assert qav_play(mut w, q, -4i32, 0i32, CB_NONE, mut cmds) == 0u32
+    let _t1 = qav_play(mut w, q, 0i32, 4i32, CB_NONE, mut cmds)
+    let _t2 = qav_play(mut w, q, 4i32, 8i32, CB_NONE, mut cmds)
+    apply_commands(mut w, cmds)
+    assert w.pending_audio.len() == 2u64
+    assert w.pending_audio[0].sfx_id == 455i32 && w.pending_audio[0].chan_id == 19i32
+    assert w.pending_audio[1].sfx_id == 455i32 && w.pending_audio[1].flags == AUDIO_FLAG_STOP_SOUND
+}
+
+test "parity casing ejection on retail shotgun reload and akimbo Tommy fire" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let w = make_box_world(-32768i32, 0i32)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        w.player.cur_weapon = WPN_SHOTGUN
+        w.player.weapon_state = 1i8
+        w.player.ammo[AMMO_SHELLS] = 4i32
+        for _tick in 0u32..45u32 {
+            step_weapons(mut w, a, SimInput.empty(), mut cmds)
+        }
+        w.player.ammo[AMMO_BULLETS] = 4i32
+        let _shot = dispatch_extra_qav_callback(mut w, a, CB_TOMMY_AKIMBO_FIRE, 2i32, mut cmds)
+        let shells = 0i32
+        let brass = 0i32
+        for ai in 0u64..w.actors.len() {
+            let seq = w.actors.seq_id[ai]
+            if seq >= 62i16 && seq <= 64i16 { brass = brass + 1i32 }
+            if seq >= 65i16 && seq <= 67i16 { shells = shells + 1i32 }
+        }
+        assert shells == 2i32 && brass == 2i32
+    }
+}
+
+test "parity auto-aim eligibility, mode, lead and interpolation" {
+    let w = make_box_world(-32768i32, 0i32)
+    let id = spawn_test_cultist(mut w, 1500i32, 600i32, -11000i32, 640i32)
+    let ai = id.index.to_u64()
+    w.player.cur_weapon = WPN_SHOTGUN
+    update_weapon_aim(mut w, 1u32)
+    assert w.player.aim_side == 0i32
+    w.actors.flags[ai] = HITAG_AUTO_AIM
+    update_weapon_aim(mut w, 2u32)
+    assert w.player.aim_side > 0i32
+    let side = w.player.aim_side
+    w.player.cur_weapon = WPN_FLARE
+    update_weapon_aim(mut w, 2u32)
+    assert w.player.aim_side == 0i32
+    update_weapon_aim(mut w, 1u32)
+    assert w.player.aim_side > 0i32 && w.player.aim_side < side
+    let still = w.player.aim_side
+    update_weapon_aim(mut w, 0u32)
+    w.actors.vel_y[ai] = 102400i32
+    update_weapon_aim(mut w, 1u32)
+    assert w.player.aim_side > still
+    update_weapon_aim(mut w, 0u32)
+    assert w.player.aim_side == 0i32 && w.player.aim_slope == 0i32
+}
+
+test "parity Tommy hits beyond 12000 and pitchfork treats props as non-players" {
+    let w = make_box_world(-65536i32, 0i32)
+    let a = SimAssets.empty()
+    w.geo.walls[1].x = 18000i32
+    w.geo.walls[2].x = 18000i32
+    let z = w.player.z - player_weapon_above(w.player.posture)
+    let target = spawn_test_cultist(mut w, 14000i32, 512i32, z, 640i32)
+    let i = target.index.to_u64()
+    w.actors.tile_w[i] = 800u16
+    w.actors.tile_h[i] = 256u16
+    let cmds: Vec<WorldCmd> = Vec.new()
+    w.player.ammo[AMMO_BULLETS] = 2i32
+    fire_tommy_callback(mut w, a, false, mut cmds)
+    let bullet = false
+    for c in cmds {
+        match c {
+            .DamageActor { target: victim, dmg, .. } => {
+                assert victim == target && dmg == 192i32
+                bullet = true
+            }
+            _ => {}
+        }
+    }
+    assert bullet
+    cmds.clear()
+    w.actors.pos_x[i] = 1100i32
+    w.actors.stat[i] = STAT_THING
+    w.actors.kind[i] = THING_TNT_BARREL
+    fire_pitchfork_callback(mut w, mut cmds)
+    let tines = 0i32
+    for c in cmds {
+        match c {
+            .DamageActor { dmg, .. } => {
+                assert dmg == 136i32
+                tines = tines + 1i32
+            }
+            _ => {}
+        }
+    }
+    assert tines == 4i32
+}

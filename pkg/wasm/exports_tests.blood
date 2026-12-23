@@ -448,7 +448,7 @@ test "b2 phase 2 sim exports real E1M1 lifecycle, weapons, sprites, dirty overfl
         let start_z = read_f32_le_buf(hud.view_of(), 52u64)
         assert(read_i32_le_buf(hud.view_of(), 0u64) == 100i32)
         assert(read_i32_le_buf(hud.view_of(), 20u64) == 1i32)
-        assert(read_u32_le_buf(hud.view_of(), 36u64) == 22u32)
+        assert(read_u32_le_buf(hud.view_of(), 36u64) == 29u32)
         assert(read_i32_le_buf(hud.view_of(), 64u64) == 0i32)
         assert(read_i32_le_buf(hud.view_of(), 68u64) == 0i32)
         assert(read_i32_le_buf(hud.view_of(), 72u64) == 0i32)

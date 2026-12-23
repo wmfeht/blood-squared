@@ -1,0 +1,188 @@
+namespace sim
+
+test "regular flares burn and deal bullet damage immediately with attachment set by the tile surface" {
+    for flesh in [false, true] {
+        let w = make_box_world(-65536i32, 0i32)
+        let target = spawn_test_cultist(mut w, 768i32, 512i32, -8192i32, 1600i32)
+        let ti = target.index.to_u64()
+        w.actors.picnum[ti] = 0i16
+        w.surf_type.push(if flesh { 4u8 } else { 2u8 })
+        let f = spawn_flare_actor(mut w, 512i32, 512i32, -8192i32, 768i32, 0i32, 0i32, 0i16, w.player.sect, w.player.sprite_id)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        step_projectiles(mut w, mut cmds)
+        let bullet = false
+        for c in cmds {
+            match c {
+                .DamageActor { target: victim, dmg_type, .. } => {
+                    assert victim == target && dmg_type == DMG_BULLET
+                    bullet = true
+                }
+                _ => {}
+            }
+        }
+        assert bullet
+        apply_commands(mut w, cmds)
+        assert w.actors.is_live(f) == flesh
+        assert w.actors.burn_time[ti] == 960u16
+        assert w.player.hp == PLAYER_START_HP
+    }
+}
+
+test "alt flare splits once after thirty tics with inherited forward velocity and alternating spread" {
+    let w = make_box_world(-65536i32, 0i32)
+    w.geo.walls[1].x = 30000i32
+    w.geo.walls[2].x = 30000i32
+    let f = spawn_flare_alt_actor(mut w, 512i32, 1024i32, -32768i32, 597i32, 0i32, 0i32, 0i16, w.player.sect, w.player.sprite_id)
+    let a = SimAssets.empty()
+    run_ticks(mut w, a, 7u32)
+    let spare = spawn_test_cultist(mut w, 768i32, 512i32, -8192i32, 1600i32)
+    assert w.actors.despawn(spare)
+    assert w.actors.is_live(f)
+    sim_tick(mut w, a, SimInput.empty())
+    assert !w.actors.is_live(f)
+    let children = 0u32
+    let straight_up = false
+    let oblique = false
+    for i in 0u64..w.actors.len() {
+        if w.actors.alive[i] && w.actors.stat[i] == STAT_PROJECTILE {
+            assert w.actors.kind[i] == MISSILE_FLARE_ALT
+            assert w.actors.owner[i] == w.player.sprite_id
+            assert w.actors.clipdist[i] == 2u8 && w.actors.timer[i] == 240u16
+            assert w.actors.vel_x[i] == 597i32
+            if w.actors.vel_z[i] < -1300i32 { straight_up = true }
+            if w.actors.vel_y[i] > 28i32 && w.actors.vel_y[i] < 33i32 { oblique = true }
+            children = children + 1u32
+        }
+    }
+    assert straight_up && oblique && children == 8u32
+}
+
+test "napalm floor bursts split even and odd charges and terminate at one" {
+    for charges in [1u16, 5u16, 12u16] {
+        let w = make_box_world(-65536i32, 0i32)
+        let id = spawn_napalm_ball_actor(mut w, 1200i32, 512i32, 0i32, 0i32, 0i32, 0i32, 0i16, w.player.sect, w.player.sprite_id, charges)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        let spare = spawn_test_cultist(mut w, 768i32, 512i32, -8192i32, 1600i32)
+        assert w.actors.despawn(spare)
+        step_armed_things(mut w, mut cmds)
+        apply_commands(mut w, cmds)
+        assert !w.actors.is_live(id)
+        assert w.player.hp < PLAYER_START_HP
+        assert w.actors.burn_time[w.player.sprite_id.index.to_u64()] == 120u16
+        let children = 0u32
+        let sum = 0i32
+        for i in 0u64..w.actors.len() {
+            if w.actors.alive[i] && w.actors.kind[i] == THING_NAPALM_BALL {
+                assert w.actors.pos_z[i] == 0i32 && w.actors.vel_z[i] < 0i32
+                assert w.actors.owner[i] == w.player.sprite_id
+                assert abs_i32(w.actors.ai_timer[i] * 2i32 - charges.to_i32()) <= 1i32
+                children = children + 1u32
+                sum = sum + w.actors.ai_timer[i]
+            }
+        }
+        if charges > 1u16 {
+            assert children == 2u32 && sum == charges.to_i32()
+        } else {
+            assert children == 0u32
+        }
+    }
+}
+
+test "retail napalm sequence leaves moving fire trails" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let w = make_box_world(-65536i32, 0i32)
+        let cmds: Vec<WorldCmd> = Vec.new()
+        cmds.push(WorldCmd.SpawnMissile {
+            kind: MISSILE_FIREBALL_NAPALM, x: 512i32, y: 512i32, z: -8192i32,
+            vx: 32i32, vy: 0i32, vz: -64i32, ang: 0i16, sect: w.player.sect, owner: w.player.sprite_id,
+        })
+        apply_commands_assets(mut w, a, cmds)
+        assert has_audio_sfx(w, 441i32)
+        for _ in 0u64..12u64 {
+            cmds.clear()
+            step_seq_actors(mut w, a, mut cmds)
+            apply_commands_assets(mut w, a, cmds)
+        }
+        let trails = 0i32
+        for i in 0u64..w.actors.len() {
+            if w.actors.seq_id[i] == SEQ_NAPALM_TRAIL {
+                assert w.actors.stat[i] == STAT_FX
+                assert w.actors.vel_x[i] == 131072i32 && w.actors.vel_z[i] == -16384i32
+                trails = trails + 1i32
+            }
+        }
+        assert trails > 0i32
+    }
+}
+
+test "shot moves from the muzzle on the firing step and a near wall stops it" {
+    for blocked in [false, true] {
+        let w = make_box_world(-65536i32, 0i32)
+        if blocked {
+            w.geo.walls[1].x = 768i32
+            w.geo.walls[2].x = 768i32
+        }
+        w.player.weapon_qav = QAV_FLARE_FIRE
+        w.player.weapon_timer = 4i32
+        w.player.qav_callback = CB_FLARE_FIRE
+        w.player.ammo[AMMO_FLARES] = 2i32
+        let a = SimAssets.empty()
+        a.qavs[QAV_FLARE_FIRE.to_u64()] = .Some(make_synth_qav(4i32, [0i32, 1i32], []))
+        sim_tick(mut w, a, SimInput.empty())
+        assert w.player.ammo[AMMO_FLARES] == 1i32
+        let found = false
+        for i in 0u64..w.actors.len() {
+            if w.actors.alive[i] && w.actors.kind[i] == MISSILE_FLARE_REGULAR {
+                assert w.actors.pos_x[i] == 512i32 + (48i32 + 32i32) * 4i32 + FLARE_VEL_PER_TICK
+                found = true
+            }
+        }
+        assert found != blocked
+    }
+}
+
+test "lethal hitscan suppresses an enemy sequence strike due this step" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let a = SimAssets.from_rff(loaded.1)?
+        let sid = SEQ_ZOMBIE_BASE + 6i16
+        let n = seq_lut_index(a.seq_assets, sid).to_u64()
+        a.seq_assets.seqs[n].frames[1].trigger = true
+        a.qavs[QAV_FORK_FIRE.to_u64()] = .Some(make_synth_qav(4i32, [1i32], []))
+        for shoot in [false, true] {
+            let w = contact_rooms()
+            let z = ai_fixture(mut w, DUDE_ZOMBIE_AXE)
+            let i = z.index.to_u64()
+            let cmds: Vec<WorldCmd> = Vec.new()
+            ai_set_target_sprite(mut w, i, w.player.sprite_id)
+            seq_spawn(mut w, a, i, sid, SeqCallback.ZombieHack, mut cmds)
+            w.actors.seq_timer[i] = 0u16
+            w.actors.hp[i] = 16i32
+            w.actors.tile_w[i] = 256u16
+            w.actors.tile_h[i] = 256u16
+            w.actors.cstat[i] = CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_YCENTER
+            let bits = if shoot { INPUT_FIRE } else { 0u32 }
+            sim_tick(mut w, a, make_input(bits))
+            if shoot {
+                assert w.actors.hp[i] == 0i32 && w.player.hp == PLAYER_START_HP
+            } else {
+                assert w.player.hp < PLAYER_START_HP
+            }
+        }
+    }
+}
+
+test "Watcom random stream follows the map seed and consumes zero-range draws" {
+    let r = Rng { state: 1u32 }
+    assert r.next_u32() == 16838u32
+    assert r.next_u32() == 5758u32
+    assert r.random2(0i32) == 0i32
+    assert r.next_u32() == 17515u32
+    let w = make_box_world(-65536i32, 0i32)
+    let m = move w.geo
+    m.crc = 1u32
+    let seeded = World.from_map(move m)
+    assert seeded.rng.next_u32() == 16838u32
+}

@@ -1,0 +1,119 @@
+namespace sim
+
+const FLARE_BURST_STEPS: u16 = 8u16
+const FLARE_CHILD_STEPS: u16 = 240u16
+
+fn flare_burst(mut world: World, id: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let i = id.index.to_u64()
+    let vx = world.actors.vel_x[i]
+    let vy = world.actors.vel_y[i]
+    let ang = get_angle(vx, vy)
+    for k in 0i32..8i32 {
+        let phase = k << 8i32
+        let lateral = dmulscale30r(0x55555i32, sin_build(phase), 0i32, 0i32) >> (k & 1i32)
+        let vert = dmulscale30r(0x55555i32, -cos_build(phase), 0i32, 0i32) >> (k & 1i32)
+        let dx = dmulscale30r(lateral, -sin_build(ang), 0i32, 0i32)
+        let dy = dmulscale30r(lateral, cos_build(ang), 0i32, 0i32)
+        let child = world.actors.spawn(
+            world.actors.pos_x[i], world.actors.pos_y[i], world.actors.pos_z[i], ang.to_i16(),
+            world.actors.sect[i], STAT_PROJECTILE, MISSILE_FLARE_ALT, FLARE_PICNUM, 0u16,
+            -128i8, 0u8, 2u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32,
+        )
+        let j = child.index.to_u64()
+        world.actors.vel_x[j] = vx + (dx >> 12i32)
+        world.actors.vel_y[j] = vy + (dy >> 12i32)
+        world.actors.vel_z[j] = world.actors.vel_z[i] + (vert >> 8i32)
+        world.actors.owner[j] = world.actors.owner[i]
+        world.actors.timer[j] = FLARE_CHILD_STEPS
+    }
+    cmds.push(WorldCmd.DespawnActor { target: id })
+}
+
+fn flare_impact(mut world: World, ai: u64, target: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    let ti = target.index.to_u64()
+    let st = world.actors.stat[ti]
+    let kind = world.actors.kind[ti]
+    if st != STAT_DUDE && st != STAT_THING {
+        return false
+    }
+    let burnable = if st == STAT_THING {
+        thing_info(kind).dmg_control[DMG_BURN.to_u64()] != 0i32
+    } else {
+        kind == DUDE_PLAYER1 || dude_info(kind).start_damage[DMG_BURN.to_u64()] != 0i32
+    }
+    let owner = world.actors.owner[ai]
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let z = world.actors.pos_z[ai]
+    if burnable {
+        let cap = if st == STAT_DUDE { 2400i32 } else { 1200i32 }
+        world.actors.burn_time[ti] = clip_high_i32(world.actors.burn_time[ti].to_i32() + 480i32, cap).to_u16()
+        world.actors.burn_source[ti] = owner
+        act_radius_damage_in_sector(mut world, owner, x, y, z, world.actors.sect[ai], 256i32, DMG_BULLET, 20i32, 10i32, 480u16, false, mut cmds)
+    } else {
+        let dmg = (20i32 + world.rng.random(10i32)) << 4i32
+        cmds.push(WorldCmd.DamageActor { target: target, dmg: dmg, dmg_type: DMG_BULLET, causer: owner })
+    }
+    let pic = world.actors.picnum[ti]
+    let flesh = if pic >= 0i16 && pic.to_u64() < world.surf_type.len() {
+        world.surf_type[pic.to_u64()] == 4u8
+    } else {
+        st == STAT_DUDE
+    }
+    if flesh {
+        stick_flare_to_actor(mut world, ai, target, x, y, z)
+    }
+    flesh
+}
+
+@overflow(wrap)
+fn napalm_trail(mut world: World, assets: SimAssets, i: u64, mut cmds: Vec<WorldCmd>) {
+    if !assets.seq_assets.has_seq(SEQ_NAPALM_TRAIL) { return }
+    let missile = world.actors.stat[i] == STAT_PROJECTILE
+    let vz = if missile { world.actors.vel_z[i] << 8i32 } else { world.actors.vel_z[i] }
+    let id = fx_spawn(
+        mut world, world.actors.sect[i], world.actors.pos_x[i], world.actors.pos_y[i], world.actors.pos_z[i],
+        world.actors.vel_x[i] << 12i32, world.actors.vel_y[i] << 12i32, vz,
+        0i16, 0u8, 0u8, 0i8, 0u8, 0u16, 0u16, false,
+    )
+    if world.actors.is_live(id) {
+        let j = id.index.to_u64()
+        world.actors.kind[j] = 12i16
+        seq_spawn(mut world, assets, j, SEQ_NAPALM_TRAIL, SeqCallback.None, mut cmds)
+    }
+}
+
+fn napalm_floor_impact(mut world: World, id: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let i = id.index.to_u64()
+    let x = world.actors.pos_x[i]
+    let y = world.actors.pos_y[i]
+    let z = world.actors.pos_z[i]
+    let sector = world.actors.sect[i]
+    let owner = world.actors.owner[i]
+    let charges = world.actors.ai_timer[i]
+    world.actors.stat[i] = STAT_DECORATION
+    world.actors.flags[i] = 0u8
+    world.actors.cstat[i] = 0u16
+    if world.rng.chance(0x8000i32) {
+        world.actors.cstat[i] = CSTAT_SPR_XFLIP
+    }
+    cmds.push(WorldCmd.StartSequence { target: id, seq: 9i16 })
+    emit_audio(mut world, 303i32, sprite_channel(i, 24i32), x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+    act_radius_damage_in_sector(mut world, owner, x, y, z, sector, 2048i32, DMG_EXPLODE, 0i32, 60i32, 120u16, true, mut cmds)
+    if charges <= 1i32 {
+        return
+    }
+    gib_sprite(mut world, x, y, z, sector, GIB_FIRE_SPARK)
+    let first = charges >> 1i32
+    for k in 0u8..2u8 {
+        let amount = if k == 0u8 { first } else { charges - first }
+        let speed = world.rng.random(0x33333i32) + 0x33333i32
+        let a = (world.actors.ang[i].to_i32() + world.rng.random2(0x71i32)) & 2047i32
+        let vx = dmulscale30r(speed, cos_build(a), 0i32, 0i32) >> 12i32
+        let vy = dmulscale30r(speed, sin_build(a), 0i32, 0i32) >> 12i32
+        let vz = ((speed.to_i64() * -0x93d0i64) >> 14i64).to_i32()
+        let child = spawn_napalm_ball_actor(mut world, x, y, z, vx, vy, vz, a.to_i16(), sector, owner, amount.to_u16())
+        world.actors.burn_time[child.index.to_u64()] = 0u16
+        cmds.push(WorldCmd.StartSequence { target: child, seq: SEQ_NAPALM_FIRE })
+    }
+}

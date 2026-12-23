@@ -27,7 +27,7 @@ const THROW_CHARGE_STEP: i32 = 1092i32
 const THROW_CHARGE_MAX: i32 = 65536i32
 const SPRAY_THROW_AMMO: i32 = 288i32
 const TNT_DEFAULT_FUSE_TICKS: u16 = 90u16
-const SPRAY_DEFAULT_FUSE_TICKS: u16 = 60u16
+const CB_SPRAY_BOOM: i32 = 26i32
 
 pub fn weapon_ammo_slot(wpn: u8) -> i8 {
     if wpn == WPN_FLARE {
@@ -305,7 +305,7 @@ pub fn fire_flare_ext_callback(mut world: World, lateral_offset: i32, alt: bool,
     })
 }
 
-fn fire_single_tommy_ray(mut world: World, lateral_offset: i32, dx: f64, dy: f64, dz: f64, dmg: i32, spread_xy: i32, spread_z: i32, max_dist: f64, mut cmds: Vec<WorldCmd>) {
+fn fire_single_tommy_ray(mut world: World, assets: SimAssets, lateral_offset: i32, dx: f64, dy: f64, dz: f64, dmg: i32, spread_xy: i32, spread_z: i32, mut cmds: Vec<WorldCmd>) {
     let pos = perp_offset_pos(world, lateral_offset)
     let r1 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
     let r2 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
@@ -319,14 +319,17 @@ fn fire_single_tommy_ray(mut world: World, lateral_offset: i32, dx: f64, dy: f64
         dx + r1,
         dy + r2,
         dz + r3,
-        max_dist,
+        HITSCAN_MAX_RANGE,
         world.player.sprite_id,
         false,
     )
-    handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, false, mut cmds)
+    handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, mut cmds)
+    let offset = if lateral_offset == 0i32 { -15i32 } else if lateral_offset < 0i32 { -140i32 } else { 140i32 }
+    let speed = if lateral_offset > 0i32 { 45i32 } else { -45i32 }
+    eject_casing(mut world, assets, false, offset, speed, mut cmds)
 }
 
-pub fn fire_tommy_callback(mut world: World, akimbo: bool, mut cmds: Vec<WorldCmd>) {
+pub fn fire_tommy_callback(mut world: World, assets: SimAssets, akimbo: bool, mut cmds: Vec<WorldCmd>) {
     let cost = if akimbo && world.player.ammo[AMMO_BULLETS] >= 2i32 { 2i32 } else { 1i32 }
     if world.player.ammo[AMMO_BULLETS] <= 0i32 {
         return
@@ -344,24 +347,24 @@ pub fn fire_tommy_callback(mut world: World, akimbo: bool, mut cmds: Vec<WorldCm
         pitch_q16: 0i32,
     })
     if cost == 2i32 {
-        fire_single_tommy_ray(mut world, -120i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, 12288.0f64, mut cmds)
-        fire_single_tommy_ray(mut world, 120i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, 12288.0f64, mut cmds)
+        fire_single_tommy_ray(mut world, assets, -120i32, dir.0, dir.1, dir.2, 12i32 << 4i32, 1200i32, 400i32, mut cmds)
+        fire_single_tommy_ray(mut world, assets, 120i32, dir.0, dir.1, dir.2, 12i32 << 4i32, 1200i32, 400i32, mut cmds)
     } else {
-        fire_single_tommy_ray(mut world, 0i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, 12288.0f64, mut cmds)
+        fire_single_tommy_ray(mut world, assets, 0i32, dir.0, dir.1, dir.2, 12i32 << 4i32, 1200i32, 400i32, mut cmds)
     }
     world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - cost, 0i32)
 }
 
-pub fn fire_tommy_spread_callback(mut world: World, cb_id: i32, mut cmds: Vec<WorldCmd>) {
+pub fn fire_tommy_spread_callback(mut world: World, assets: SimAssets, cb_id: i32, mut cmds: Vec<WorldCmd>) {
     if world.player.ammo[AMMO_BULLETS] <= 0i32 {
         return
     }
     let trig = clip_range_i32(cb_id, 1i32, 14i32)
     let sweep = (112i32 * (trig - 1i32)) / 14i32 - 56i32
-    let ang = (world.player.ang + sweep) & 2047i32
+    let ang = (world.player.ang + get_angle(world.player.aim_forward, world.player.aim_side) + sweep) & 2047i32
     let dx = cos_build(ang).to_f64() / 1073741824.0f64
     let dy = sin_build(ang).to_f64() / 1073741824.0f64
-    let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
+    let dz = aim_dir_from_player(world).2
     let wpn_z = world.player.z - player_weapon_above(world.player.posture)
     cmds.push(WorldCmd.PlaySfx {
         sfx_id: SFX_TOMMY_FIRE,
@@ -375,11 +378,11 @@ pub fn fire_tommy_spread_callback(mut world: World, cb_id: i32, mut cmds: Vec<Wo
     })
     let use_akimbo = world.player.two_guns_timer > 0i32 && world.player.ammo[AMMO_BULLETS] >= 2i32
     if use_akimbo {
-        fire_single_tommy_ray(mut world, -120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, 20480.0f64, mut cmds)
-        fire_single_tommy_ray(mut world, 120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, 20480.0f64, mut cmds)
+        fire_single_tommy_ray(mut world, assets, -120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
+        fire_single_tommy_ray(mut world, assets, 120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
         world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - 2i32, 0i32)
     } else {
-        fire_single_tommy_ray(mut world, 0i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, 20480.0f64, mut cmds)
+        fire_single_tommy_ray(mut world, assets, 0i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
         world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - 1i32, 0i32)
     }
 }
@@ -443,7 +446,7 @@ pub fn alt_fire_napalm_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
     world.player.ammo[AMMO_GASOLINE] = avail - charges
     let v = launch_vel_from_power(world, 0x8000i32, -4730i32)
     let wpn_z = world.player.z - player_weapon_above(world.player.posture)
-    let _id = spawn_napalm_ball_actor(
+    let ball = spawn_napalm_ball_actor(
         mut world,
         world.player.x,
         world.player.y,
@@ -456,6 +459,7 @@ pub fn alt_fire_napalm_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
         world.player.sprite_id,
         charges.to_u16(),
     )
+    cmds.push(WorldCmd.StartSequence { target: ball, seq: SEQ_NAPALM_BALL })
     cmds.push(WorldCmd.PlaySfx {
         sfx_id: SFX_NAPALM_FIRE,
         chan_id: 2i32,
@@ -484,7 +488,7 @@ pub fn fire_spray_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
         x: world.player.x,
         y: world.player.y,
         z: wpn_z,
-        flags: AUDIO_FLAG_3D,
+        flags: if world.player.ammo[AMMO_SPRAY] > 0i32 { AUDIO_FLAG_3D | AUDIO_FLAG_KEEP_SOUND } else { AUDIO_FLAG_STOP_SOUND },
         vol: 255u8,
         pitch_q16: 0i32,
     })
@@ -512,11 +516,11 @@ pub fn dispatch_extra_qav_callback(mut world: World, assets: SimAssets, cb_kind:
         let ofs = if cb_id == 3i32 { 120i32 } else if cb_id == 2i32 { -120i32 } else { 0i32 }
         fire_flare_ext_callback(mut world, ofs, true, mut cmds)
     } else if cb_kind == CB_TOMMY_FIRE {
-        fire_tommy_callback(mut world, false, mut cmds)
+        fire_tommy_callback(mut world, assets, false, mut cmds)
     } else if cb_kind == CB_TOMMY_AKIMBO_FIRE {
-        fire_tommy_callback(mut world, true, mut cmds)
+        fire_tommy_callback(mut world, assets, true, mut cmds)
     } else if cb_kind == CB_TOMMY_ALT {
-        fire_tommy_spread_callback(mut world, cb_id, mut cmds)
+        fire_tommy_spread_callback(mut world, assets, cb_id, mut cmds)
     } else if cb_kind == CB_NAPALM_FIRE {
         fire_napalm_callback(mut world, 0i32, mut cmds)
     } else if cb_kind == CB_NAPALM_AKIMBO_FIRE {
@@ -526,7 +530,7 @@ pub fn dispatch_extra_qav_callback(mut world: World, assets: SimAssets, cb_kind:
         alt_fire_napalm_callback(mut world, mut cmds)
     } else if cb_kind == CB_SPRAY_FIRE {
         fire_spray_callback(mut world, mut cmds)
-    } else if cb_kind == CB_SPRAY_THROW || cb_kind == CB_SPRAY_DROP {
+    } else if cb_kind == CB_SPRAY_THROW || cb_kind == CB_SPRAY_DROP || cb_kind == CB_SPRAY_BOOM {
         if world.player.ammo[AMMO_SPRAY] <= 0i32 {
             world.player.throw_power = 0i32
             return true
@@ -535,10 +539,21 @@ pub fn dispatch_extra_qav_callback(mut world: World, assets: SimAssets, cb_kind:
         let tp = if use_throw { world.player.throw_power } else { 0i32 }
         let v = if use_throw { launch_vel_from_power(world, tp, -9460i32) } else { (0i32, 0i32, 0i32) }
         let wpn_z = world.player.z - player_weapon_above(world.player.posture)
-        let _id = spawn_armed_spray_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id, SPRAY_DEFAULT_FUSE_TICKS)
+        let fuse = if cb_kind == CB_SPRAY_BOOM { 0u16 } else { world.player.spray_fuse }
+        let id = spawn_armed_spray_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id, fuse, use_throw)
+        world.player.spray_fuse = 0u16
         world.player.ammo[AMMO_SPRAY] = clip_low_i32(world.player.ammo[AMMO_SPRAY] - SPRAY_THROW_AMMO, 0i32)
         world.player.throw_power = 0i32
-        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_SPRAY_FIRE, chan_id: -1i32, x: 0i32, y: 0i32, z: 0i32, flags: AUDIO_FLAG_STOP_SOUND, vol: 0u8, pitch_q16: 0i32 })
+        if use_throw {
+            cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+            cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_SPRAY_FIRE, chan_id: sprite_channel(id.index.to_u64(), 0i32), x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+        } else if cb_kind == CB_SPRAY_BOOM {
+            world.player.weapon_state = 0i8
+            let _f = start_qav(mut world, assets, QAV_SPRAY_BOOM, CB_NONE, mut cmds)
+            world.player.cur_weapon = WPN_NONE
+            world.player.next_weapon = loaded_weapon(world.player)
+        }
     } else if cb_kind == CB_TNT_THROW || cb_kind == CB_TNT_DROP || cb_kind == CB_TNT_BOOM || cb_kind >= CB_TNT_THROW_LIT_BASE {
         if world.player.ammo[AMMO_TNT] <= 0i32 {
             world.player.weapon_state = 3i8
@@ -677,6 +692,10 @@ pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: Si
             return true
         }
     } else if cw == WPN_SPRAY {
+        if (ws == 5i8 || ws == 6i8 || ws == 7i8) && world.player.weapon_timer == 0i32 {
+            let _boom = dispatch_extra_qav_callback(mut world, assets, CB_SPRAY_BOOM, 1i32, mut cmds)
+            return true
+        }
         if ws == 7i8 {
             if world.player.ammo[AMMO_SPRAY] <= 0i32 {
                 world.player.weapon_state = 3i8
@@ -687,6 +706,7 @@ pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: Si
                 world.player.throw_power = clip_high_i32(world.player.throw_power + THROW_CHARGE_STEP, THROW_CHARGE_MAX)
             } else {
                 world.player.weapon_state = 3i8
+                world.player.spray_fuse = ((world.player.weapon_timer + 3i32) / 4i32).to_u16()
                 let _f = start_qav(mut world, assets, QAV_SPRAY_THROW, CB_SPRAY_THROW, mut cmds)
             }
             return true
@@ -710,6 +730,7 @@ pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: Si
             }
             if alt && !fire {
                 world.player.weapon_state = 3i8
+                world.player.spray_fuse = ((world.player.weapon_timer + 3i32) / 4i32).to_u16()
                 let _f = start_qav(mut world, assets, QAV_SPRAY_DROP, CB_SPRAY_DROP, mut cmds)
             } else if fire {
                 world.player.weapon_state = 7i8
@@ -843,7 +864,7 @@ pub fn trigger_extra_weapon_fire(mut world: World, assets: SimAssets, input_bits
             let _f = start_qav(mut world, assets, QAV_SPRAY_FIRE, CB_SPRAY_FIRE, mut cmds)
         } else if alt {
             world.player.weapon_state = 5i8
-            let _f = start_qav(mut world, assets, QAV_SPRAY_ALT, CB_NONE, mut cmds)
+            let _f = start_qav(mut world, assets, QAV_SPRAY_ALT, CB_SPRAY_BOOM, mut cmds)
         }
         return true
     }

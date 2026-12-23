@@ -1,0 +1,80 @@
+namespace sim
+
+fn tile_x_offset(world: World, ai: u64) -> i32 {
+    let pic = world.actors.picnum[ai]
+    if pic >= 0i16 && pic.to_u64() < world.tile_xofs.len() {
+        world.tile_xofs[pic.to_u64()].to_i32()
+    } else {
+        0i32
+    }
+}
+
+fn sprite_z_bounds(world: World, ai: u64) -> (i32, i32) {
+    if ai == world.player.sprite_id.index.to_u64() {
+        return (world.player.z - player_height(world.player.posture), world.player.z)
+    }
+    let bot = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
+    let height = world.actors.tile_h[ai].to_i32() * world.actors.yrepeat[ai].to_i32() * 4i32
+    (bot - height, bot)
+}
+
+fn floor_sprite_side(cs: u16, z: i32, plane: i32) -> bool {
+    (cs & 64u16) == 0u16 || (z > plane) == ((cs & 8u16) != 0u16)
+}
+
+fn aligned_sprite_xshift(world: World, ai: u64) -> f64 {
+    let cs = world.actors.cstat[ai]
+    let offset = tile_x_offset(world, ai) + world.actors.xoffset[ai].to_i32()
+    let shift = offset.to_f64() * world.actors.xrepeat[ai].to_f64() / 4.0f64
+    if ((cs & CSTAT_SPR_ALIGN_MASK) == 16u16) != ((cs & CSTAT_SPR_XFLIP) != 0u16) { -shift } else { shift }
+}
+
+fn aligned_sprite_rect(world: World, ai: u64, x: f64, y: f64) -> (f64, f64, f64, f64) {
+    let dx = x - world.actors.pos_x[ai].to_f64()
+    let dy = y - world.actors.pos_y[ai].to_f64()
+    let a = world.actors.ang[ai].to_i32()
+    let s = sin_build(a).to_f64() / 1073741824.0f64
+    let c = cos_build(a).to_f64() / 1073741824.0f64
+    let cs = world.actors.cstat[ai]
+    let xr = world.actors.xrepeat[ai].to_f64() / 4.0f64
+    let yr = world.actors.yrepeat[ai].to_f64() / 4.0f64
+    let xo = aligned_sprite_xshift(world, ai)
+    let yo = (world.actors.tile_yofs[ai].to_i32() + world.actors.yoffset[ai].to_i32()).to_f64() * yr
+    if (cs & 8u16) != 0u16 { yo = -yo }
+    let hw = world.actors.tile_w[ai].to_f64() * xr / 2.0f64
+    let hh = world.actors.tile_h[ai].to_f64() * yr / 2.0f64
+    (s * dx - c * dy - xo, c * dx + s * dy - yo, hw, hh)
+}
+
+fn inside_platform(world: World, ai: u64, x: i32, y: i32, margin: i32) -> bool {
+    let p = aligned_sprite_rect(world, ai, x.to_f64(), y.to_f64())
+    let w = p.2 + margin.to_f64()
+    let h = p.3 + margin.to_f64()
+    p.0 >= -w && p.0 <= w && p.1 >= -h && p.1 <= h
+}
+
+fn resolve_platform(world: World, ai: u64, x: f64, y: f64, radius: f64) -> (bool, f64, f64, f64, f64) {
+    let p = aligned_sprite_rect(world, ai, x, y)
+    let px = p.2 + radius - (if p.0 < 0.0f64 { -p.0 } else { p.0 })
+    let py = p.3 + radius - (if p.1 < 0.0f64 { -p.1 } else { p.1 })
+    if px <= 0.0f64 || py <= 0.0f64 {
+        return (false, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    let ang = world.actors.ang[ai].to_i32()
+    let a = if px < py {
+        ang + (if p.0 < 0.0f64 { 512i32 } else { -512i32 })
+    } else {
+        ang + (if p.1 < 0.0f64 { 1024i32 } else { 0i32 })
+    }
+    let nx = cos_build(a).to_f64() / 1073741824.0f64
+    let ny = sin_build(a).to_f64() / 1073741824.0f64
+    let pen = if px < py { px } else { py }
+    (true, nx * pen, ny * pen, nx, ny)
+}
+
+fn sector_in_list(sectors: Vec<u64>, si: u64) -> bool {
+    for s in sectors {
+        if s == si { return true }
+    }
+    false
+}

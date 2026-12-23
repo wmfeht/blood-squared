@@ -109,11 +109,13 @@ test "HudSnapshot 176B wire layout" {
     assert buf[154] == 0xFFu8
 }
 
-test "SimAssets loads all 131 retail SEQ lumps" {
+test "SimAssets loads retail actor, casing and projectile sequences" {
     provide { std.sys.SystemFs } {
         let loaded = load_real_e1m1()?
         let assets = SimAssets.from_rff(loaded.1)?
-        assert assets.seq_count() == 131u64
+        assert assets.seq_count() == 139u64
+        assert assets.seq_assets.has_seq(SEQ_NAPALM_TRAIL)
+        assert assets.seq_assets.has_seq(SEQ_NAPALM_FIRE)
         assert assets.seq_assets.has_seq(SEQ_EXPL_C2)
         assert assets.seq_assets.has_seq(SEQ_BURN_CULTIST_BASE)
         assert assets.seq_assets.has_seq(SEQ_ZOMBIE_BASE)
@@ -292,7 +294,7 @@ test "AI FSMs: 205 emerge, ZombieHack/BatBite despawn guards, RatBite, burning t
     assert cmds.len() == 0u64
 
     // RatBite damages player only.
-    let r = w.actors.spawn(600i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_RAT, 1745i16, 0u16, 0i8, 0u8, 32u8, 24u8, 24u8, 0i8, 0i8, XIdx { raw: 0u16 }, 160i32)
+    let r = w.actors.spawn(800i32, 512i32, -512i32, 1024i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_RAT, 1745i16, 0u16, 0i8, 0u8, 32u8, 24u8, 24u8, 0i8, 0i8, XIdx { raw: 0u16 }, 160i32)
     w.actors.target[r.index.to_u64()] = z
     cmds.clear()
     seq_cb_rat_bite(mut w, r, mut cmds)
@@ -408,7 +410,7 @@ test "ai_alert_radius keeps live target lock and act_explode_sprite alerts nearb
     cmds.clear()
     cmds.push(WorldCmd.ExplodeSprite { target: barrel, causer: w.player.sprite_id })
     apply_commands_assets(mut w, assets, cmds)
-    assert w.actors.ai_state[zi] == AiState.ZombieAChase
+    assert w.actors.ai_state[zi] == AiState.ZombieASearch
 }
 
 test "cansee_geom sees through hitscan-blocking and trigger_vector portals" {
@@ -442,7 +444,7 @@ test "cansee_geom sees through hitscan-blocking and trigger_vector portals" {
     assert cansee_geom(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1536i32, 512i32, -8192i32, SectorId { raw: 1u16 })
 }
 
-test "cultist normalized spread hits near and far and skips allied cultists" {
+test "cultist shot hits near and far and can hit an ally crossing during windup" {
     let secs: Vec<formats.Sector> = Vec.new()
     secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
     let walls: Vec<formats.Wall> = Vec.new()
@@ -458,7 +460,7 @@ test "cultist normalized spread hits near and far and skips allied cultists" {
     xsp.push(formats.empty_xsprite())
     let w = World.from_map_skill(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp), 4u8, GAME_SINGLE_PLAYER)
 
-    let shooter = w.actors.spawn(512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0100u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let shooter = w.actors.spawn(512i32, 2048i32, -8192i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0100u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
     let ally = w.actors.spawn(1512i32, 2048i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0100u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
     let si = shooter.index.to_u64()
     w.actors.tile_h[si] = 100u16
@@ -469,11 +471,10 @@ test "cultist normalized spread hits near and far and skips allied cultists" {
     let h_ally = raycast_world(w, 512i32, 2048i32, oz, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 4096.0f64, shooter, false)
     assert h_ally.hit_type == HIT_SPRITE && h_ally.sprite_id == ally
 
-    // Ally check: shooting an allied 202 emits no DamageActor commands.
     w.actors.target[si] = ally
     let cmds: Vec<WorldCmd> = Vec.new()
     seq_cb_cultist_shot(mut w, shooter, mut cmds)
-    assert cmds.len() == 0u64
+    assert cmds.len() > 0u64
 
     // YCENTER cylinder check: lower half hits, upper overshoot misses.
     let yc = w.actors.spawn(1512i32, 3000i32, -8000i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_TNT_BARREL, 907i16, 0x0180u16, 0i8, 0u8, 32u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 400i32)
@@ -522,6 +523,7 @@ test "armor pickups 140..144, secret pickup tx=2, and act_kill_dude lethal burn"
     xsp.push(formats.empty_xsprite())
     let sec_xs = formats.empty_xsprite()
     sec_xs.pickup = true
+    sec_xs.decoupled = true
     sec_xs.tx_id = CHANNEL_SECRET_FOUND.to_u32()
     sec_xs.command = CMD_NUMBERIC_MIN.to_u32()
     xsp.push(sec_xs)
@@ -597,12 +599,15 @@ test "ai_move_forward and ai_move_dodge keep YCENTER dudes grounded via GetSprit
     // (40 << 2) * (106 - (53 - 1)) = 160 * 54 = 8640
     assert expect_off == 8640i32
 
-    ai_move_forward(mut w, ci, 16i32)
+    let commands: Vec<WorldCmd> = Vec.new()
+    ai_move_forward(mut w, ci)
+    ai_integrate(mut w, ci, mut commands)
     let fz1 = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ci].raw.to_u64(), w.actors.pos_x[ci], w.actors.pos_y[ci])
     assert w.actors.pos_z[ci] + sprite_bottom_offset_z(w, ci) == fz1
     assert w.actors.pos_z[ci] == fz1 - 8640i32
 
     ai_move_dodge(mut w, ci)
+    ai_integrate(mut w, ci, mut commands)
     let fz2 = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ci].raw.to_u64(), w.actors.pos_x[ci], w.actors.pos_y[ci])
     assert w.actors.pos_z[ci] + sprite_bottom_offset_z(w, ci) == fz2
     assert w.actors.pos_z[ci] == fz2 - 8640i32

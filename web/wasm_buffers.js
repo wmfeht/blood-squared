@@ -341,6 +341,7 @@ export function decodeAudioEvents(buffer, ptr, count) {
       ],
       flags: view.getUint8(o + 20),
       vol: view.getUint8(o + 21),
+      emitter: view.getUint16(o + 22, true),
       pitchQ16: view.getInt32(o + 24, true),
     });
   }

@@ -1,0 +1,220 @@
+namespace sim
+
+fn update_player_seq(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(world.player.sprite_id) { return }
+    let pi = world.player.sprite_id.index.to_u64()
+    if world.player.dead {
+        seq_stop(mut world, pi)
+        world.actors.cstat[pi] = CSTAT_SPR_INVISIBLE
+        return
+    }
+    let offset = if world.player.posture == POSTURE_SWIM {
+        9i16
+    } else if world.player.posture == POSTURE_CROUCH {
+        10i16
+    } else if approx_dist(world.player.vx, world.player.vy) >= 65536i32 {
+        8i16
+    } else {
+        0i16
+    }
+    let seq = SEQ_PLAYER_BASE + offset
+    if assets.seq_assets.has_seq(seq) {
+        seq_spawn(mut world, assets, pi, seq, SeqCallback.None, mut cmds)
+    }
+}
+
+fn vertical_input(mut world: World, input: SimInput, underwater: bool) {
+    let jump = (input.input_bits & INPUT_JUMP) != 0u32
+    if underwater {
+        if jump { world.player.vz = world.player.vz - JUMP_Z_SWIM }
+        if (input.input_bits & INPUT_CROUCH) != 0u32 { world.player.vz = world.player.vz + JUMP_Z_SWIM }
+        world.player.jump_held = false
+    } else if jump && !world.player.jump_held && world.player.on_ground && world.player.posture == POSTURE_STAND {
+        let boots = (world.player.pack_active_mask & (1u8 << PACK_JUMP_BOOTS.to_u8())) != 0u8
+        world.player.vz = if boots { -0x175555i32 } else { JUMP_Z_STAND }
+        world.player.jump_held = true
+        world.player.on_ground = false
+        emit_audio(mut world, 700i32, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
+    } else if !jump {
+        world.player.jump_held = false
+    }
+}
+
+fn player_contact(mut world: World, cm: ClipMoveResult, mut cmds: Vec<WorldCmd>) {
+    if cm.hit_type == HIT_WALL && cm.hit_wall >= 0i32 {
+        let angle = wall_angle_build(world, cm.hit_wall.to_i16()) + 512i32
+        let nx = cos_build(angle)
+        let ny = sin_build(angle)
+        let v = dmulscale30r(world.player.vx, nx, world.player.vy, ny)
+        world.player.vx = world.player.vx - dmulscale30r(v, nx, 0i32, 0i32)
+        world.player.vy = world.player.vy - dmulscale30r(v, ny, 0i32, 0i32)
+    } else if cm.hit_type == HIT_SPRITE && world.actors.is_live(cm.hit_sprite) {
+        let ai = cm.hit_sprite.index.to_u64()
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let xs = world.geo.x_sprites[xi]
+            if xs.touch && xs.state == 0u32 && !xs.is_triggered {
+                tr_trigger_sprite(mut world, ai, CMD_SPRITE_TOUCH, world.player.sprite_id, mut cmds)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn player_landing(mut world: World, zr: ZRangeResult, mut cmds: Vec<WorldCmd>) {
+    let si = world.player.sect.raw.to_u64()
+    let floor_v = if zr.floor_hit == HIT_SECTOR_FLOOR && si < world.floor_vel.len() { world.floor_vel[si] } else { 0i32 }
+    let relative = world.player.vz - floor_v
+    world.player.vz = floor_v
+    world.player.on_ground = true
+    if relative <= 0i32 { return }
+    let impact = relative
+    if zr.floor_hit == HIT_SECTOR_FLOOR && si < world.geo.sectors.len() {
+        let sec = world.geo.sectors[si]
+        if (sec.floor_stat & scene.CSTAT_SEC_SLOPED) != 0u16 && sec.floor_heinum != 0i16 {
+            let angle = wall_angle_build(world, sec.wall_ptr) + 512i32
+            let gradient = sec.floor_heinum.to_i32() << 4i32
+            let length = approx_dist(-65536i32, gradient)
+            let nz = divscale16(-65536i32, length)
+            let xy = divscale16(gradient, length)
+            let nx = mulscale30(xy, cos_build(angle))
+            let ny = mulscale30(xy, sin_build(angle))
+            impact = mulscale16(nx, world.player.vx) + mulscale16(ny, world.player.vy) + mulscale16(nz, relative)
+            world.player.vx = world.player.vx - mulscale16(impact, nx)
+            world.player.vy = world.player.vy - mulscale16(impact, ny)
+            let remaining = relative - mulscale16(impact, nz)
+            if abs_i32(remaining) >= 65536i32 {
+                world.player.vz = remaining
+                world.player.on_ground = false
+            }
+        }
+    }
+    let damage = mulscale30(impact, impact) - (100i32 << 4i32)
+    if damage > 0i32 {
+        cmds.push(WorldCmd.DamagePlayer { dmg: damage, dmg_type: DMG_FALL, causer: world.player.sprite_id })
+    }
+}
+
+fn player_floor_damage(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let si = world.player.sect.raw.to_u64()
+    if si >= world.geo.sectors.len() { return }
+    let sec = world.geo.sectors[si]
+    let pic = sec.floor_picnum
+    if pic >= 0i16 && pic.to_u64() < world.surf_type.len() && world.surf_type[pic.to_u64()] == 14u8 {
+        cmds.push(WorldCmd.DamagePlayer { dmg: 16i32, dmg_type: DMG_BURN, causer: world.player.sprite_id })
+        emit_audio(mut world, 352i32, 5i32, world.player.x, world.player.y, world.player.z, AUDIO_FLAG_3D, 255u8, 0i32)
+    }
+    let xi = sec.extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() { return }
+    let xs = world.geo.x_sectors[xi.to_u64()]
+    if sec.lotag == 618i16 || xs.damage_type != 0u8 {
+        let dt = if sec.lotag == 618i16 { xs.damage_type } else { xs.damage_type - 1u8 }
+        let amount = if xs.data != 0u32 { clip_range_i32(xs.data.to_i32(), 0i32, 1000i32) } else { 1000i32 }
+        let dmg = (amount / 30i32) << 4i32
+        if dmg > 0i32 {
+            cmds.push(WorldCmd.DamagePlayer { dmg: dmg, dmg_type: clip_high_i32(dt.to_i32(), 6i32).to_u8(), causer: world.player.sprite_id })
+        }
+    }
+}
+
+@overflow(wrap)
+fn player_air_drag(mut world: World, underwater: bool) {
+    let si = world.player.sect.raw.to_u64()
+    let drag = if underwater { 5376i32 } else { 128i32 }
+    let wx = 0i32
+    let wy = 0i32
+    if si < world.geo.sectors.len() {
+        let xi = world.geo.sectors[si].extra
+        if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+            let xs = world.geo.x_sectors[xi.to_u64()]
+            if xs.wind_vel > 0u16 && (xs.wind_always || xs.busy > 0u32) {
+                let speed = xs.wind_vel.to_i32() << 12i32
+                if !xs.wind_always { speed = mulscale16(speed, xs.busy.to_i32()) }
+                wx = mulscale30(speed, cos_build(xs.wind_ang.to_i32()))
+                wy = mulscale30(speed, sin_build(xs.wind_ang.to_i32()))
+            }
+        }
+    }
+    world.player.vx = world.player.vx + mulscale16(wx - world.player.vx, drag)
+    world.player.vy = world.player.vy + mulscale16(wy - world.player.vy, drag)
+    world.player.vz = world.player.vz - mulscale16(world.player.vz, drag)
+}
+
+fn player_gravity(world: World, floor_z: i32, height: i32) -> i32 {
+    let si = world.player.sect.raw.to_u64()
+    let water = is_sector_underwater(world, si)
+    let deep = sector_depth(world, si) > 0i32
+    match find_up_link(world, si) {
+        .Some(p) => { deep = deep || p.up_kind == 9i16 || p.up_kind == 13i16 }
+        .None => {}
+    }
+    match find_low_link(world, si) {
+        .Some(p) => { deep = deep || p.low_kind == 10i16 || p.low_kind == 14i16 }
+        .None => {}
+    }
+    if !deep { return if water || world.player.z >= floor_z { 0i32 } else { 58254i32 } }
+    let surface = if water {
+        scene.get_ceil_z_of_slope(world.geo, si, world.player.x, world.player.y)
+    } else {
+        scene.get_floor_z_of_slope(world.geo, si, world.player.x, world.player.y)
+    }
+    let depth = world.player.z - surface
+    if water && depth >= height { return 0i32 }
+    58254i32 - scale_i32(clip_low_i32(depth, 0i32), 80099i32, height)
+}
+
+fn player_medium(mut world: World, was_underwater: bool, mut cmds: Vec<WorldCmd>) {
+    let si = world.player.sect.raw.to_u64()
+    let underwater = world.player.posture == POSTURE_SWIM
+    let transitioned = was_underwater != underwater
+    let medium = if underwater { MEDIUM_WATER } else { MEDIUM_NORMAL }
+    let submerged = underwater
+    if underwater {
+        match find_low_link(world, si) {
+            .Some(p) => {
+                if p.low_kind == 14i16 { medium = MEDIUM_GOO }
+                if p.low_kind == 10i16 || p.low_kind == 14i16 {
+                    let ceil_z = scene.get_ceil_z_of_slope(world.geo, si, world.player.x, world.player.y)
+                    submerged = world.player.z - player_eye_above(POSTURE_SWIM) >= ceil_z
+                }
+            }
+            .None => {}
+        }
+    }
+    if world.actors.is_live(world.player.sprite_id) {
+        let pi = world.player.sprite_id.index.to_u64()
+        world.actors.medium[pi] = medium
+        if transitioned && underwater { world.actors.burn_time[pi] = 0u16 }
+    }
+    if transitioned {
+        let sfx = if underwater { 720i32 } else { 721i32 }
+        emit_audio(mut world, sfx, -1i32, world.player.x, world.player.y, world.player.z, AUDIO_FLAG_3D, 255u8, 0i32)
+    }
+    world.player.pal_id = if world.player.death_mask_timer > 0i32 {
+        PAL_INVULN1
+    } else if !submerged {
+        PAL_BLOOD
+    } else if medium == MEDIUM_GOO {
+        PAL_SEWER
+    } else {
+        PAL_WATER
+    }
+    let suit = (world.player.pack_active_mask & (1u8 << PACK_DIVING_SUIT.to_u8())) != 0u8
+    if !submerged || suit {
+        world.player.underwater_time = 1200i32
+        world.player.choke_effect = 0i32
+        if !submerged && suit { pack_use_item(mut world.player, PACK_DIVING_SUIT) }
+        return
+    }
+    let decay = K_TICS_PER_FRAME.to_i32()
+    world.player.underwater_time = clip_low_i32(world.player.underwater_time - decay, 0i32)
+    if world.player.underwater_time < 1080i32 && world.player.pack_amounts[PACK_DIVING_SUIT] > 0u8 {
+        pack_use_item(mut world.player, PACK_DIVING_SUIT)
+    }
+    if world.player.underwater_time == 0i32 {
+        world.player.choke_effect = world.player.choke_effect + decay
+        if world.rng.chance(world.player.choke_effect) {
+            cmds.push(WorldCmd.DamagePlayer { dmg: 48i32, dmg_type: DMG_DROWN, causer: world.player.sprite_id })
+        }
+    }
+}

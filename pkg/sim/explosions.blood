@@ -103,6 +103,9 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
         seq_id = SEQ_EXPL_C2
         gib_type = GIB_FIRE_SPARK
     } else if kind == THING_ARMED_SPRAY || kind == EXPLOSION_SPRAY {
+        if kind == THING_ARMED_SPRAY {
+            cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_SPRAY_FIRE, chan_id: sprite_channel(ai, 0i32), x: 0i32, y: 0i32, z: 0i32, flags: AUDIO_FLAG_STOP_SOUND, vol: 0u8, pitch_q16: 0i32 })
+        }
         n_type = EXPLOSION_SPRAY
         sfx_id = SFX_EXPLODE_SPRAY
         seq_id = 5i16
@@ -164,15 +167,18 @@ pub fn concuss_sprite(mut world: World, target: SpriteId, ox: i32, oy: i32, oz: 
     let ti = target.index.to_u64()
     let dx = (world.actors.pos_x[ti] - ox).to_i64()
     let dy = (world.actors.pos_y[ti] - oy).to_i64()
-    let dz = ((world.actors.pos_z[ti] - oz) >> 4i32).to_i64()
+    let dz = ((blast_target_z(world, ti) - oz) >> 4i32).to_i64()
     let dist2 = 0x40000i64 + dx * dx + dy * dy + dz * dz
     if dist2 <= 0i64 {
         return
     }
     let dmg = ((0x40000i64 * at10.to_i64()) / dist2).to_i32()
-    if (world.actors.flags[ti] & PHYS_MOVE) != 0u8 {
+    let player = target == world.player.sprite_id
+    if player || (world.actors.flags[ti] & PHYS_MOVE) != 0u8 {
         let kind = world.actors.kind[ti]
-        let mass = if is_dude_kind(kind) {
+        let mass = if player {
+            70i32
+        } else if is_dude_kind(kind) {
             dude_info(kind).mass
         } else if kind >= THING_BASE && kind < 460i16 {
             thing_info(kind).mass
@@ -186,9 +192,18 @@ pub fn concuss_sprite(mut world: World, target: SpriteId, ox: i32, oy: i32, oz: 
             let yr = world.actors.yrepeat[ti].to_i64()
             let size = (tw * xr * th * yr) >> 1i64
             let t = ((dmg.to_i64() * size) / mass.to_i64()).to_i32()
-            world.actors.vel_x[ti] = world.actors.vel_x[ti] + mulscale16(t, dx.to_i32())
-            world.actors.vel_y[ti] = world.actors.vel_y[ti] + mulscale16(t, dy.to_i32())
-            world.actors.vel_z[ti] = world.actors.vel_z[ti] + mulscale16(t, dz.to_i32())
+            let ix = mulscale16(t, dx.to_i32())
+            let iy = mulscale16(t, dy.to_i32())
+            let iz = mulscale16(t, dz.to_i32())
+            if player {
+                world.player.vx = world.player.vx + ix
+                world.player.vy = world.player.vy + iy
+                world.player.vz = world.player.vz + iz
+            } else {
+                world.actors.vel_x[ti] = world.actors.vel_x[ti] + ix
+                world.actors.vel_y[ti] = world.actors.vel_y[ti] + iy
+                world.actors.vel_z[ti] = world.actors.vel_z[ti] + iz
+            }
         }
     }
     if dmg > 0i32 {
@@ -213,38 +228,9 @@ pub fn act_radius_damage(
     dist_dmg: i32,
     mut cmds: Vec<WorldCmd>,
 ) {
-    if radius_xy <= 0i32 {
-        return
-    }
-    let na = world.actors.len()
-    let r_f = radius_xy.to_f64()
-    for ai in 0u64..na {
-        if !world.actors.alive[ai] {
-            continue
-        }
-        let st = world.actors.stat[ai]
-        if st != STAT_DUDE && st != STAT_THING {
-            continue
-        }
-        let dx = (world.actors.pos_x[ai] - ox).to_f64()
-        let dy = (world.actors.pos_y[ai] - oy).to_f64()
-        let dz = ((world.actors.pos_z[ai] - oz) >> 4i32).to_f64()
-        let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
-        if dist >= r_f {
-            continue
-        }
-        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-        let linear = base_dmg + (((radius_xy - dist.to_i32()) * dist_dmg) / radius_xy)
-        let dmg = linear << 4i32
-        if dmg <= 0i32 {
-            continue
-        }
-        if id.index == world.player.sprite_id.index && id.gen == world.player.sprite_id.gen {
-            cmds.push(WorldCmd.DamagePlayer { dmg: dmg, dmg_type: dmg_type, causer: causer })
-        } else {
-            cmds.push(WorldCmd.DamageActor { target: id, dmg: dmg, dmg_type: dmg_type, causer: causer })
-        }
-    }
+    let hint = if world.actors.is_live(causer) { world.actors.sect[causer.index.to_u64()] } else { world.player.sect }
+    let sect = update_sector(world.geo, ox, oy, oz, hint)
+    act_radius_damage_in_sector(mut world, causer, ox, oy, oz, sect, radius_xy, dmg_type, base_dmg, dist_dmg, 0u16, true, mut cmds)
 }
 
 pub fn apply_damage_thing_assets(mut world: World, assets: SimAssets, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
@@ -301,6 +287,7 @@ pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8,
 }
 
 pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
+    step_burning_others(mut world, mut cmds)
     let decay = K_TICS_PER_FRAME.to_i32()
     let na = world.actors.len()
     for ai in 0u64..na {
@@ -319,9 +306,11 @@ pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
         let data2 = if has_xspr { world.geo.x_sprites[xi].data2 } else { 0i32 }
         let data3 = if has_xspr { world.geo.x_sprites[xi].data3 } else { 0i32 }
 
-        // CheckProximity uses radius << 4 Build XY units.
-        let prox_r = (info.radius << 4i32).to_f64()
-        let prox_r2 = prox_r * prox_r
+        let sect = world.actors.sect[ai]
+        let walls: Vec<u64> = Vec.new()
+        let seen = affected_sectors(world, sect, ox, oy, info.radius << 4i32, mut walls)
+        let source = if world.actors.is_live(causer) { causer } else { id }
+        for wi in walls { impact_wall(mut world, wi, source, mut cmds) }
         if data1 > 0i32 {
             let dealt_oneshot = if has_xspr {
                 world.geo.x_sprites[xi].target != 0i16
@@ -336,9 +325,8 @@ pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
                 if st != STAT_DUDE && st != STAT_THING {
                     continue
                 }
-                let dx = (world.actors.pos_x[ti] - ox).to_f64()
-                let dy = (world.actors.pos_y[ti] - oy).to_f64()
-                if dx * dx + dy * dy > prox_r2 {
+                let si = world.actors.sect[ti].raw.to_u64()
+                if si >= seen.len() || !seen[si] || !check_proximity(world, ti, ox, oy, oz, sect, info.radius) {
                     continue
                 }
                 let tid = SpriteId { index: ti.to_u16(), gen: world.actors.gen[ti] }
@@ -363,10 +351,12 @@ pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
                 } else {
                     let txi = world.actors.xspr_idx[ti].raw.to_u64()
                     let locked = txi > 0u64 && txi < world.geo.x_sprites.len() && world.geo.x_sprites[txi].locked
-                    if !locked && info.at10 > 0i32 {
+                    if locked { continue }
+                    if info.at10 > 0i32 {
                         concuss_sprite(mut world, tid, ox, oy, oz, info.at10, causer, mut cmds)
                     }
                 }
+                ignite_target(mut world, ti, causer, (info.burn << 2i32).to_u16())
             }
         }
 
