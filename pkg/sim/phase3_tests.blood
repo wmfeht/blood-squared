@@ -87,6 +87,7 @@ test "HudSnapshot 176B wire layout" {
     assert read_i32_le(v, 140u64) == 3i32
     assert read_i32_le(v, 144u64) == 150i32
     assert v[148] == 100u8
+    assert v[149] == 0u8
     assert v[150] == 50u8
     assert v[151] == 80u8
     assert v[152] == 25u8
@@ -101,6 +102,11 @@ test "HudSnapshot 176B wire layout" {
     assert read_u16_le(v, 166u64) == (HUD_FLAG_DEAD | HUD_FLAG_LEVEL_EXITED | HUD_FLAG_SECRET_EXIT | HUD_FLAG_AKIMBO_ACTIVE)
     assert read_u32_le(v, 168u64) == 900u32
     assert read_i32_le(v, 172u64) == 107i32
+
+    w.player.weapon_ammo = AMMO_NONE
+    let hud_none = build_hud_snapshot(w)
+    hud_none.write_to_bytes(mut buf.slice_mut(0u64, HUD_SNAPSHOT_BYTES), 0u64)
+    assert buf[154] == 0xFFu8
 }
 
 test "SimAssets loads all 131 retail SEQ lumps" {
