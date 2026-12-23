@@ -1,7 +1,8 @@
-// blood-squared Phase 2 browser host (zero external dependencies).
+// blood-squared Phase 3 browser host (zero external dependencies).
 
+import { createAssetLoader } from "./asset_loader.js";
+import { createAudioEngine } from "./audio.js";
 import { createGlRenderer } from "./gl_renderer.js";
-import { idbClearFiles, idbGetAllFiles, idbPutFiles, isIdbAvailable } from "./idb.js";
 import { CTRL_SAFE_PLAY_KEYS, FLY_KEYS, PAN_KEYS, PITCH_LIMIT, PLAY_KEYS, createInputController } from "./input.js";
 import { createPlayLoop } from "./play_loop.js";
 import { createWasmClient } from "./wasm_client.js";
@@ -31,12 +32,15 @@ const DOM_IDS = {
   panelPlay: "panel-play", panel3d: "panel-3d", panelMap: "panel-map", panelTiles: "panel-tiles",
   controlHint: "control-hint", stageReadout: "stage-readout", cacheBadge: "cache-badge",
   assetChips: "asset-chips", assetSummary: "asset-summary",
+  sfxVolume: "sfx-volume", sfxMuteBtn: "sfx-mute-btn", sfxReadout: "sfx-readout",
+  musicVolume: "music-volume", musicMuteBtn: "music-mute-btn", musicReadout: "music-readout",
+  musicTrackSelect: "music-track-select",
   playMapBadge: "play-map-badge", playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
   playFps: "play-stat-fps", playHp: "play-stat-hp", playAmmo: "play-stat-ammo",
   playWeapon: "play-stat-weapon", playKeys: "play-stat-keys", playSector: "play-stat-sector",
   playMsg: "play-stat-msg", playAudio: "play-stat-audio",
-  playHud: "play-hud", hudHp: "hud-hp", hudAmmo: "hud-ammo", hudWeapon: "hud-weapon",
-  hudKeys: "hud-keys", hudSector: "hud-sector", hudMsg: "hud-msg",
+  playHud: "play-hud", hudBar: "play-hud-bar", hudHp: "hud-hp", hudAmmo: "hud-ammo",
+  hudWeapon: "hud-weapon", hudKeys: "hud-keys", hudSector: "hud-sector", hudMsg: "hud-msg",
   glMapBadge: "gl-map-badge", glResetCamBtn: "gl-reset-cam-btn",
   glResGroup: "gl-res-group", glPalGroup: "gl-pal-group",
   glStatFps: "gl-stat-fps", glStatStack: "gl-stat-stack", glStatPos: "gl-stat-pos",
@@ -59,13 +63,14 @@ let glInitError = null;
 
 const state = {
   rffLoaded: false, rffLumps: 0, rffError: null,
+  soundsLoaded: false, soundsLumps: 0, soundsError: null,
   artFiles: new Map(), totalArtTiles: 0, tileCount: 0,
   atlasDirty: false, atlasFailed: false, palDirty: false,
   mode: "map", dirty: true, rafId: 0, lastFrameTime: 0, fpsSmoothed: 0, glStartTime: performance.now(),
   mapLoaded: false, mapName: "", mapStats: null,
   camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8,
   cam3d: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-  camStack: 0,
+  camStack: 0, sfxMuted: false, musicMuted: false,
   dragging: false, dragPointerId: null, dragLastX: 0, dragLastY: 0, dragDepth: 0,
   tileIdx: 0, tileScale: 1,
 };
@@ -73,7 +78,6 @@ const state = {
 const clampI32 = (v) => (Number.isFinite(v) ? Math.max(I32_MIN, Math.min(I32_MAX, Math.round(v))) | 0 : 0);
 const clampCamCoord = (v) => (Number.isFinite(v) ? Math.max(I32_MIN, Math.min(I32_MAX, v)) : 0);
 const errText = (err) => (err instanceof Error ? err.message : String(err));
-const syncCacheBadge = () => { if (!isIdbAvailable()) dom.cacheBadge.textContent = "No cache"; };
 const clearError = () => { dom.errorBanner.hidden = true; };
 
 function setWasmStatus(kind, text) {
@@ -126,12 +130,84 @@ const wasm = createWasmClient(WASM_URL, FB_WIDTH, FB_HEIGHT, {
   },
 });
 
+const audio = createAudioEngine(wasm);
+
 const playLoop = createPlayLoop({
   wasm,
   input,
+  audio,
   getRenderer: () => glRenderer,
   onError: showError,
   dom,
+});
+
+const assets = createAssetLoader({
+  wasm,
+  audio,
+  state,
+  dom,
+  getRenderer: () => glRenderer,
+  playLoop,
+  clearError,
+  showError,
+  errText,
+  defaultMap: DEFAULT_MAP,
+  onAfterChange() {
+    refreshTileMetrics();
+    updateTileUI();
+    updateDropOverlay();
+    markDirty();
+  },
+  onLoadMap(name, { onlySyncGl = false } = {}) {
+    if (onlySyncGl) {
+      if (!glInitError) {
+        syncGlResources(true);
+        if (state.mode === "play" && glRenderer?.isSceneReady()) playLoop.startSession();
+        else if (state.mode !== "3d" && state.mode !== "play" && glRenderer?.isSceneReady()) setMode("3d");
+      }
+      markDirty();
+      return;
+    }
+    loadMap(name);
+    updateMapUI();
+    update3dUI();
+    markDirty();
+  },
+  onSetMode: (m) => { setMode(m); markDirty(); },
+  onResetState() {
+    playLoop.stop();
+    input.clearAll();
+    state.artFiles.clear();
+    glRenderer?.clearScene();
+    Object.assign(state, {
+      rffLoaded: false, rffLumps: 0, rffError: null,
+      soundsLoaded: false, soundsLumps: 0, soundsError: null,
+      totalArtTiles: 0, tileCount: 0, atlasDirty: false, atlasFailed: false,
+      palDirty: false, tileIdx: 0, mapLoaded: false, mapName: "", mapStats: null,
+      camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8, fpsSmoothed: 0,
+    });
+    dom.statFps.textContent = "—";
+    dom.glStatFps.textContent = "—";
+    dom.playFps.textContent = "—";
+    clearError();
+    if (!wasm.isDead()) {
+      try {
+        wasm.reset();
+        if (wasm.isReady()) setWasmStatus("ready", "WASM ready");
+      } catch (err) {
+        if (!wasm.isDead()) {
+          setWasmStatus("error", "WASM reset failed");
+          showError("Failed to reset WASM session", errText(err));
+        }
+      }
+    }
+    clearCanvasPlaceholder();
+    updateMapUI();
+    updateTileUI();
+    update3dUI();
+    updateDropOverlay();
+    playLoop.renderHud(false);
+  },
 });
 
 function updateDropOverlay() {
@@ -142,47 +218,6 @@ function updateDropOverlay() {
   dom.canvasFrame.classList.toggle("is-map-ready", state.mode === "map" && state.mapLoaded && !wasm.isDead());
   dom.canvasFrame.classList.toggle("is-3d-ready", isGlMode && Boolean(glRenderer?.isSceneReady()) && !wasm.isDead());
   dom.canvasFrame.classList.toggle("is-dragging", state.dragging);
-}
-
-function makeChip(stateClass, text, title = "") {
-  const chip = document.createElement("span");
-  chip.className = `chip ${stateClass}`;
-  chip.textContent = text;
-  if (title) chip.title = title;
-  return chip;
-}
-
-function updateAssetUI() {
-  const chips = [
-    state.rffLoaded
-      ? makeChip("is-loaded", `BLOOD.RFF (${state.rffLumps})`)
-      : state.rffError
-        ? makeChip("is-error", "BLOOD.RFF (err)", state.rffError)
-        : makeChip("is-missing", "BLOOD.RFF"),
-  ];
-  const sortedArtNames = Array.from(state.artFiles.keys()).sort((a, b) => a.localeCompare(b));
-  if (sortedArtNames.length === 0) {
-    chips.push(makeChip("is-missing", "TILES*.ART (0)"));
-  } else {
-    for (const name of sortedArtNames) {
-      const info = state.artFiles.get(name);
-      chips.push(
-        info.error
-          ? makeChip("is-error", `${name} (err)`, info.error)
-          : makeChip("is-loaded", name.replace(/^TILES/i, "T").replace(/\.ART$/i, ""), `${name} — ${info.tiles} tile(s)`)
-      );
-    }
-  }
-  dom.assetChips.replaceChildren(...chips);
-
-  const parts = [];
-  if (state.rffLoaded) parts.push(`BLOOD.RFF ready (${state.rffLumps} lumps)`);
-  if (sortedArtNames.length > 0) {
-    const okCount = sortedArtNames.filter((n) => !state.artFiles.get(n).error).length;
-    parts.push(`${okCount} ART file${okCount === 1 ? "" : "s"} (${state.totalArtTiles} tiles loaded)`);
-  }
-  dom.assetSummary.textContent = parts.length > 0 ? parts.join(" · ") : "No files loaded yet. Drop files anywhere on the window.";
-  updateDropOverlay();
 }
 
 function updateMapUI() {
@@ -343,7 +378,6 @@ function setMode(nextMode) {
   const isPlay = nextMode === "play";
   const is3d = nextMode === "3d";
   const isMap = nextMode === "map";
-  const isTiles = nextMode === "tiles";
 
   dom.tabPlay.classList.toggle("is-active", isPlay);
   dom.tabPlay.setAttribute("aria-selected", String(isPlay));
@@ -351,13 +385,13 @@ function setMode(nextMode) {
   dom.tab3d.setAttribute("aria-selected", String(is3d));
   dom.tabMap.classList.toggle("is-active", isMap);
   dom.tabMap.setAttribute("aria-selected", String(isMap));
-  dom.tabTiles.classList.toggle("is-active", isTiles);
-  dom.tabTiles.setAttribute("aria-selected", String(isTiles));
+  dom.tabTiles.classList.toggle("is-active", !isPlay && !is3d && !isMap);
+  dom.tabTiles.setAttribute("aria-selected", String(!isPlay && !is3d && !isMap));
 
   dom.panelPlay.hidden = !isPlay;
   dom.panel3d.hidden = !is3d;
   dom.panelMap.hidden = !isMap;
-  dom.panelTiles.hidden = !isTiles;
+  dom.panelTiles.hidden = isPlay || is3d || isMap;
   dom.canvas.hidden = is3d || isPlay;
   dom.glCanvas.hidden = !(is3d || isPlay);
   dom.playHud.hidden = !isPlay;
@@ -368,7 +402,7 @@ function setMode(nextMode) {
     if (state.mapLoaded && state.rffLoaded && glRenderer?.isSceneReady()) {
       playLoop.startSession();
     } else {
-      playLoop.renderHud();
+      playLoop.renderHud(false);
     }
     update3dUI();
   } else if (is3d) {
@@ -387,45 +421,6 @@ function setMode(nextMode) {
     updateTileUI();
   }
   markDirty();
-}
-
-function setAssetStatus(kind, name, ok, count, error) {
-  if (kind === "rff") {
-    Object.assign(state, { rffLoaded: ok, rffLumps: ok ? count : 0, rffError: ok ? null : error });
-  } else {
-    state.artFiles.set(name, { tiles: ok ? count : 0, error: ok ? null : error });
-  }
-}
-
-function loadAsset(kind, name, u8) {
-  if (!wasm.isReady()) return false;
-  try {
-    const rc = kind === "rff" ? wasm.loadRff(u8) : wasm.loadArt(u8);
-    if (rc === undefined) return false;
-    if (rc < 0) {
-      setAssetStatus(kind, name, false, 0, `Error code ${rc}`);
-      showError(`Failed to load ${name}`, `b2_load_${kind} returned error code ${rc}.`);
-      return false;
-    }
-    setAssetStatus(kind, name, true, rc, null);
-    playLoop.stop();
-    if (kind === "rff") {
-      state.palDirty = true;
-      state.mapLoaded = false;
-      state.mapName = "";
-      state.mapStats = null;
-      glRenderer?.clearScene();
-    } else {
-      state.atlasDirty = true;
-      state.atlasFailed = false;
-    }
-    return true;
-  } catch (err) {
-    const msg = errText(err);
-    setAssetStatus(kind, name, false, 0, msg);
-    showError(`Failed to load ${name}`, msg);
-    return false;
-  }
 }
 
 function refreshTileMetrics() {
@@ -484,106 +479,6 @@ function resetCamera() {
   });
   updateMapUI();
   markDirty();
-}
-
-async function ingestEntries(entries, { persist = true } = {}) {
-  if (!wasm.isReady()) return;
-  const rffEntries = [];
-  const artEntries = [];
-  const ignored = [];
-  for (const entry of entries) {
-    const upper = entry.name.toUpperCase();
-    const isRff = upper === "BLOOD.RFF";
-    if (!isRff && !/^TILES.*\.ART$/.test(upper)) {
-      ignored.push(entry.name);
-      continue;
-    }
-    (isRff ? rffEntries : artEntries).push({ name: upper, data: entry.data, size: entry.data.byteLength, updatedAt: Date.now() });
-  }
-  if (rffEntries.length === 0 && artEntries.length === 0) {
-    if (ignored.length > 0) showError("No supported assets found", `Expected BLOOD.RFF or TILES*.ART. Ignored: ${ignored.slice(0, 6).join(", ")}.`);
-    return;
-  }
-
-  clearError();
-  const prevMapName = state.mapLoaded ? state.mapName : "";
-  artEntries.sort((a, b) => a.name.localeCompare(b.name));
-  const loadGroup = (kind, list) => list.filter((e) => loadAsset(kind, e.name, new Uint8Array(e.data)));
-  const loadedRff = loadGroup("rff", rffEntries);
-  const loadedArt = loadGroup("art", artEntries);
-  const loadedEntries = [...loadedRff, ...loadedArt];
-
-  refreshTileMetrics();
-  updateAssetUI();
-  updateTileUI();
-  if (loadedRff.length > 0) {
-    loadMap(prevMapName || dom.mapName.value.trim() || DEFAULT_MAP);
-    updateMapUI();
-    update3dUI();
-  } else if (loadedArt.length > 0 && state.mapLoaded && !glInitError) {
-    syncGlResources(true);
-    if (state.mode === "play" && glRenderer?.isSceneReady()) playLoop.startSession();
-    else if (state.mode !== "3d" && state.mode !== "play" && glRenderer?.isSceneReady()) setMode("3d");
-  } else if (loadedArt.length > 0 && !state.mapLoaded) {
-    setMode("tiles");
-  }
-  markDirty();
-
-  if (persist && loadedEntries.length > 0) {
-    await idbPutFiles(loadedEntries);
-    syncCacheBadge();
-  }
-}
-
-async function handleFileList(fileList) {
-  const files = Array.from(fileList || []);
-  if (files.length === 0) return;
-  try {
-    const entries = await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() })));
-    await ingestEntries(entries, { persist: true });
-  } catch (err) {
-    showError("Failed to read dropped files", errText(err));
-  }
-}
-
-async function restoreCachedAssets() {
-  const rows = await idbGetAllFiles();
-  syncCacheBadge();
-  if (rows.length > 0) await ingestEntries(rows, { persist: false });
-}
-
-async function clearCachedAssets() {
-  await idbClearFiles();
-  playLoop.stop();
-  input.clearAll();
-  state.artFiles.clear();
-  glRenderer?.clearScene();
-  Object.assign(state, {
-    rffLoaded: false, rffLumps: 0, rffError: null, totalArtTiles: 0, tileCount: 0,
-    atlasDirty: false, atlasFailed: false, palDirty: false, tileIdx: 0, mapLoaded: false, mapName: "",
-    mapStats: null, camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8, fpsSmoothed: 0,
-  });
-  dom.statFps.textContent = "—";
-  dom.glStatFps.textContent = "—";
-  dom.playFps.textContent = "—";
-  clearError();
-  if (!wasm.isDead()) {
-    try {
-      wasm.reset();
-      if (wasm.isReady()) setWasmStatus("ready", "WASM ready");
-    } catch (err) {
-      if (!wasm.isDead()) {
-        setWasmStatus("error", "WASM reset failed");
-        showError("Failed to reset WASM session", errText(err));
-      }
-    }
-  }
-  clearCanvasPlaceholder();
-  updateAssetUI();
-  updateMapUI();
-  updateTileUI();
-  update3dUI();
-  playLoop.renderHud();
 }
 
 function presentFrame(rc, title, fnName) {
@@ -648,8 +543,7 @@ function tick(now) {
   if (state.mode === "3d") {
     applyHeldFlyMovement(dtSec);
     if (glRenderer?.isSceneReady()) {
-      const timeSec = (now - state.glStartTime) / 1000;
-      glRenderer.render(wasm, state.cam3d, state.camStack, timeSec);
+      glRenderer.render(wasm, state.cam3d, state.camStack, (now - state.glStartTime) / 1000);
       const instFps = 1 / dtSec;
       state.fpsSmoothed = state.fpsSmoothed > 0 ? state.fpsSmoothed * 0.88 + instFps * 0.12 : instFps;
       dom.glStatFps.textContent = state.fpsSmoothed.toFixed(0);
@@ -726,6 +620,49 @@ function isEditableTarget(target) {
   return target instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
 }
 
+function bindAudioControls() {
+  const unlockOnce = () => audio.unlock();
+  window.addEventListener("pointerdown", unlockOnce, { passive: true });
+  window.addEventListener("keydown", unlockOnce, { passive: true });
+
+  if (dom.sfxVolume) {
+    dom.sfxVolume.addEventListener("input", () => {
+      const pct = Number(dom.sfxVolume.value);
+      audio.setSfxVolume(pct / 100);
+      if (dom.sfxReadout) dom.sfxReadout.textContent = `${pct}%`;
+    });
+  }
+  if (dom.sfxMuteBtn) {
+    dom.sfxMuteBtn.addEventListener("click", () => {
+      state.sfxMuted = !state.sfxMuted;
+      audio.setSfxMuted(state.sfxMuted);
+      dom.sfxMuteBtn.textContent = state.sfxMuted ? "Unmute" : "Mute";
+      dom.sfxMuteBtn.classList.toggle("is-active", state.sfxMuted);
+    });
+  }
+  if (dom.musicVolume) {
+    dom.musicVolume.addEventListener("input", () => {
+      const pct = Number(dom.musicVolume.value);
+      audio.setMusicVolume(pct / 100);
+      if (dom.musicReadout) dom.musicReadout.textContent = `${pct}%`;
+    });
+  }
+  if (dom.musicMuteBtn) {
+    dom.musicMuteBtn.addEventListener("click", () => {
+      state.musicMuted = !state.musicMuted;
+      audio.setMusicMuted(state.musicMuted);
+      dom.musicMuteBtn.textContent = state.musicMuted ? "Unmute" : "Mute";
+      dom.musicMuteBtn.classList.toggle("is-active", state.musicMuted);
+    });
+  }
+  if (dom.musicTrackSelect) {
+    dom.musicTrackSelect.addEventListener("change", () => {
+      audio.unlock();
+      audio.selectTrack(dom.musicTrackSelect.value);
+    });
+  }
+}
+
 function bindEvents() {
   const openPicker = () => { dom.fileInput.value = ""; dom.fileInput.click(); };
   dom.tabPlay.addEventListener("click", () => setMode("play"));
@@ -735,10 +672,11 @@ function bindEvents() {
   dom.errorDismiss.addEventListener("click", clearError);
   dom.overlayPickBtn.addEventListener("click", openPicker);
   dom.pickFilesBtn.addEventListener("click", openPicker);
-  dom.fileInput.addEventListener("change", (e) => handleFileList(e.target.files));
-  dom.clearCacheBtn.addEventListener("click", clearCachedAssets);
+  dom.fileInput.addEventListener("change", (e) => assets.handleFileList(e.target.files));
+  dom.clearCacheBtn.addEventListener("click", assets.clearCachedAssets);
   dom.playResetBtn.addEventListener("click", () => input.queueReset());
   dom.playGrantBtn.addEventListener("click", () => input.queueGrantWeapons());
+  bindAudioControls();
 
   const isFileDrag = (e) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
   const onDrag = (delta, cb) => (e) => {
@@ -753,7 +691,7 @@ function bindEvents() {
   window.addEventListener("dragenter", onDrag(1));
   window.addEventListener("dragover", onDrag(null, (e) => { if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; }));
   window.addEventListener("dragleave", onDrag(-1));
-  window.addEventListener("drop", onDrag(0, (e) => handleFileList(e.dataTransfer.files)));
+  window.addEventListener("drop", onDrag(0, (e) => assets.handleFileList(e.dataTransfer.files)));
 
   dom.mapForm.addEventListener("submit", (e) => { e.preventDefault(); loadMap(dom.mapName.value); });
   dom.mapPresets.addEventListener("click", (e) => { const btn = e.target.closest(".preset-btn"); if (btn?.dataset.map) loadMap(btn.dataset.map); });
@@ -874,6 +812,7 @@ function bindEvents() {
     if (!e.persisted) {
       playLoop.stop();
       input.dispose();
+      audio.dispose();
       glRenderer?.dispose();
       glRenderer = null;
       wasm.close();
@@ -883,11 +822,12 @@ function bindEvents() {
 
 async function boot() {
   bindEvents();
-  updateAssetUI();
+  assets.updateAssetUI();
+  assets.syncMusicTrackSelect();
   updateMapUI();
   updateTileUI();
   update3dUI();
-  playLoop.renderHud();
+  playLoop.renderHud(false);
   clearCanvasPlaceholder();
   setWasmStatus("loading", "Loading WASM…");
   try {
@@ -901,7 +841,7 @@ async function boot() {
     }
     return;
   }
-  await restoreCachedAssets();
+  await assets.restoreCachedAssets();
   markDirty();
 }
 

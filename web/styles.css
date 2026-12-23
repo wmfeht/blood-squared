@@ -339,6 +339,10 @@ body {
   color: var(--text);
 }
 
+.play-hud-bar[hidden] {
+  display: none;
+}
+
 /* Drop Overlay */
 .drop-overlay {
   position: absolute;
@@ -807,6 +811,48 @@ body {
 .seg-btn.is-active {
   background: var(--crimson);
   color: #fff;
+}
+
+.audio-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slider-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 34px auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.volume-slider {
+  width: 100%;
+  accent-color: var(--crimson);
+  cursor: pointer;
+}
+
+.slider-readout {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.mute-btn {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.mute-btn.is-active {
+  background: var(--crimson-soft);
+  border-color: var(--crimson);
+  color: #ffd7dc;
+}
+
+.track-select {
+  width: 100%;
+  font-size: 12px;
+  padding: 5px 8px;
 }
 
 /* Responsive */

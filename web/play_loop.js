@@ -1,5 +1,6 @@
-// Fixed 30 Hz Play E1M1 simulation loop, audio drain counter, and numeric HUD updater.
+// Fixed 30 Hz Play E1M1 simulation loop, WebAudio 3D event pump, classic HUD, and screen tints.
 
+import { buildBloodHudQuads } from "./hud.js";
 import { INPUT_JUMP, INPUT_USE } from "./input.js";
 
 const SIM_DT = 1 / 30;
@@ -31,7 +32,7 @@ function formatKeys(mask) {
   return names.length > 0 ? names.join(", ") : "None";
 }
 
-export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
+export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }) {
   let active = false;
   let accum = 0;
   let clock120 = 0;
@@ -40,7 +41,7 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
   let audioTotal = 0;
   let lastSfxId = 0;
 
-  function renderHud() {
+  function renderHud(classicHudVisible = false) {
     const h = lastHud;
     const weapon = h ? (WEAPON_NAMES[h.weaponId] || `#${h.weaponId}`) : "—";
     const ammo = h ? (h.ammoCur < 0 ? "∞" : `${h.ammoCur} / ${h.ammoReserve}`) : "—";
@@ -62,24 +63,44 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
     if (dom.hudWeapon) dom.hudWeapon.textContent = weapon;
     if (dom.hudKeys) dom.hudKeys.textContent = `KEYS ${keys}`;
     if (dom.hudSector) dom.hudSector.textContent = `SEC ${sector}`;
+    if (dom.hudBar) dom.hudBar.hidden = classicHudVisible;
     if (dom.hudMsg) {
       dom.hudMsg.textContent = msg;
       dom.hudMsg.hidden = !msg;
     }
   }
 
+  function drainAudio() {
+    while (true) {
+      const batch = wasm.simPopAudio();
+      if (!batch || batch.length === 0) break;
+      audioTotal += batch.length;
+      lastSfxId = batch[batch.length - 1].sfxId;
+      audio?.playEvents(batch);
+    }
+  }
+
+  function failSession(title, message) {
+    stop();
+    renderHud(false);
+    onError?.(title, message);
+    return false;
+  }
+
   function startSession() {
     if (!wasm.isReady()) return false;
     const rc = wasm.simReset();
     if (rc === undefined || rc < 0) {
-      active = false;
-      onError?.("Could not start Play E1M1", `b2_sim_reset returned error code ${rc}.`);
-      return false;
+      return failSession("Could not start Play E1M1", `b2_sim_reset returned error code ${rc}.`);
     }
     const glr = getRenderer();
     if (glr) {
-      glr.refreshSceneBuffers(wasm);
+      const rr = glr.refreshSceneBuffers(wasm);
+      if (rr < 0) {
+        return failSession("Could not start Play E1M1", `refreshSceneBuffers failed with code ${rr}.`);
+      }
     }
+    audio?.stopAllVoices();
     active = true;
     accum = 0;
     clock120 = 0;
@@ -88,15 +109,14 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
     input.clearAll();
     const initial = wasm.simTick({ inputBits: 0, moveFwd: 0, moveSide: 0, yawDelta: 0, pitchDelta: 0 });
     if (!initial || initial.error < 0 || !initial.hud) {
-      active = false;
-      onError?.("Could not start Play E1M1", `b2_sim_tick returned error code ${initial?.error ?? -1}.`);
-      return false;
+      return failSession("Could not start Play E1M1", `b2_sim_tick returned error code ${initial?.error ?? -1}.`);
     }
     lastHud = initial.hud;
     clock120 = 4;
     if (initial.audioCount > 0) drainAudio();
     lastQavQuads = wasm.qavQuads();
-    renderHud();
+    audio?.setMusicActive(true);
+    renderHud(Boolean(glr && glr.getAtlas().getTileMetrics(2200).width > 0));
     return true;
   }
 
@@ -107,15 +127,8 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
     lastQavQuads = [];
     audioTotal = 0;
     lastSfxId = 0;
-  }
-
-  function drainAudio() {
-    while (true) {
-      const batch = wasm.simPopAudio();
-      if (!batch || batch.length === 0) break;
-      audioTotal += batch.length;
-      lastSfxId = batch[batch.length - 1].sfxId;
-    }
+    audio?.stopAllVoices();
+    audio?.setMusicActive(false);
   }
 
   function frame(dtSec) {
@@ -143,8 +156,7 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
 
       const res = wasm.simTick(simIn);
       if (!res || res.error < 0) {
-        active = false;
-        onError?.("Simulation stopped", `b2_sim_tick returned error code ${res?.error ?? -1}.`);
+        failSession("Simulation stopped", `b2_sim_tick returned error code ${res?.error ?? -1}.`);
         return;
       }
       lastHud = res.hud;
@@ -157,14 +169,20 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
     }
 
     glr.syncDirtyScene(wasm);
-    if (ticks > 0) {
-      lastQavQuads = wasm.qavQuads();
-      renderHud();
-    }
-
     if (!lastHud) return;
+
     // pkg/sim emits raw Build yaw radians (0 = +X); mat4LookDir & sprites expect GL yaw (0 = -Z).
     const viewYaw = lastHud.yawRad + Math.PI * 0.5;
+    audio?.updateListener(lastHud.eyePos, viewYaw, lastHud.pitchRad);
+    glr.setPal(lastHud.palId);
+
+    const isRunning = input.keysHeld.has("ShiftLeft") || input.keysHeld.has("ShiftRight");
+    const hudQuads = buildBloodHudQuads(lastHud, glr.getAtlas(), { clock120, isRunning });
+    if (ticks > 0) {
+      lastQavQuads = wasm.qavQuads();
+      renderHud(hudQuads.length > 0);
+    }
+
     const cam = {
       x: lastHud.eyePos[0],
       y: lastHud.eyePos[1],
@@ -172,8 +190,13 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
       yaw: viewYaw,
       pitch: lastHud.pitchRad,
     };
+    const screenTint = {
+      pain: lastHud.painEffect,
+      pickup: lastHud.pickupEffect,
+      blind: lastHud.blindEffect,
+    };
     const curStack = wasm.cameraStack(lastHud.curSector);
-    glr.render(wasm, cam, curStack >= 0 ? curStack : 0, clock120 / 120, lastQavQuads);
+    glr.render(wasm, cam, curStack >= 0 ? curStack : 0, clock120 / 120, lastQavQuads, hudQuads, screenTint);
   }
 
   return {

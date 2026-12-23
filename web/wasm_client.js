@@ -1,88 +1,47 @@
-// WASM client encapsulating Blood's C/WASM ABI (docs/spike.md §5) with an opaque handle.
-// Slice params [T] / mut [T] lower to (ptr: u32, element_count: u32); JS receives u32 signed (>>> 0) and u64 as BigInt.
+// WASM client encapsulating Blood's 31 exported b2_* entry points with an opaque session handle.
 
-const WASM_ALIGN = 16;
-const STATS_LEN = 7;
-const STATS_BYTES = STATS_LEN * 4;
-const TILE_INFO_LEN = 8;
-const TILE_INFO_BYTES = TILE_INFO_LEN * 4;
-const SKY_INFO_MAX_LEN = 20;
-const SKY_INFO_MAX_BYTES = SKY_INFO_MAX_LEN * 4;
-const PAL_RGBA_BYTES = 5120;
-const PLU_BYTES = 245760;
-const TRANS_BYTES = 65536;
-const SCENE_VERTEX_BYTES = 36;
-const DRAW_RANGE_BYTES = 16;
-const ROR_LINK_BYTES = 40;
-const HUD_SNAPSHOT_BYTES = 64;
-const AUDIO_EVENT_BYTES = 28;
-const AUDIO_MAX_BATCH = 32;
-const QAV_QUAD_BYTES = 32;
-const QAV_MAX_QUADS = 8;
-const QAV_OUT_BYTES = QAV_QUAD_BYTES * QAV_MAX_QUADS;
-const B2_ERR_BUFFER_TOO_SMALL = -8;
-const B2_ERR_OVERFLOW = -10;
-const VERT_COPY_CHUNK_VERTS = 4096;
-
-const REQUIRED_RUNTIME_EXPORTS = ["memory", "blood_alloc", "blood_free"];
-const REQUIRED_B2_EXPORTS = [
-  "b2_open",
-  "b2_close",
-  "b2_load_rff",
-  "b2_load_art",
-  "b2_load_map",
-  "b2_tile_count",
-  "b2_tile_dims",
-  "b2_map_stats",
-  "b2_render_tile",
-  "b2_render_map2d",
-  "b2_pal_rgba_bytes",
-  "b2_plu_bytes",
-  "b2_trans_bytes",
-  "b2_tile_info",
-  "b2_tile_pixels_rowmajor",
-  "b2_sky_info",
-  "b2_scene_build",
-  "b2_scene_stats",
-  "b2_scene_draw_ranges",
-  "b2_camera_stack",
-  "b2_scene_copy_verts",
-  "b2_scene_dirty_ranges",
-  "b2_ror_links",
-  "b2_scene_build_sprites",
-  "b2_sim_reset",
-  "b2_sim_tick",
-  "b2_sim_pop_audio",
-  "b2_qav_quads",
-];
+import {
+  AUDIO_EVENT_BYTES,
+  AUDIO_MAX_BATCH,
+  B2_ERR_BUFFER_TOO_SMALL,
+  B2_ERR_NOT_FOUND,
+  B2_ERR_OVERFLOW,
+  DRAW_RANGE_BYTES,
+  HUD_SNAPSHOT_BYTES,
+  PAL_RGBA_BYTES,
+  PLU_BYTES,
+  QAV_OUT_BYTES,
+  REQUIRED_B2_EXPORTS,
+  REQUIRED_RUNTIME_EXPORTS,
+  ROR_LINK_BYTES,
+  SCENE_VERTEX_BYTES,
+  SFX_META_BYTES,
+  SFX_META_LEN,
+  SKY_INFO_MAX_BYTES,
+  SKY_INFO_MAX_LEN,
+  STATS_BYTES,
+  STATS_LEN,
+  TILE_INFO_BYTES,
+  TILE_INFO_LEN,
+  TRANS_BYTES,
+  VERT_COPY_CHUNK_VERTS,
+  WASM_ALIGN,
+  compileWasmModule,
+  createBufferHelpers,
+  decodeAudioEvents,
+  decodeDirtyRanges,
+  decodeDrawRanges,
+  decodeHudSnapshot,
+  decodeMapStats,
+  decodeQavQuads,
+  decodeRorLinks,
+  decodeSceneStats,
+  decodeSfxMeta,
+  decodeSkyInfo,
+  decodeTileInfo,
+} from "./wasm_buffers.js";
 
 const textEncoder = new TextEncoder();
-
-async function compileWasmModule(url) {
-  let res;
-  try {
-    res = await fetch(url);
-  } catch (err) {
-    throw new Error(`Network error fetching ${url}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!res.ok) {
-    throw new Error(`Could not load ${url} (HTTP ${res.status}). Build pkg/wasm to web/blood2.wasm first.`);
-  }
-
-  const ct = res.headers.get("content-type") || "";
-  if (typeof WebAssembly.compileStreaming === "function" && ct.includes("application/wasm")) {
-    try {
-      return await WebAssembly.compileStreaming(res);
-    } catch {
-      const retry = await fetch(url);
-      if (!retry.ok) {
-        throw new Error(`Could not load ${url} (HTTP ${retry.status}).`);
-      }
-      return WebAssembly.compile(await retry.arrayBuffer());
-    }
-  }
-  return WebAssembly.compile(await res.arrayBuffer());
-}
 
 export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {}) {
   const fbBytes = width * height * 4;
@@ -97,6 +56,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   let hudPtr = 0;
   let audioPtr = 0;
   let qavPtr = 0;
+  let sfxMetaPtr = 0;
   let spriteJsBuf = new Uint8Array(0);
   let ready = false;
   let dead = false;
@@ -114,6 +74,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     hudPtr = 0;
     audioPtr = 0;
     qavPtr = 0;
+    sfxMetaPtr = 0;
     if (onTrap) onTrap(err);
   }
 
@@ -152,58 +113,10 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     }
   }
 
-  function withTempBytes(u8, fn) {
-    if (!exports || dead || handle === 0n) return undefined;
-    if (u8.byteLength === 0) {
-      return callWasm("withTempBytes(empty)", () => fn(0, 0));
-    }
-
-    let ptr = 0;
-    try {
-      ptr = allocBytes(u8.byteLength);
-      // Rebuild view after blood_alloc in case memory.grow detached the prior buffer.
-      new Uint8Array(exports.memory.buffer, ptr, u8.byteLength).set(u8);
-      return fn(ptr, u8.byteLength);
-    } catch (err) {
-      if (err instanceof WebAssembly.RuntimeError) {
-        markDead(err);
-        return undefined;
-      }
-      throw err;
-    } finally {
-      if (ptr !== 0) {
-        freeBytes(ptr, u8.byteLength);
-      }
-    }
-  }
-
-  function withTempOut(byteLen, fn) {
-    if (!exports || dead || handle === 0n || byteLen <= 0) return undefined;
-    let ptr = 0;
-    try {
-      ptr = allocBytes(byteLen);
-      return fn(ptr);
-    } catch (err) {
-      if (err instanceof WebAssembly.RuntimeError) {
-        markDead(err);
-        return undefined;
-      }
-      throw err;
-    } finally {
-      if (ptr !== 0) {
-        freeBytes(ptr, byteLen);
-      }
-    }
-  }
-
-  function readFixedBytes(label, expectedBytes, fn) {
-    if (!ready || dead) return null;
-    return withTempOut(expectedBytes, (ptr) => {
-      const rc = fn(exports, handle, ptr, expectedBytes);
-      if (rc !== expectedBytes) return null;
-      return new Uint8Array(exports.memory.buffer, ptr, expectedBytes).slice();
-    }) ?? null;
-  }
+  const { withTempBytes, withTempOut, readFixedBytes } = createBufferHelpers(
+    () => ({ exports, handle, ready, dead }),
+    { allocBytes, freeBytes, callWasm, markDead }
+  );
 
   function ensureSpriteBuf(byteLen) {
     if (spriteOutPtr !== 0 && spriteOutCap >= byteLen) return true;
@@ -230,6 +143,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     let nextHudPtr = 0;
     let nextAudioPtr = 0;
     let nextQavPtr = 0;
+    let nextSfxMetaPtr = 0;
     try {
       nextHandle = exports.b2_open(width, height);
       if (typeof nextHandle !== "bigint" || nextHandle === 0n) {
@@ -241,11 +155,13 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
       nextHudPtr = allocBytes(HUD_SNAPSHOT_BYTES);
       nextAudioPtr = allocBytes(AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
       nextQavPtr = allocBytes(QAV_OUT_BYTES);
+      nextSfxMetaPtr = allocBytes(SFX_META_BYTES);
     } catch (err) {
       if (err instanceof WebAssembly.RuntimeError) {
         markDead(err);
       } else if (!dead && nextHandle !== 0n) {
         try {
+          if (nextSfxMetaPtr !== 0) freeBytes(nextSfxMetaPtr, SFX_META_BYTES);
           if (nextQavPtr !== 0) freeBytes(nextQavPtr, QAV_OUT_BYTES);
           if (nextAudioPtr !== 0) freeBytes(nextAudioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
           if (nextHudPtr !== 0) freeBytes(nextHudPtr, HUD_SNAPSHOT_BYTES);
@@ -266,6 +182,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     hudPtr = nextHudPtr;
     audioPtr = nextAudioPtr;
     qavPtr = nextQavPtr;
+    sfxMetaPtr = nextSfxMetaPtr;
     ready = true;
     return true;
   }
@@ -273,6 +190,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   function closeSession() {
     if (!exports || dead || handle === 0n) return;
     try {
+      if (sfxMetaPtr !== 0) exports.blood_free(sfxMetaPtr, SFX_META_BYTES);
       if (qavPtr !== 0) exports.blood_free(qavPtr, QAV_OUT_BYTES);
       if (audioPtr !== 0) exports.blood_free(audioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
       if (hudPtr !== 0) exports.blood_free(hudPtr, HUD_SNAPSHOT_BYTES);
@@ -297,6 +215,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     hudPtr = 0;
     audioPtr = 0;
     qavPtr = 0;
+    sfxMetaPtr = 0;
     ready = false;
   }
 
@@ -360,6 +279,28 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempBytes(bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len));
   }
 
+  function loadSoundsRff(u8) {
+    if (!ready || dead) return undefined;
+    return withTempBytes(u8, (ptr, len) => exports.b2_load_sounds_rff(handle, ptr, len));
+  }
+
+  function sfxPcmLen(sfxId) {
+    return callWasm("b2_sfx_pcm_len", (e, h) => e.b2_sfx_pcm_len(h, sfxId | 0));
+  }
+
+  function sfxPcm(sfxId) {
+    if (!ready || dead || sfxMetaPtr === 0) return null;
+    const len = sfxPcmLen(sfxId);
+    if (len === undefined || len === B2_ERR_NOT_FOUND || len <= 0) return null;
+    return withTempOut(len, (pcmPtr) => {
+      const rc = exports.b2_sfx_pcm(handle, sfxId | 0, sfxMetaPtr, SFX_META_LEN, pcmPtr, len);
+      if (rc === B2_ERR_NOT_FOUND || rc <= 0) return null;
+      const meta = decodeSfxMeta(exports.memory.buffer, sfxMetaPtr);
+      const pcm = new Uint8Array(exports.memory.buffer, pcmPtr, rc).slice();
+      return { ...meta, pcm };
+    }) ?? null;
+  }
+
   function tileCount() {
     return callWasm("b2_tile_count", (e, h) => e.b2_tile_count(h) >>> 0);
   }
@@ -378,17 +319,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempOut(TILE_INFO_BYTES, (ptr) => {
       const rc = exports.b2_tile_info(handle, tileIdx >>> 0, ptr, TILE_INFO_LEN);
       if (rc !== TILE_INFO_LEN) return null;
-      const view = new DataView(exports.memory.buffer, ptr, TILE_INFO_BYTES);
-      return {
-        width: view.getInt32(0, true),
-        height: view.getInt32(4, true),
-        xOfs: view.getInt32(8, true),
-        yOfs: view.getInt32(12, true),
-        numFrames: view.getInt32(16, true),
-        animType: view.getInt32(20, true),
-        animSpeed: view.getInt32(24, true),
-        extra: view.getInt32(28, true),
-      };
+      return decodeTileInfo(exports.memory.buffer, ptr);
     }) ?? null;
   }
 
@@ -424,16 +355,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
       }
       return null;
     }
-    const view = new DataView(exports.memory.buffer, statsPtr, STATS_BYTES);
-    return {
-      numSectors: view.getInt32(0, true),
-      numWalls: view.getInt32(4, true),
-      numSprites: view.getInt32(8, true),
-      startX: view.getInt32(12, true),
-      startY: view.getInt32(16, true),
-      startZ: view.getInt32(20, true),
-      startAng: view.getInt32(24, true),
-    };
+    return decodeMapStats(exports.memory.buffer, statsPtr);
   }
 
   function renderTile(tileIdx, scale, outRgba) {
@@ -453,15 +375,15 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   }
 
   function palRgbaBytes() {
-    return readFixedBytes("b2_pal_rgba_bytes", PAL_RGBA_BYTES, (e, h, p, n) => e.b2_pal_rgba_bytes(h, p, n));
+    return readFixedBytes(PAL_RGBA_BYTES, (e, h, p, n) => e.b2_pal_rgba_bytes(h, p, n));
   }
 
   function pluBytes() {
-    return readFixedBytes("b2_plu_bytes", PLU_BYTES, (e, h, p, n) => e.b2_plu_bytes(h, p, n));
+    return readFixedBytes(PLU_BYTES, (e, h, p, n) => e.b2_plu_bytes(h, p, n));
   }
 
   function transBytes() {
-    return readFixedBytes("b2_trans_bytes", TRANS_BYTES, (e, h, p, n) => e.b2_trans_bytes(h, p, n));
+    return readFixedBytes(TRANS_BYTES, (e, h, p, n) => e.b2_trans_bytes(h, p, n));
   }
 
   function skyInfo() {
@@ -469,20 +391,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempOut(SKY_INFO_MAX_BYTES, (ptr) => {
       const rc = exports.b2_sky_info(handle, ptr, SKY_INFO_MAX_LEN);
       if (rc < 4) return null;
-      const view = new DataView(exports.memory.buffer, ptr, rc * 4);
-      const count = rc - 4;
-      const offsets = new Int32Array(16);
-      for (let i = 0; i < Math.min(16, count); i++) {
-        offsets[i] = view.getInt32((4 + i) * 4, true);
-      }
-      return {
-        parallaxType: view.getInt32(0, true),
-        skyLogNumTiles: view.getInt32(4, true),
-        horizFrac: view.getInt32(8, true),
-        baseSkyTile: view.getInt32(12, true),
-        offsets,
-        count,
-      };
+      return decodeSkyInfo(exports.memory.buffer, ptr, rc);
     }) ?? null;
   }
 
@@ -493,16 +402,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   function sceneStats() {
     const rc = callWasm("b2_scene_stats", (e, h) => e.b2_scene_stats(h, statsPtr, STATS_LEN));
     if (rc !== STATS_LEN) return null;
-    const view = new DataView(exports.memory.buffer, statsPtr, STATS_BYTES);
-    return {
-      opaqueVerts: view.getInt32(0, true),
-      transVerts: view.getInt32(4, true),
-      rorCapVerts: view.getInt32(8, true),
-      skyVerts: view.getInt32(12, true),
-      rorLinkCount: view.getInt32(16, true),
-      stackCount: view.getInt32(20, true),
-      drawRangeCount: view.getInt32(24, true),
-    };
+    return decodeSceneStats(exports.memory.buffer, statsPtr);
   }
 
   function sceneDrawRanges(count) {
@@ -511,18 +411,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempOut(byteLen, (ptr) => {
       const rc = exports.b2_scene_draw_ranges(handle, ptr, byteLen);
       if (rc < 0) return [];
-      const view = new DataView(exports.memory.buffer, ptr, rc * DRAW_RANGE_BYTES);
-      const out = [];
-      for (let i = 0; i < rc; i++) {
-        const o = i * DRAW_RANGE_BYTES;
-        out.push({
-          stackId: view.getUint32(o, true),
-          pass: view.getUint32(o + 4, true),
-          startVert: view.getUint32(o + 8, true),
-          countVert: view.getUint32(o + 12, true),
-        });
-      }
-      return out;
+      return decodeDrawRanges(exports.memory.buffer, ptr, rc);
     }) ?? [];
   }
 
@@ -540,8 +429,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
         const want = Math.min(VERT_COPY_CHUNK_VERTS, countVert - copied);
         const rc = exports.b2_scene_copy_verts(handle, pass >>> 0, (startVert + copied) >>> 0, ptr, want * SCENE_VERTEX_BYTES);
         if (rc <= 0) break;
-        const src = new Uint8Array(exports.memory.buffer, ptr, rc * SCENE_VERTEX_BYTES);
-        out.set(src, copied * SCENE_VERTEX_BYTES);
+        out.set(new Uint8Array(exports.memory.buffer, ptr, rc * SCENE_VERTEX_BYTES), copied * SCENE_VERTEX_BYTES);
         copied += rc;
       }
       return copied === countVert;
@@ -560,17 +448,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
       const rc = exports.b2_scene_dirty_ranges(handle, ptr, maxTriples * 3);
       if (rc === B2_ERR_OVERFLOW) return { overflow: true, ranges: [] };
       if (rc < 0) return null;
-      const view = new DataView(exports.memory.buffer, ptr, rc * 12);
-      const ranges = [];
-      for (let i = 0; i < rc; i++) {
-        const o = i * 12;
-        ranges.push({
-          pass: view.getInt32(o, true),
-          startVert: view.getInt32(o + 4, true),
-          countVert: view.getInt32(o + 8, true),
-        });
-      }
-      return { overflow: false, ranges };
+      return { overflow: false, ranges: decodeDirtyRanges(exports.memory.buffer, ptr, rc) };
     }) ?? null;
   }
 
@@ -580,26 +458,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return withTempOut(byteLen, (ptr) => {
       const rc = exports.b2_ror_links(handle, ptr, byteLen);
       if (rc < 0) return [];
-      const view = new DataView(exports.memory.buffer, ptr, rc * ROR_LINK_BYTES);
-      const out = [];
-      for (let i = 0; i < rc; i++) {
-        const o = i * ROR_LINK_BYTES;
-        out.push({
-          offsetGl: [
-            view.getFloat32(o, true),
-            view.getFloat32(o + 4, true),
-            view.getFloat32(o + 8, true),
-          ],
-          linkId: view.getUint32(o + 12, true),
-          srcStack: view.getUint32(o + 16, true),
-          dstStack: view.getUint32(o + 20, true),
-          direction: view.getUint32(o + 24, true),
-          capStart: view.getUint32(o + 28, true),
-          capCount: view.getUint32(o + 32, true),
-          clipY: view.getFloat32(o + 36, true),
-        });
-      }
-      return out;
+      return decodeRorLinks(exports.memory.buffer, ptr, rc);
     }) ?? [];
   }
 
@@ -608,16 +467,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return callWasm("b2_scene_build_sprites", (e, h) => {
       ensureSpriteBuf(spriteOutCap > 0 ? spriteOutCap : 65536);
       let rc = e.b2_scene_build_sprites(
-        h,
-        camX,
-        camY,
-        camZ,
-        camYaw,
-        stackId | 0,
-        spriteCountsPtr,
-        2,
-        spriteOutPtr,
-        spriteOutCap
+        h, camX, camY, camZ, camYaw, stackId | 0, spriteCountsPtr, 2, spriteOutPtr, spriteOutCap
       );
       let cView = new DataView(e.memory.buffer, spriteCountsPtr, 8);
       let opaqueVerts = cView.getUint32(0, true);
@@ -627,16 +477,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
         if (needed <= 0) return null;
         ensureSpriteBuf(needed);
         rc = e.b2_scene_build_sprites(
-          h,
-          camX,
-          camY,
-          camZ,
-          camYaw,
-          stackId | 0,
-          spriteCountsPtr,
-          2,
-          spriteOutPtr,
-          spriteOutCap
+          h, camX, camY, camZ, camYaw, stackId | 0, spriteCountsPtr, 2, spriteOutPtr, spriteOutCap
         );
         cView = new DataView(e.memory.buffer, spriteCountsPtr, 8);
         opaqueVerts = cView.getUint32(0, true);
@@ -664,40 +505,13 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     if (!ready || dead || hudPtr === 0) return null;
     return callWasm("b2_sim_tick", (e, h) => {
       const rc = e.b2_sim_tick(
-        h,
-        inputBits >>> 0,
-        moveFwd | 0,
-        moveSide | 0,
-        yawDelta | 0,
-        pitchDelta | 0,
-        hudPtr,
-        HUD_SNAPSHOT_BYTES
+        h, inputBits >>> 0, moveFwd | 0, moveSide | 0, yawDelta | 0, pitchDelta | 0, hudPtr, HUD_SNAPSHOT_BYTES
       );
       if (rc < 0) return { error: rc, audioCount: 0, hud: null };
-      const view = new DataView(e.memory.buffer, hudPtr, HUD_SNAPSHOT_BYTES);
       return {
         error: 0,
         audioCount: rc,
-        hud: {
-          health: view.getInt32(0, true),
-          armorBasic: view.getInt32(4, true),
-          armorBody: view.getInt32(8, true),
-          armorFire: view.getInt32(12, true),
-          armorSpirit: view.getInt32(16, true),
-          weaponId: view.getInt32(20, true),
-          ammoCur: view.getInt32(24, true),
-          ammoReserve: view.getInt32(28, true),
-          keysMask: view.getUint32(32, true),
-          curSector: view.getUint32(36, true),
-          msgId: view.getUint32(40, true),
-          eyePos: [
-            view.getFloat32(44, true),
-            view.getFloat32(48, true),
-            view.getFloat32(52, true),
-          ],
-          yawRad: view.getFloat32(56, true),
-          pitchRad: view.getFloat32(60, true),
-        },
+        hud: decodeHudSnapshot(e.memory.buffer, hudPtr),
       };
     }) ?? null;
   }
@@ -708,24 +522,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return callWasm("b2_sim_pop_audio", (e, h) => {
       const rc = e.b2_sim_pop_audio(h, audioPtr, maxBytes);
       if (rc <= 0) return [];
-      const view = new DataView(e.memory.buffer, audioPtr, rc * AUDIO_EVENT_BYTES);
-      const out = [];
-      for (let i = 0; i < rc; i++) {
-        const o = i * AUDIO_EVENT_BYTES;
-        out.push({
-          sfxId: view.getInt32(o, true),
-          chanId: view.getInt32(o + 4, true),
-          pos: [
-            view.getFloat32(o + 8, true),
-            view.getFloat32(o + 12, true),
-            view.getFloat32(o + 16, true),
-          ],
-          flags: view.getUint8(o + 20),
-          vol: view.getUint8(o + 21),
-          pitchQ16: view.getInt32(o + 24, true),
-        });
-      }
-      return out;
+      return decodeAudioEvents(e.memory.buffer, audioPtr, rc);
     }) ?? [];
   }
 
@@ -734,23 +531,7 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return callWasm("b2_qav_quads", (e, h) => {
       const rc = e.b2_qav_quads(h, qavPtr, QAV_OUT_BYTES);
       if (rc <= 0) return [];
-      const view = new DataView(e.memory.buffer, qavPtr, rc * QAV_QUAD_BYTES);
-      const out = [];
-      for (let i = 0; i < rc; i++) {
-        const o = i * QAV_QUAD_BYTES;
-        out.push({
-          tileId: view.getInt32(o, true),
-          centerX: view.getFloat32(o + 4, true),
-          centerY: view.getFloat32(o + 8, true),
-          scaleX: view.getFloat32(o + 12, true),
-          scaleY: view.getFloat32(o + 16, true),
-          angleRad: view.getFloat32(o + 20, true),
-          shade: view.getInt8(o + 24),
-          palId: view.getUint8(o + 25),
-          statFlags: view.getUint16(o + 26, true),
-        });
-      }
-      return out;
+      return decodeQavQuads(e.memory.buffer, qavPtr, rc);
     }) ?? [];
   }
 
@@ -762,6 +543,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     loadRff,
     loadArt,
     loadMap,
+    loadSoundsRff,
+    sfxPcmLen,
+    sfxPcm,
     tileCount,
     tileDims,
     tileInfo,

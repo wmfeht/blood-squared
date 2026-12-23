@@ -11,6 +11,8 @@ import {
   MASK_VERT_SRC,
   SKY_FRAG_SRC,
   SKY_VERT_SRC,
+  TINT_FRAG_SRC,
+  TINT_VERT_SRC,
   createProgram,
 } from "./gl_shaders.js";
 
@@ -117,7 +119,9 @@ export function createGlRenderer(canvas) {
   const skyProg = createProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC, "sky");
   const maskProg = createProgram(gl, MASK_VERT_SRC, MASK_FRAG_SRC, "mask");
   const depthClearProg = createProgram(gl, DEPTH_CLEAR_VERT_SRC, DEPTH_CLEAR_FRAG_SRC, "depthClear");
+  const tintProg = createProgram(gl, TINT_VERT_SRC, TINT_FRAG_SRC, "tint");
   const maskViewProjLoc = gl.getUniformLocation(maskProg, "u_view_proj");
+  const tintRgbLoc = gl.getUniformLocation(tintProg, "u_tint_rgb");
 
   const mainLoc = {
     viewProj: gl.getUniformLocation(mainProg, "u_view_proj"),
@@ -391,7 +395,51 @@ export function createGlRenderer(canvas) {
     gl.enable(gl.CULL_FACE);
   }
 
-  function render(wasm, cam, curStack, timeSec, qavQuads = null) {
+  function drawScreenTint(tint) {
+    if (!tint) return;
+    const pain = Math.max(0, Math.min(tint.pain || 0, 85));
+    const pickup = Math.max(0, tint.pickup || 0);
+    const blind = Math.max(0, tint.blind || 0);
+    const choke = Math.max(0, tint.choke || 0);
+    const clampDelta = (v) => Math.max(-255, Math.min(255, v));
+    const r = clampDelta(pickup + pain * 2 - blind - (choke >> 6));
+    const g = clampDelta(pickup - pain * 3 - blind - (choke >> 5));
+    const b = clampDelta(-pickup - pain * 3 - blind - (choke >> 6));
+    const addR = Math.max(0, r) / 255;
+    const addG = Math.max(0, g) / 255;
+    const addB = Math.max(0, b) / 255;
+    const subR = Math.max(0, -r) / 255;
+    const subG = Math.max(0, -g) / 255;
+    const subB = Math.max(0, -b) / 255;
+    const hasAdd = addR > 0 || addG > 0 || addB > 0;
+    const hasSub = subR > 0 || subG > 0 || subB > 0;
+    if (!hasAdd && !hasSub) return;
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(tintProg);
+    gl.bindVertexArray(depthClearVao);
+
+    if (hasAdd) {
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.uniform3f(tintRgbLoc, addR, addG, addB);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    if (hasSub) {
+      gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);
+      gl.uniform3f(tintRgbLoc, subR, subG, subB);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  function render(wasm, cam, curStack, timeSec, qavQuads = null, hudQuads = null, screenTint = null) {
     if (disposed || !sceneReady || !wasm.isReady()) return;
 
     const targetW = nativeRes ? Math.max(320, canvas.clientWidth | 0) : 640;
@@ -497,6 +545,12 @@ export function createGlRenderer(canvas) {
     if (qavQuads && qavQuads.length > 0) {
       qav.draw(qavQuads, curPal);
     }
+    if (hudQuads && hudQuads.length > 0) {
+      qav.drawUi(hudQuads, curPal);
+    }
+    if (screenTint) {
+      drawScreenTint(screenTint);
+    }
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
@@ -534,6 +588,7 @@ export function createGlRenderer(canvas) {
     gl.deleteProgram(skyProg);
     gl.deleteProgram(maskProg);
     gl.deleteProgram(depthClearProg);
+    gl.deleteProgram(tintProg);
     qav.dispose();
     atlas.dispose();
   }
@@ -547,6 +602,7 @@ export function createGlRenderer(canvas) {
     render,
     clearScene,
     dispose,
+    getAtlas: () => atlas,
     setPal: (palId) => { curPal = Math.max(0, Math.min(4, palId | 0)); },
     getPal: () => curPal,
     setNativeRes: (enabled) => { nativeRes = Boolean(enabled); },

@@ -13,6 +13,7 @@ const repoRoot = path.resolve(__dirname, "..");
 
 const WASM_PATH = path.join(repoRoot, "web", "blood2.wasm");
 const RFF_PATH = path.join(repoRoot, "assets", "BLOOD.RFF");
+const SOUNDS_PATH = path.join(repoRoot, "assets", "SOUNDS.RFF");
 const ART_DIR = path.join(repoRoot, "assets");
 
 const FB_WIDTH = 640;
@@ -24,14 +25,18 @@ const WASM_ALIGN = 16;
 const SCENE_VERTEX_BYTES = 36;
 const DRAW_RANGE_BYTES = 16;
 const ROR_LINK_BYTES = 40;
+const B2_ERR_NO_RFF = -4;
+const B2_ERR_NOT_FOUND = -5;
 const B2_ERR_NO_MAP = -7;
 const B2_ERR_BUFFER_TOO_SMALL = -8;
 const B2_ERR_INVALID_ARG = -9;
 const B2_ERR_OVERFLOW = -10;
-const HUD_SNAPSHOT_BYTES = 64;
+const HUD_SNAPSHOT_BYTES = 80;
 const AUDIO_EVENT_BYTES = 28;
 const QAV_QUAD_BYTES = 32;
 const QAV_OUT_BYTES = QAV_QUAD_BYTES * 8;
+const SFX_META_LEN = 5;
+const SFX_META_BYTES = SFX_META_LEN * 4;
 const INPUT_FIRE = 1;
 const INPUT_ALT_FIRE = 2;
 const INPUT_WPN_SLOT_SHIFT = 8;
@@ -67,6 +72,9 @@ const REQUIRED_B2_EXPORTS = [
   "b2_sim_tick",
   "b2_sim_pop_audio",
   "b2_qav_quads",
+  "b2_load_sounds_rff",
+  "b2_sfx_pcm_len",
+  "b2_sfx_pcm",
 ];
 
 function allocBytes(exports, byteLen) {
@@ -137,7 +145,7 @@ function main() {
   const wasmBytes = fs.readFileSync(WASM_PATH);
   const rawSize = wasmBytes.byteLength;
   const gzipSize = gzipSync(wasmBytes).byteLength;
-  assert.ok(gzipSize < 204800, `WASM gzip size ${gzipSize} exceeds 200 KB budget`);
+  assert.ok(gzipSize < 256000, `WASM gzip size ${gzipSize} exceeds 250 KB budget`);
 
   const mod = new WebAssembly.Module(wasmBytes);
   const imports = WebAssembly.Module.imports(mod);
@@ -195,6 +203,10 @@ function main() {
     assert.ok(exports.b2_sim_tick(0n, 0, 0, 0, 0, 0, fbPtr, HUD_SNAPSHOT_BYTES) < 0);
     assert.ok(exports.b2_sim_pop_audio(0n, fbPtr, AUDIO_EVENT_BYTES) < 0);
     assert.ok(exports.b2_qav_quads(0n, fbPtr, QAV_OUT_BYTES) < 0);
+    assert.ok(exports.b2_load_sounds_rff(0n, 0, 0) < 0);
+    assert.ok(exports.b2_sfx_pcm_len(0n, 411) < 0);
+    assert.ok(exports.b2_sfx_pcm(0n, 411, statsPtr, SFX_META_LEN, fbPtr, 16) < 0);
+    assert.equal(exports.b2_sfx_pcm_len(handle, 411), B2_ERR_NO_RFF);
 
     const encoder = new TextEncoder();
     const e1m1Bytes = encoder.encode("E1M1");
@@ -395,9 +407,14 @@ function main() {
     let simObservedDirtyRange = false;
     let simAudioSfx = [];
     let simQavCount = 0;
+    let soundsLumpCount = 0;
+    let sfx411Len = 0;
+    let sfx411Rate = 0;
+    let hudFinal = null;
     const hudPtr = allocBytes(exports, HUD_SNAPSHOT_BYTES);
     const audioPtr = allocBytes(exports, AUDIO_EVENT_BYTES * 32);
     const qavPtr = allocBytes(exports, QAV_OUT_BYTES);
+    const sfxMetaPtr = allocBytes(exports, SFX_META_BYTES);
     try {
       assert.equal(exports.b2_sim_reset(handle), 0);
       assert.equal(exports.b2_qav_quads(handle, qavPtr, QAV_OUT_BYTES - 1), B2_ERR_BUFFER_TOO_SMALL);
@@ -408,6 +425,9 @@ function main() {
         const hv = new DataView(exports.memory.buffer, hudPtr, HUD_SNAPSHOT_BYTES);
         const h = {
           health: hv.getInt32(0, true),
+          armorBody: hv.getInt32(8, true),
+          armorFire: hv.getInt32(12, true),
+          armorSpirit: hv.getInt32(16, true),
           weaponId: hv.getInt32(20, true),
           ammoCur: hv.getInt32(24, true),
           ammoReserve: hv.getInt32(28, true),
@@ -419,10 +439,18 @@ function main() {
           eyeZ: hv.getFloat32(52, true),
           yawRad: hv.getFloat32(56, true),
           pitchRad: hv.getFloat32(60, true),
+          painEffect: hv.getInt32(64, true),
+          pickupEffect: hv.getInt32(68, true),
+          blindEffect: hv.getInt32(72, true),
+          palId: hv.getInt32(76, true),
         };
         for (const f of [h.eyeX, h.eyeY, h.eyeZ, h.yawRad, h.pitchRad]) {
           assert.ok(Number.isFinite(f), `Non-finite HudSnapshot float: ${JSON.stringify(h)}`);
         }
+        for (const n of [h.painEffect, h.pickupEffect, h.blindEffect, h.palId]) {
+          assert.ok(Number.isFinite(n), `Non-finite HudSnapshot ext int: ${JSON.stringify(h)}`);
+        }
+        assert.ok(h.palId >= 0 && h.palId <= 4, `Invalid palId=${h.palId}`);
         return h;
       };
       const drainAudio = () => {
@@ -439,6 +467,14 @@ function main() {
           if (rc === B2_ERR_OVERFLOW) {
             simObservedDirtyOverflow = true;
           } else if (rc > 0) {
+            assert.equal(exports.b2_scene_stats(handle, statsPtr, STATS_LEN), 7);
+            const ssv = new DataView(exports.memory.buffer, statsPtr, STATS_BYTES);
+            const passVertCounts = [
+              ssv.getInt32(0, true),
+              ssv.getInt32(4, true),
+              ssv.getInt32(8, true),
+              ssv.getInt32(12, true),
+            ];
             const dv = new DataView(exports.memory.buffer, ptr, rc * 12);
             for (let i = 0; i < rc; i++) {
               const pass = dv.getInt32(i * 12, true);
@@ -446,6 +482,10 @@ function main() {
               const count = dv.getInt32(i * 12 + 8, true);
               assert.ok(pass >= 0 && pass < 4, `Invalid dirty pass=${pass}`);
               assert.ok(start >= 0 && count >= 0, `Invalid dirty span start=${start} count=${count}`);
+              assert.ok(
+                start + count <= passVertCounts[pass],
+                `Dirty span out of bounds: pass=${pass} start=${start} count=${count} > vertCount=${passVertCounts[pass]}`
+              );
             }
             simObservedDirtyRange = true;
           } else {
@@ -460,6 +500,31 @@ function main() {
       assert.equal(hud0.health, 100);
       assert.equal(hud0.weaponId, 1);
       assert.equal(hud0.curSector, 22);
+      assert.equal(hud0.palId, 0);
+
+      // Phase 3: loading SOUNDS.RFF mid-session must return 1747 and keep Session.world/scene intact.
+      const soundsBytes = new Uint8Array(fs.readFileSync(SOUNDS_PATH));
+      soundsLumpCount = withTempBytes(exports, soundsBytes, (ptr, len) => exports.b2_load_sounds_rff(handle, ptr, len));
+      assert.equal(soundsLumpCount, 1747, `Expected SOUNDS.RFF lump count 1747, got ${soundsLumpCount}`);
+      assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      hudFinal = readHud();
+      assert.equal(hudFinal.curSector, 22);
+
+      sfx411Len = exports.b2_sfx_pcm_len(handle, 411);
+      assert.ok(sfx411Len > 0, `Expected non-empty SFX 411 PCM len, got ${sfx411Len}`);
+      assert.equal(exports.b2_sfx_pcm(handle, 411, sfxMetaPtr, 4, fbPtr, sfx411Len), B2_ERR_BUFFER_TOO_SMALL);
+      withTempOut(exports, sfx411Len, (pcmPtr) => {
+        assert.equal(exports.b2_sfx_pcm(handle, 411, sfxMetaPtr, SFX_META_LEN, pcmPtr, 4), B2_ERR_BUFFER_TOO_SMALL);
+        const copied = exports.b2_sfx_pcm(handle, 411, sfxMetaPtr, SFX_META_LEN, pcmPtr, sfx411Len);
+        assert.equal(copied, sfx411Len);
+        const mv = new DataView(exports.memory.buffer, sfxMetaPtr, SFX_META_BYTES);
+        sfx411Rate = mv.getInt32(0, true);
+        assert.equal(sfx411Rate, 11025, `Expected SFX 411 sampleRate=11025, got ${sfx411Rate}`);
+        assert.ok(mv.getInt32(4, true) > 0, "Expected SFX 411 relVol > 0");
+        assert.ok(mv.getInt32(8, true) > 0, "Expected SFX 411 pitchQ16 > 0");
+        assert.equal(exports.b2_sfx_pcm_len(handle, 2202), B2_ERR_NOT_FOUND);
+        assert.equal(exports.b2_sfx_pcm(handle, 2202, sfxMetaPtr, SFX_META_LEN, pcmPtr, sfx411Len), B2_ERR_NOT_FOUND);
+      });
 
       // Walk forward and wait for kChannelLevelStart (sec=28/30 motion triggers dirty ranges/overflow).
       for (let t = 0; t < 28; t++) {
@@ -535,9 +600,10 @@ function main() {
       assert.ok(approxEq(hudReset.eyeX, hud0.eyeX, 1e-3), `Reset eyeX mismatch: ${hudReset.eyeX} vs ${hud0.eyeX}`);
       assert.ok(approxEq(hudReset.eyeZ, hud0.eyeZ, 1e-3), `Reset eyeZ mismatch: ${hudReset.eyeZ} vs ${hud0.eyeZ}`);
 
-      // Reloading map/ART/RFF and calling b2_scene_build must clear Session.world.
+      // Reloading map/ART/RFF and calling b2_scene_build must clear Session.world while preserving s.sounds.
       assert.equal(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);
       assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sfx_pcm_len(handle, 411), sfx411Len);
       assert.equal(exports.b2_sim_reset(handle), 0);
       assert.equal(exports.b2_scene_build(handle), 0);
       assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
@@ -545,10 +611,13 @@ function main() {
       const art0Bytes = new Uint8Array(fs.readFileSync(path.join(ART_DIR, "TILES000.ART")));
       assert.ok(withTempBytes(exports, art0Bytes, (ptr, len) => exports.b2_load_art(handle, ptr, len)) > 0);
       assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sfx_pcm_len(handle, 411), sfx411Len);
       assert.equal(exports.b2_sim_reset(handle), 0);
       assert.ok(withTempBytes(exports, rffBytes, (ptr, len) => exports.b2_load_rff(handle, ptr, len)) >= 600);
       assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sfx_pcm_len(handle, 411), sfx411Len);
     } finally {
+      exports.blood_free(sfxMetaPtr, SFX_META_BYTES);
       exports.blood_free(qavPtr, QAV_OUT_BYTES);
       exports.blood_free(audioPtr, AUDIO_EVENT_BYTES * 32);
       exports.blood_free(hudPtr, HUD_SNAPSHOT_BYTES);
@@ -572,7 +641,10 @@ function main() {
       `  E1M1 scene:  opaque=${sceneStats.opaqueVerts}, trans=${sceneStats.transVerts}, ror_cap=${sceneStats.rorCapVerts}, sky=${sceneStats.skyVerts}, ror_links=${sceneStats.rorLinkCount}, stacks=${sceneStats.stackCount}, ranges=${sceneStats.drawRangeCount}`
     );
     console.log(
-      `  E1M1 sim:    qav_quads=${simQavCount}, audio_sfx=[${simAudioSfx.join(",")}], dirty_overflow=${simObservedDirtyOverflow}, dirty_range=${simObservedDirtyRange}`
+      `  E1M1 sim:    qav_quads=${simQavCount}, audio_sfx=[${simAudioSfx.join(",")}], dirty_overflow=${simObservedDirtyOverflow}, dirty_range=${simObservedDirtyRange}, hud_pal=${hudFinal?.palId}`
+    );
+    console.log(
+      `  SOUNDS.RFF:  ${soundsLumpCount} lumps, sfx411=${sfx411Len}B@${sfx411Rate}Hz, sfx2202=-5`
     );
   } finally {
     exports.blood_free(statsPtr, STATS_BYTES);

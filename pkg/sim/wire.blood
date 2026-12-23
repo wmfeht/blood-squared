@@ -94,7 +94,7 @@ pub fn AudioEvent.write_to_bytes(e: AudioEvent, mut out: [u8], at: u64) {
     write_i32_le(mut out, at + 24u64, e.pitch_q16)
 }
 
-// Temporary 64-byte compat writer until Wave 3c flips the WASM/JS ABI to 80 bytes.
+// 64-byte compat writer kept for existing pkg/sim tests; HudSnapshot.write_to_bytes writes 80 bytes.
 pub fn write_hud_snapshot(h: HudSnapshot, mut out: [u8], at: u64) {
     write_i32_le(mut out, at, h.health)
     write_i32_le(mut out, at + 4u64, h.armor_basic)
@@ -123,5 +123,5 @@ pub fn write_hud_snapshot_ext(h: HudSnapshot, mut out: [u8], at: u64) {
 }
 
 pub fn HudSnapshot.write_to_bytes(h: HudSnapshot, mut out: [u8], at: u64) {
-    write_hud_snapshot(h, mut out, at)
+    write_hud_snapshot_ext(h, mut out, at)
 }
