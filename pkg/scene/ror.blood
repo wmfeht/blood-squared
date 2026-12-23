@@ -13,9 +13,48 @@ struct RorMarker {
 pub struct RorPair {
     pub up_sec: u64,
     pub low_sec: u64,
+    pub up_x: i32,
+    pub up_y: i32,
+    pub low_x: i32,
+    pub low_y: i32,
     pub offset_gl: [f32; 3],
     pub up_clip_y: f32,
     pub low_clip_y: f32,
+}
+
+pub fn refresh_ror_pairs(map: formats.BloodMap, mut ror_pairs: Vec<RorPair>) -> bool {
+    let changed = false
+    for i in 0u64..ror_pairs.len() {
+        let p = ror_pairs[i]
+        let up_snap = get_floor_z_of_slope(map, p.up_sec, p.up_x, p.up_y)
+        let low_snap = get_ceil_z_of_slope(map, p.low_sec, p.low_x, p.low_y)
+        let dx = (p.up_x - p.low_x).to_f32()
+        let dy = (p.up_y - p.low_y).to_f32()
+        let dz = (up_snap - low_snap).to_f32()
+        let new_off = build_to_gl(dx, dy, dz)
+        let new_up_clip = -up_snap.to_f32() * Z_SCALE
+        let new_low_clip = -low_snap.to_f32() * Z_SCALE
+        if new_off[0] != p.offset_gl[0]
+            || new_off[1] != p.offset_gl[1]
+            || new_off[2] != p.offset_gl[2]
+            || new_up_clip != p.up_clip_y
+            || new_low_clip != p.low_clip_y
+        {
+            ror_pairs[i] = RorPair {
+                up_sec: p.up_sec,
+                low_sec: p.low_sec,
+                up_x: p.up_x,
+                up_y: p.up_y,
+                low_x: p.low_x,
+                low_y: p.low_y,
+                offset_gl: new_off,
+                up_clip_y: new_up_clip,
+                low_clip_y: new_low_clip,
+            }
+            changed = true
+        }
+    }
+    changed
 }
 
 pub struct RorPartition {
@@ -227,6 +266,10 @@ pub fn build_ror_partition(map: formats.BloodMap) -> RorPartition {
                 pairs.push(RorPair {
                     up_sec: up.sec_idx,
                     low_sec: low.sec_idx,
+                    up_x: up.x,
+                    up_y: up.y,
+                    low_x: low.x,
+                    low_y: low.y,
                     offset_gl: build_to_gl(dx, dy, dz),
                     up_clip_y: -up.snap_z.to_f32() * Z_SCALE,
                     low_clip_y: -low.snap_z.to_f32() * Z_SCALE,

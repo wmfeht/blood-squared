@@ -11,6 +11,7 @@ pub struct Scene {
     pub sky_info: SkyInfo,
     pub sector_chunks: Vec<SectorChunk>,
     pub stack_count: u32,
+    pub full_rebuild_pending: bool,
     is_up_stack_sec: Vec<bool>,
     is_low_stack_sec: Vec<bool>,
     ror_pairs: Vec<RorPair>,
@@ -224,6 +225,7 @@ pub fn build_scene(map: formats.BloodMap, ts: formats.TileSet) -> Scene {
         sky_info: move sky_info,
         sector_chunks: move sector_chunks,
         stack_count: ror.stack_count,
+        full_rebuild_pending: false,
         is_up_stack_sec: move ror.is_up_stack_sec,
         is_low_stack_sec: move ror.is_low_stack_sec,
         ror_pairs: move ror.pairs,
@@ -303,36 +305,51 @@ pub fn Scene.rebuild_dirty(mut sc: Scene, map: formats.BloodMap, ts: formats.Til
     }
 
     let needs_full = false
+    let ror_dirty = for si in 0u64..ns {
+        if to_rebuild[si] && (sc.is_up_stack_sec[si] || sc.is_low_stack_sec[si]) {
+            break true
+        }
+    } else {
+        false
+    }
+    if ror_dirty {
+        if refresh_ror_pairs(map, mut sc.ror_pairs) {
+            needs_full = true
+        }
+    }
+
     let rebuilt_count: u32 = 0u32
     let tmp_op: Vec<SceneVertex> = Vec.new()
     let tmp_tr: Vec<SceneVertex> = Vec.new()
     let tmp_rc: Vec<SceneVertex> = Vec.new()
     let tmp_sk: Vec<SceneVertex> = Vec.new()
 
-    for si in 0u64..ns {
-        if !to_rebuild[si] {
-            continue
-        }
-        tmp_op.clear()
-        tmp_tr.clear()
-        tmp_rc.clear()
-        tmp_sk.clear()
+    if !needs_full {
+        for si in 0u64..ns {
+            if !to_rebuild[si] {
+                continue
+            }
+            tmp_op.clear()
+            tmp_tr.clear()
+            tmp_rc.clear()
+            tmp_sk.clear()
 
-        let tris = triangulate_sector(map, si)
-        emit_sector_floor(map, ts, si, tris.view_of(), sc.is_up_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
-        emit_sector_ceil(map, ts, si, tris.view_of(), sc.is_low_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
-        emit_sector_walls(map, ts, si, mut tmp_op, mut tmp_tr)
+            let tris = triangulate_sector(map, si)
+            emit_sector_floor(map, ts, si, tris.view_of(), sc.is_up_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
+            emit_sector_ceil(map, ts, si, tris.view_of(), sc.is_low_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
+            emit_sector_walls(map, ts, si, mut tmp_op, mut tmp_tr)
 
-        let chunk = sc.sector_chunks[si]
-        let ok_op = overwrite_span(mut sc.opaque, chunk.opaque, tmp_op.view_of(), PASS_OPAQUE, mut sc.dirty_ranges)
-        let ok_tr = overwrite_span(mut sc.trans, chunk.trans, tmp_tr.view_of(), PASS_TRANS, mut sc.dirty_ranges)
-        let ok_rc = overwrite_span(mut sc.ror_cap, chunk.ror_cap, tmp_rc.view_of(), PASS_ROR_CAP, mut sc.dirty_ranges)
-        let ok_sk = overwrite_span(mut sc.sky, chunk.sky, tmp_sk.view_of(), PASS_SKY, mut sc.dirty_ranges)
-        if !(ok_op && ok_tr && ok_rc && ok_sk) {
-            needs_full = true
-            break
+            let chunk = sc.sector_chunks[si]
+            let ok_op = overwrite_span(mut sc.opaque, chunk.opaque, tmp_op.view_of(), PASS_OPAQUE, mut sc.dirty_ranges)
+            let ok_tr = overwrite_span(mut sc.trans, chunk.trans, tmp_tr.view_of(), PASS_TRANS, mut sc.dirty_ranges)
+            let ok_rc = overwrite_span(mut sc.ror_cap, chunk.ror_cap, tmp_rc.view_of(), PASS_ROR_CAP, mut sc.dirty_ranges)
+            let ok_sk = overwrite_span(mut sc.sky, chunk.sky, tmp_sk.view_of(), PASS_SKY, mut sc.dirty_ranges)
+            if !(ok_op && ok_tr && ok_rc && ok_sk) {
+                needs_full = true
+                break
+            }
+            rebuilt_count = rebuilt_count + 1u32
         }
-        rebuilt_count = rebuilt_count + 1u32
     }
 
     if needs_full {
@@ -352,6 +369,7 @@ pub fn Scene.rebuild_dirty(mut sc: Scene, map: formats.BloodMap, ts: formats.Til
             mut sc.ror_links,
             mut sc.sector_chunks,
         )
+        sc.full_rebuild_pending = true
         sc.dirty_ranges.clear()
         if sc.opaque.len() > 0u64 {
             sc.dirty_ranges.push((PASS_OPAQUE, 0u32, sc.opaque.len().to_u32()))
@@ -371,6 +389,12 @@ pub fn Scene.rebuild_dirty(mut sc: Scene, map: formats.BloodMap, ts: formats.Til
     rebuilt_count
 }
 
+pub fn Scene.take_full_rebuild_pending(mut sc: Scene) -> bool {
+    let pending = sc.full_rebuild_pending
+    sc.full_rebuild_pending = false
+    pending
+}
+
 pub fn Scene.take_dirty_ranges(mut sc: Scene) -> Vec<(u32, u32, u32)> {
     let out: Vec<(u32, u32, u32)> = Vec.with_capacity(sc.dirty_ranges.len())
     for item in sc.dirty_ranges {
@@ -385,6 +409,32 @@ pub fn Scene.camera_stack(sc: Scene, sect_id: i32) -> i32 {
         return -1i32
     }
     sc.sector_stack[sect_id.to_u64()].to_i32()
+}
+
+pub fn Scene.build_sprites_slice(
+    sc: Scene,
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sprites: [formats.Sprite],
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_id: i32,
+    mut out_verts: Vec<SceneVertex>,
+) -> SpriteCounts {
+    build_sprite_quads_slice(
+        map,
+        ts,
+        sprites,
+        sc.sector_stack.view_of(),
+        cam_x,
+        cam_y,
+        cam_z,
+        cam_yaw,
+        stack_id,
+        mut out_verts,
+    )
 }
 
 pub fn Scene.build_sprites(

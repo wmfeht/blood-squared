@@ -1,0 +1,967 @@
+namespace sim
+
+pub const MAX_RX_CHANNELS: u64 = 4096u64
+
+pub fn build_rx_buckets(geo: formats.BloodMap) -> EventQueue {
+    let counts: Vec<u16> = Vec.with_capacity(MAX_RX_CHANNELS)
+    for _i in 0u64..MAX_RX_CHANNELS {
+        counts.push(0u16)
+    }
+
+    let raw: Vec<RxEntry> = Vec.new()
+    for si in 0u64..geo.sectors.len() {
+        let xi = geo.sectors[si].extra
+        if xi > 0i16 && xi.to_u64() < geo.x_sectors.len() {
+            let rx = geo.x_sectors[xi.to_u64()].rx_id.to_u64()
+            if rx > 0u64 && rx < MAX_RX_CHANNELS {
+                raw.push(RxEntry { rx_id: rx.to_u16(), obj_type: OBJ_SECTOR, obj_idx: si.to_u16() })
+                counts[rx] = counts[rx] + 1u16
+            }
+        }
+    }
+    for wi in 0u64..geo.walls.len() {
+        let xi = geo.walls[wi].extra
+        if xi > 0i16 && xi.to_u64() < geo.x_walls.len() {
+            let rx = geo.x_walls[xi.to_u64()].rx_id.to_u64()
+            if rx > 0u64 && rx < MAX_RX_CHANNELS {
+                raw.push(RxEntry { rx_id: rx.to_u16(), obj_type: OBJ_WALL, obj_idx: wi.to_u16() })
+                counts[rx] = counts[rx] + 1u16
+            }
+        }
+    }
+    for ai in 0u64..geo.sprites.len() {
+        let xi = geo.sprites[ai].extra
+        if xi > 0i16 && xi.to_u64() < geo.x_sprites.len() {
+            let rx = geo.x_sprites[xi.to_u64()].rx_id.to_u64()
+            if rx > 0u64 && rx < MAX_RX_CHANNELS {
+                raw.push(RxEntry { rx_id: rx.to_u16(), obj_type: OBJ_SPRITE, obj_idx: ai.to_u16() })
+                counts[rx] = counts[rx] + 1u16
+            }
+        }
+    }
+
+    let head: Vec<u16> = Vec.with_capacity(MAX_RX_CHANNELS + 1u64)
+    let running: u16 = 0u16
+    for ch in 0u64..MAX_RX_CHANNELS {
+        head.push(running)
+        running = running + counts[ch]
+    }
+    head.push(running)
+
+    let cursor: Vec<u16> = Vec.with_capacity(MAX_RX_CHANNELS)
+    for ch in 0u64..MAX_RX_CHANNELS {
+        cursor.push(head[ch])
+    }
+
+    let sorted: Vec<RxEntry> = Vec.with_capacity(raw.len())
+    for _i in 0u64..raw.len() {
+        sorted.push(RxEntry { rx_id: 0u16, obj_type: 0u8, obj_idx: 0u16 })
+    }
+    for entry in raw {
+        let ch = entry.rx_id.to_u64()
+        let dst = cursor[ch].to_u64()
+        sorted[dst] = entry
+        cursor[ch] = cursor[ch] + 1u16
+    }
+
+    EventQueue {
+        rx_buckets: move sorted,
+        bucket_head: move head,
+        delayed: Vec.new(),
+    }
+}
+
+pub fn ev_kill(mut events: EventQueue, target_type: u8, target_idx: u16) {
+    let i = events.delayed.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let e = events.delayed[i]
+        if e.target_type == target_type && e.target_idx == target_idx {
+            let last = events.delayed.len() - 1u64
+            if i != last {
+                events.delayed[i] = events.delayed[last]
+            }
+            let _pop = events.delayed.pop() ?? DelayedEvent {
+                due_tick: 0u32, src_type: 0u8, src_idx: 0u16, target_type: 0u8, target_idx: 0u16, cmd: 0u8, causer: SPRITE_NONE,
+            }
+        }
+    }
+}
+
+pub fn ev_post(
+    mut events: EventQueue,
+    tick: u32,
+    delay_ticks: u32,
+    src_type: u8,
+    src_idx: u16,
+    target_type: u8,
+    target_idx: u16,
+    cmd: u8,
+    causer: SpriteId,
+) {
+    events.delayed.push(DelayedEvent {
+        due_tick: tick + delay_ticks,
+        src_type: src_type,
+        src_idx: src_idx,
+        target_type: target_type,
+        target_idx: target_idx,
+        cmd: cmd,
+        causer: causer,
+    })
+}
+
+fn check_key_allowed(mut world: World, key: u8, from_player: bool) -> bool {
+    if key == 0u8 || key > 7u8 {
+        return true
+    }
+    let mask = 1u32 << (key.to_u32() - 1u32)
+    if (world.player.keys_mask & mask) != 0u32 {
+        return true
+    }
+    if from_player {
+        set_player_msg(mut world, MSG_LOCKED, 60u16)
+    }
+    false
+}
+
+fn get_source_state_and_busy(world: World, src_type: u8, src_idx: u16) -> (u32, i32) {
+    let idx = src_idx.to_u64()
+    if src_type == OBJ_SECTOR && idx < world.geo.sectors.len() {
+        let xi = world.geo.sectors[idx].extra
+        if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+            let xs = world.geo.x_sectors[xi.to_u64()]
+            return (xs.state, xs.busy.to_i32())
+        }
+    } else if src_type == OBJ_WALL && idx < world.geo.walls.len() {
+        let xi = world.geo.walls[idx].extra
+        if xi > 0i16 && xi.to_u64() < world.geo.x_walls.len() {
+            let xw = world.geo.x_walls[xi.to_u64()]
+            return (xw.state, xw.busy.to_i32())
+        }
+    } else if src_type == OBJ_SPRITE && idx < world.actors.len() {
+        let xi = world.actors.xspr_idx[idx].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let xsp = world.geo.x_sprites[xi]
+            return (xsp.state, xsp.busy.to_i32())
+        }
+    }
+    (0u32, 0i32)
+}
+
+/// Mirrors NBlood SetSectorState (triggers.cpp:133-163); uses stop_on/stop_off/re_trigger_a/b.
+pub fn set_sector_state(mut world: World, sec_idx: u64, n_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    if sec_idx >= world.geo.sectors.len() {
+        return false
+    }
+    let xi_s = world.geo.sectors[sec_idx].extra
+    if xi_s <= 0i16 || xi_s.to_u64() >= world.geo.x_sectors.len() {
+        return false
+    }
+    let xi = xi_s.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    if (xs.busy & 0xffffu32) == 0u32 && xs.state == n_state {
+        return false
+    }
+    world.geo.x_sectors[xi].busy = n_state << 16u32
+    world.geo.x_sectors[xi].state = n_state
+    ev_kill(mut world.events, OBJ_SECTOR, sec_idx.to_u16())
+
+    if n_state == 1u32 {
+        if xs.command != CMD_LINK.to_u32() && xs.trigger_on != 0u32 && xs.tx_id > 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SECTOR,
+                src_idx: sec_idx.to_u16(),
+                tx_id: xs.tx_id.to_u16(),
+                cmd: xs.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xs.stop_on {
+            world.geo.x_sectors[xi].stop_on = false
+            world.geo.x_sectors[xi].stop_off = false
+        } else if xs.re_trigger_a {
+            let delay = xs.wait_time_a.to_u32() * 3u32
+            ev_post(mut world.events, world.tick, delay, OBJ_SELF_RETURN, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_OFF, causer)
+        }
+    } else {
+        if xs.command != CMD_LINK.to_u32() && xs.trigger_off != 0u32 && xs.tx_id > 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SECTOR,
+                src_idx: sec_idx.to_u16(),
+                tx_id: xs.tx_id.to_u16(),
+                cmd: xs.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xs.stop_off {
+            world.geo.x_sectors[xi].stop_on = false
+            world.geo.x_sectors[xi].stop_off = false
+        } else if xs.re_trigger_b {
+            let delay = xs.wait_time_b.to_u32() * 3u32
+            ev_post(mut world.events, world.tick, delay, OBJ_SELF_RETURN, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_ON, causer)
+        }
+    }
+    true
+}
+
+/// Mirrors NBlood SetWallState (triggers.cpp:112-131); uses rest_state + wait_time.
+pub fn set_wall_state(mut world: World, wall_idx: u64, n_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    if wall_idx >= world.geo.walls.len() {
+        return false
+    }
+    let xi_s = world.geo.walls[wall_idx].extra
+    if xi_s <= 0i16 || xi_s.to_u64() >= world.geo.x_walls.len() {
+        return false
+    }
+    let xi = xi_s.to_u64()
+    let xw = world.geo.x_walls[xi]
+    if (xw.busy & 0xffffu32) == 0u32 && xw.state == n_state {
+        return false
+    }
+    world.geo.x_walls[xi].busy = n_state << 16u32
+    world.geo.x_walls[xi].state = n_state
+    ev_kill(mut world.events, OBJ_WALL, wall_idx.to_u16())
+
+    if xw.rest_state.to_u32() != n_state && xw.wait_time > 0u16 {
+        let ret_cmd = if xw.rest_state != 0u8 { CMD_ON } else { CMD_OFF }
+        ev_post(mut world.events, world.tick, xw.wait_time.to_u32() * 3u32, OBJ_SELF_RETURN, wall_idx.to_u16(), OBJ_WALL, wall_idx.to_u16(), ret_cmd, causer)
+    }
+    if xw.tx_id > 0u32 && xw.command != CMD_LINK.to_u32() {
+        if xw.trigger_on != 0u32 && n_state != 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_WALL,
+                src_idx: wall_idx.to_u16(),
+                tx_id: xw.tx_id.to_u16(),
+                cmd: xw.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xw.trigger_off != 0u32 && n_state == 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_WALL,
+                src_idx: wall_idx.to_u16(),
+                tx_id: xw.tx_id.to_u16(),
+                cmd: xw.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+    }
+    true
+}
+
+/// Mirrors NBlood SetSpriteState (triggers.cpp:85-108); uses rest_state + wait_time.
+pub fn set_sprite_state(mut world: World, spr_idx: u64, n_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    if spr_idx >= world.actors.len() {
+        return false
+    }
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+        return false
+    }
+    let xsp = world.geo.x_sprites[xi]
+    if (xsp.busy & 0xffffu32) == 0u32 && xsp.state == n_state {
+        return false
+    }
+    world.geo.x_sprites[xi].busy = n_state << 16u32
+    world.geo.x_sprites[xi].state = n_state
+    ev_kill(mut world.events, OBJ_SPRITE, spr_idx.to_u16())
+
+    if xsp.rest_state.to_u32() != n_state && xsp.wait_time > 0u16 {
+        let ret_cmd = if xsp.rest_state != 0u8 { CMD_ON } else { CMD_OFF }
+        ev_post(mut world.events, world.tick, xsp.wait_time.to_u32() * 3u32, OBJ_SELF_RETURN, spr_idx.to_u16(), OBJ_SPRITE, spr_idx.to_u16(), ret_cmd, causer)
+    }
+    if xsp.tx_id > 0u32 && xsp.command != CMD_LINK.to_u32() {
+        if xsp.trigger_on != 0u32 && n_state != 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SPRITE,
+                src_idx: spr_idx.to_u16(),
+                tx_id: xsp.tx_id.to_u16(),
+                cmd: xsp.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xsp.trigger_off != 0u32 && n_state == 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SPRITE,
+                src_idx: spr_idx.to_u16(),
+                tx_id: xsp.tx_id.to_u16(),
+                cmd: xsp.command.to_u8(),
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+    }
+    true
+}
+
+/// Breaks both sides of a kWallGib (511) masked portal (triggers.cpp:662-690).
+pub fn kill_wall_gib(mut world: World, wall_idx: u64) {
+    if wall_idx >= world.geo.walls.len() {
+        return
+    }
+    let clear_mask = 65535u16 ^ (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)
+    world.geo.walls[wall_idx].cstat = world.geo.walls[wall_idx].cstat & clear_mask
+    let xwi = world.geo.walls[wall_idx].extra
+    if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
+        world.geo.x_walls[xwi.to_u64()].state = 1u32
+        world.geo.x_walls[xwi.to_u64()].busy = 65536u32
+    }
+    if wall_idx < world.motion.wall_to_sec.len() {
+        let s1 = world.motion.wall_to_sec[wall_idx]
+        if s1 != 0xFFFFu16 {
+            mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, s1.to_u64())
+        }
+    }
+    let nw = world.geo.walls[wall_idx].next_wall
+    if nw >= 0i16 && nw.to_u64() < world.geo.walls.len() {
+        let nwu = nw.to_u64()
+        world.geo.walls[nwu].cstat = world.geo.walls[nwu].cstat & clear_mask
+        let nxwi = world.geo.walls[nwu].extra
+        if nxwi > 0i16 && nxwi.to_u64() < world.geo.x_walls.len() {
+            world.geo.x_walls[nxwi.to_u64()].state = 1u32
+            world.geo.x_walls[nxwi.to_u64()].busy = 65536u32
+        }
+        if nwu < world.motion.wall_to_sec.len() {
+            let s2 = world.motion.wall_to_sec[nwu]
+            if s2 != 0xFFFFu16 {
+                mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, s2.to_u64())
+            }
+        }
+    }
+}
+
+pub fn operate_teleport(mut world: World, sec_idx: u64) {
+    if sec_idx >= world.geo.sectors.len() {
+        return
+    }
+    let xi = world.geo.sectors[sec_idx].extra
+    if xi <= 0i16 || xi.to_u64() >= world.geo.x_sectors.len() {
+        return
+    }
+    let m0 = world.geo.x_sectors[xi.to_u64()].marker0.to_u64()
+    if m0 >= world.actors.len() {
+        return
+    }
+    let dest_sec = world.actors.sect[m0].raw.to_u64()
+    if dest_sec >= world.geo.sectors.len() {
+        return
+    }
+    let dz = world.geo.sectors[dest_sec].floor_z - world.geo.sectors[sec_idx].floor_z
+    world.player.x = world.actors.pos_x[m0]
+    world.player.y = world.actors.pos_y[m0]
+    world.player.z = world.player.z + dz
+    world.player.ang = world.actors.ang[m0].to_i32() & 2047i32
+    world.player.sect = SectorId { raw: dest_sec.to_u16() }
+    if world.actors.is_live(world.player.sprite_id) {
+        let pi = world.player.sprite_id.index.to_u64()
+        world.actors.pos_x[pi] = world.player.x
+        world.actors.pos_y[pi] = world.player.y
+        world.actors.pos_z[pi] = world.player.z
+        world.actors.ang[pi] = world.player.ang.to_i16()
+        world.actors.sect[pi] = world.player.sect
+    }
+}
+
+fn sector_busy_kind(stype: i16) -> u8 {
+    if stype == SECTOR_Z_MOTION_SPRITE {
+        BUSY_KIND_VSPRITE
+    } else if stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE {
+        BUSY_KIND_HDOOR
+    } else if stype == SECTOR_ROTATE {
+        BUSY_KIND_RDOOR
+    } else {
+        BUSY_KIND_VDOOR
+    }
+}
+
+fn start_sector_motion(mut world: World, sec_idx: u64, xi: u64, target_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let xs = world.geo.x_sectors[xi]
+    let stype = world.geo.sectors[sec_idx].lotag
+    if target_state == 1u32 {
+        let btime = clip_low_i32((120i32 * xs.busy_time_a.to_i32()) / 10i32, 1i32)
+        if xs.busy_time_a == 0u16 {
+            let kind = sector_busy_kind(stype)
+            let _s = if kind == BUSY_KIND_VSPRITE {
+                v_sprite_busy(mut world, sec_idx, 65536i32, causer, mut cmds)
+            } else if kind == BUSY_KIND_HDOOR {
+                h_door_busy(mut world, sec_idx, 65536i32, causer, mut cmds)
+            } else if kind == BUSY_KIND_RDOOR {
+                r_door_busy(mut world, sec_idx, 65536i32, causer, mut cmds)
+            } else {
+                v_door_busy(mut world, sec_idx, 65536i32, causer, mut cmds)
+            }
+            return
+        }
+        let delta = 65536i32 / btime
+        add_busy(mut world.motion, sec_idx.to_u16(), sector_busy_kind(stype), xs.busy.to_i32(), delta)
+    } else {
+        let btime = clip_low_i32((120i32 * xs.busy_time_b.to_i32()) / 10i32, 1i32)
+        if xs.busy_time_b == 0u16 {
+            let kind = sector_busy_kind(stype)
+            let _s = if kind == BUSY_KIND_VSPRITE {
+                v_sprite_busy(mut world, sec_idx, 0i32, causer, mut cmds)
+            } else if kind == BUSY_KIND_HDOOR {
+                h_door_busy(mut world, sec_idx, 0i32, causer, mut cmds)
+            } else if kind == BUSY_KIND_RDOOR {
+                r_door_busy(mut world, sec_idx, 0i32, causer, mut cmds)
+            } else {
+                v_door_busy(mut world, sec_idx, 0i32, causer, mut cmds)
+            }
+            return
+        }
+        let delta = -65536i32 / btime
+        add_busy(mut world.motion, sec_idx.to_u16(), sector_busy_kind(stype), xs.busy.to_i32(), delta)
+    }
+}
+
+pub fn link_sector(mut world: World, sec_idx: u64, src_busy: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if sec_idx >= world.geo.sectors.len() {
+        return
+    }
+    let stype = world.geo.sectors[sec_idx].lotag
+    if stype == SECTOR_Z_MOTION_SPRITE {
+        let _s = v_sprite_busy(mut world, sec_idx, src_busy, causer, mut cmds)
+    } else if stype == SECTOR_Z_MOTION {
+        let _s = v_door_busy(mut world, sec_idx, src_busy, causer, mut cmds)
+    } else if stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE {
+        let _s = h_door_busy(mut world, sec_idx, src_busy, causer, mut cmds)
+    } else if stype == SECTOR_ROTATE {
+        let _s = r_door_busy(mut world, sec_idx, src_busy, causer, mut cmds)
+    } else {
+        let xi = world.geo.sectors[sec_idx].extra
+        if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+            world.geo.x_sectors[xi.to_u64()].busy = src_busy.to_u32()
+            if (src_busy & 0xffffi32) == 0i32 {
+                let _ok = set_sector_state(mut world, sec_idx, (src_busy >> 16i32).to_u32(), causer, mut cmds)
+            }
+        }
+    }
+}
+
+pub fn link_sprite(mut world: World, spr_idx: u64, src_type: u8, src_idx: u16, src_busy: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if spr_idx >= world.actors.len() {
+        return
+    }
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+        return
+    }
+    if world.actors.kind[spr_idx] == SWITCH_COMBO && src_type == OBJ_SPRITE {
+        let s2 = src_idx.to_u64()
+        if s2 < world.actors.len() {
+            let x2 = world.actors.xspr_idx[s2].raw.to_u64()
+            if x2 > 0u64 && x2 < world.geo.x_sprites.len() {
+                let d1 = world.geo.x_sprites[x2].data1
+                world.geo.x_sprites[xi].data1 = d1
+                let ns = if d1 == world.geo.x_sprites[xi].data2 { 1u32 } else { 0u32 }
+                let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
+                return
+            }
+        }
+    }
+    world.geo.x_sprites[xi].busy = src_busy.to_u32()
+    if (src_busy & 0xffffi32) == 0i32 {
+        let _ok = set_sprite_state(mut world, spr_idx, (src_busy >> 16i32).to_u32(), causer, mut cmds)
+    }
+}
+
+pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src_idx: u16, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if sec_idx >= world.geo.sectors.len() {
+        return
+    }
+    let xi_s = world.geo.sectors[sec_idx].extra
+    if xi_s <= 0i16 || xi_s.to_u64() >= world.geo.x_sectors.len() {
+        return
+    }
+    let xi = xi_s.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    if xs.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    let is_self_return = src_type == OBJ_SELF_RETURN
+    if !is_self_return && xs.trigger_once && xs.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    if cmd == CMD_LOCK {
+        world.geo.x_sectors[xi].locked = true
+        return
+    }
+    if cmd == CMD_UNLOCK {
+        world.geo.x_sectors[xi].locked = false
+        return
+    }
+    if cmd == CMD_TOGGLE_LOCK {
+        world.geo.x_sectors[xi].locked = !xs.locked
+        return
+    }
+    if cmd == CMD_STOP_OFF {
+        world.geo.x_sectors[xi].stop_off = true
+        return
+    }
+    if cmd == CMD_STOP_ON {
+        world.geo.x_sectors[xi].stop_on = true
+        return
+    }
+    if cmd == CMD_STOP_NEXT {
+        world.geo.x_sectors[xi].stop_on = true
+        world.geo.x_sectors[xi].stop_off = true
+        return
+    }
+    if cmd == CMD_LINK {
+        let sb = get_source_state_and_busy(world, src_type, src_idx)
+        link_sector(mut world, sec_idx, sb.1, causer, mut cmds)
+        return
+    }
+
+    let stype = world.geo.sectors[sec_idx].lotag
+    if stype == SECTOR_TELEPORT {
+        operate_teleport(mut world, sec_idx)
+        return
+    }
+
+    let target_state: u32 = if cmd == CMD_OFF {
+        0u32
+    } else if cmd == CMD_ON {
+        1u32
+    } else if cmd == CMD_TOGGLE {
+        if xs.state != 0u32 { 0u32 } else { 1u32 }
+    } else if cmd >= CMD_NUMBERIC_MIN {
+        if xs.state != 0u32 { 0u32 } else { 1u32 }
+    } else {
+        return
+    }
+
+    let moving = (xs.busy & 0xffffu32) != 0u32
+    if moving && !xs.interruptable {
+        return
+    }
+    if !moving && xs.state == target_state {
+        return
+    }
+    if xs.trigger_once && !is_self_return {
+        world.geo.x_sectors[xi].is_triggered = true
+    }
+    if stype == SECTOR_Z_MOTION || stype == SECTOR_Z_MOTION_SPRITE || stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE || stype == SECTOR_ROTATE {
+        start_sector_motion(mut world, sec_idx, xi, target_state, causer, mut cmds)
+    } else {
+        let _ok = set_sector_state(mut world, sec_idx, target_state, causer, mut cmds)
+    }
+}
+
+pub fn operate_wall(mut world: World, wall_idx: u64, cmd: u8, src_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if wall_idx >= world.geo.walls.len() {
+        return
+    }
+    let w = world.geo.walls[wall_idx]
+    let xi_s = w.extra
+    if xi_s <= 0i16 || xi_s.to_u64() >= world.geo.x_walls.len() {
+        return
+    }
+    let xi = xi_s.to_u64()
+    let xw = world.geo.x_walls[xi]
+    if xw.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    let is_self_return = src_type == OBJ_SELF_RETURN
+    if !is_self_return && xw.trigger_once && xw.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    if cmd == CMD_LOCK {
+        world.geo.x_walls[xi].locked = true
+        return
+    }
+    if cmd == CMD_UNLOCK {
+        world.geo.x_walls[xi].locked = false
+        return
+    }
+    if cmd == CMD_TOGGLE_LOCK {
+        world.geo.x_walls[xi].locked = !xw.locked
+        return
+    }
+
+    if w.lotag == WALL_GIB && (cmd == CMD_ON || cmd == CMD_WALL_IMPACT) {
+        kill_wall_gib(mut world, wall_idx)
+        return
+    }
+
+    let target_state: u32 = if cmd == CMD_OFF {
+        0u32
+    } else if cmd == CMD_ON || cmd == CMD_WALL_IMPACT {
+        1u32
+    } else {
+        if xw.state != 0u32 { 0u32 } else { 1u32 }
+    }
+    if (xw.busy & 0xffffu32) == 0u32 && xw.state == target_state {
+        return
+    }
+    if xw.trigger_once && !is_self_return {
+        world.geo.x_walls[xi].is_triggered = true
+    }
+    let _ok = set_wall_state(mut world, wall_idx, target_state, causer, mut cmds)
+}
+
+pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src_idx: u16, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if spr_idx >= world.actors.len() {
+        return
+    }
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+        return
+    }
+    let xsp = world.geo.x_sprites[xi]
+    if xsp.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    let is_self_return = src_type == OBJ_SELF_RETURN
+    if !is_self_return && xsp.trigger_once && xsp.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+        return
+    }
+    if cmd == CMD_LOCK {
+        world.geo.x_sprites[xi].locked = true
+        return
+    }
+    if cmd == CMD_UNLOCK {
+        world.geo.x_sprites[xi].locked = false
+        return
+    }
+    if cmd == CMD_TOGGLE_LOCK {
+        world.geo.x_sprites[xi].locked = !xsp.locked
+        return
+    }
+    if cmd == CMD_LINK {
+        let sb = get_source_state_and_busy(world, src_type, src_idx)
+        link_sprite(mut world, spr_idx, src_type, src_idx, sb.1, causer, mut cmds)
+        return
+    }
+
+    let kind = world.actors.kind[spr_idx]
+    if kind == SWITCH_ONE_WAY {
+        let ns: u32 = if cmd == CMD_OFF {
+            0u32
+        } else if cmd == CMD_ON {
+            1u32
+        } else {
+            (xsp.rest_state ^ 1u8).to_u32()
+        }
+        let sfx = if ns == 1u32 { xsp.data1 } else { xsp.data2 }
+        if sfx > 0i32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: sfx,
+                chan_id: -1i32,
+                x: world.actors.pos_x[spr_idx],
+                y: world.actors.pos_y[spr_idx],
+                z: world.actors.pos_z[spr_idx],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+        if xsp.trigger_once {
+            world.geo.x_sprites[xi].is_triggered = true
+        }
+        let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
+        return
+    }
+
+    if kind == SWITCH_COMBO {
+        let d3 = xsp.data3
+        if d3 > 0i32 {
+            let d1 = xsp.data1
+            if cmd == CMD_OFF {
+                d1 = d1 - 1i32
+                if d1 < 0i32 {
+                    d1 = d1 + d3
+                }
+            } else {
+                d1 = d1 + 1i32
+                if d1 >= d3 {
+                    d1 = d1 - d3
+                }
+            }
+            world.geo.x_sprites[xi].data1 = d1
+        }
+        if xsp.data4 > 0u32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: xsp.data4.to_i32(),
+                chan_id: -1i32,
+                x: world.actors.pos_x[spr_idx],
+                y: world.actors.pos_y[spr_idx],
+                z: world.actors.pos_z[spr_idx],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+        if xsp.command == CMD_LINK.to_u32() && xsp.tx_id > 0u32 {
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SPRITE,
+                src_idx: spr_idx.to_u16(),
+                tx_id: xsp.tx_id.to_u16(),
+                cmd: CMD_LINK,
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        let cur_d1 = world.geo.x_sprites[xi].data1
+        let ns = if cur_d1 == xsp.data2 { 1u32 } else { 0u32 }
+        if xsp.trigger_once {
+            world.geo.x_sprites[xi].is_triggered = true
+        }
+        let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
+        return
+    }
+
+    let ns: u32 = if cmd == CMD_OFF {
+        0u32
+    } else if cmd == CMD_ON || cmd == CMD_WALL_IMPACT {
+        1u32
+    } else {
+        if xsp.state != 0u32 { 0u32 } else { 1u32 }
+    }
+    if xsp.trigger_once {
+        world.geo.x_sprites[xi].is_triggered = true
+    }
+    let _ok = set_sprite_state(mut world, spr_idx, ns, causer, mut cmds)
+}
+
+pub fn handle_fire_event(
+    mut world: World,
+    src_type: u8,
+    src_idx: u16,
+    tx_id: u16,
+    raw_cmd: u8,
+    causer: SpriteId,
+    mut cmds: Vec<WorldCmd>,
+) {
+    if tx_id == CHANNEL_LEVEL_EXIT_NORMAL {
+        cmds.push(WorldCmd.LevelExit { secret: false })
+        return
+    }
+    if tx_id == CHANNEL_LEVEL_EXIT_SECRET {
+        cmds.push(WorldCmd.LevelExit { secret: true })
+        return
+    }
+    if tx_id == CHANNEL_SECRET_FOUND {
+        world.secret_count = world.secret_count + 1u16
+        return
+    }
+    if tx_id == 0u16 || tx_id.to_u64() >= MAX_RX_CHANNELS {
+        return
+    }
+
+    let cmd = raw_cmd
+    if cmd == CMD_STATE || cmd == CMD_NOT_STATE {
+        let sb = get_source_state_and_busy(world, src_type, src_idx)
+        let active = sb.0 != 0u32
+        cmd = if cmd == CMD_STATE {
+            if active { CMD_ON } else { CMD_OFF }
+        } else {
+            if active { CMD_OFF } else { CMD_ON }
+        }
+    }
+
+    let ch = tx_id.to_u64()
+    let start = world.events.bucket_head[ch].to_u64()
+    let end = world.events.bucket_head[ch + 1u64].to_u64()
+    for bi in start..end {
+        let target = world.events.rx_buckets[bi]
+        if target.obj_type == OBJ_SECTOR {
+            operate_sector(mut world, target.obj_idx.to_u64(), cmd, src_type, src_idx, causer, mut cmds)
+        } else if target.obj_type == OBJ_WALL {
+            operate_wall(mut world, target.obj_idx.to_u64(), cmd, src_type, causer, mut cmds)
+        } else if target.obj_type == OBJ_SPRITE {
+            operate_sprite(mut world, target.obj_idx.to_u64(), cmd, src_type, src_idx, causer, mut cmds)
+        }
+    }
+}
+
+pub fn step_events_due(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let due: Vec<DelayedEvent> = Vec.new()
+    let i = world.events.delayed.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let e = world.events.delayed[i]
+        if e.due_tick <= world.tick {
+            let last = world.events.delayed.len() - 1u64
+            if i != last {
+                world.events.delayed[i] = world.events.delayed[last]
+            }
+            let _pop = world.events.delayed.pop() ?? DelayedEvent {
+                due_tick: 0u32, src_type: 0u8, src_idx: 0u16, target_type: 0u8, target_idx: 0u16, cmd: 0u8, causer: SPRITE_NONE,
+            }
+            due.push(e)
+        }
+    }
+    for e in due {
+        if e.target_type == OBJ_SECTOR {
+            operate_sector(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
+        } else if e.target_type == OBJ_WALL {
+            operate_wall(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.causer, mut cmds)
+        } else if e.target_type == OBJ_SPRITE {
+            operate_sprite(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
+        }
+    }
+}
+
+pub fn player_use_action(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let c = cos_build(world.player.ang).to_f64() / 1073741824.0f64
+    let s = sin_build(world.player.ang).to_f64() / 1073741824.0f64
+    let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
+    let eye_z = world.player.z - player_eye_above(world.player.posture)
+    let hit = raycast_world(
+        world,
+        world.player.x,
+        world.player.y,
+        eye_z,
+        world.player.sect,
+        c,
+        s,
+        dz,
+        1024.0f64,
+        world.player.sprite_id,
+        true,
+    )
+
+    if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) {
+        let ai = hit.sprite_id.index.to_u64()
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let xsp = world.geo.x_sprites[xi]
+            if xsp.push && check_key_allowed(mut world, xsp.key, true) {
+                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id.index, world.player.sprite_id, mut cmds)
+            }
+        }
+        return
+    }
+
+    if hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
+        let wi = hit.wall_idx.to_u64()
+        let w = world.geo.walls[wi]
+        let xwi = w.extra
+        if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
+            let xw = world.geo.x_walls[xwi.to_u64()]
+            if xw.trigger_push && check_key_allowed(mut world, xw.key, true) {
+                operate_wall(mut world, wi, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id, mut cmds)
+                return
+            }
+        }
+        if w.next_sector >= 0i16 && w.next_sector.to_u64() < world.geo.sectors.len() {
+            let nsi = w.next_sector.to_u64()
+            let nxi = world.geo.sectors[nsi].extra
+            if nxi > 0i16 && nxi.to_u64() < world.geo.x_sectors.len() {
+                let nxs = world.geo.x_sectors[nxi.to_u64()]
+                if nxs.wall_push && check_key_allowed(mut world, nxs.key, true) {
+                    operate_sector(mut world, nsi, CMD_TOGGLE, OBJ_SECTOR, nsi.to_u16(), world.player.sprite_id, mut cmds)
+                    return
+                }
+            }
+        }
+    }
+
+    let psi = world.player.sect.raw.to_u64()
+    if psi < world.geo.sectors.len() {
+        let pxi = world.geo.sectors[psi].extra
+        if pxi > 0i16 && pxi.to_u64() < world.geo.x_sectors.len() {
+            let pxs = world.geo.x_sectors[pxi.to_u64()]
+            if pxs.push && check_key_allowed(mut world, pxs.key, true) {
+                operate_sector(mut world, psi, CMD_TOGGLE, OBJ_SECTOR, psi.to_u16(), world.player.sprite_id, mut cmds)
+            }
+        }
+    }
+}
+
+pub fn step_pickups_and_proximity(mut world: World, mut cmds: Vec<WorldCmd>) {
+    if world.player.dead {
+        return
+    }
+    let px = world.player.x.to_f64()
+    let py = world.player.y.to_f64()
+    let pz = world.player.z
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] {
+            continue
+        }
+        if world.actors.stat[ai] != STAT_ITEM {
+            continue
+        }
+        let kind = world.actors.kind[ai]
+        if kind != ITEM_KEY_SKULL
+            && kind != ITEM_KEY_DAGGER
+            && kind != ITEM_WEAPON_FLARE
+            && kind != ITEM_WEAPON_SHOTGUN
+            && kind != ITEM_AMMO_FLARES
+            && kind != ITEM_AMMO_SHELLS
+            && kind != ITEM_LIFE_ESSENCE
+            && kind != ITEM_MED_POUCH
+            && kind != ITEM_FIRST_AID
+            && kind != ITEM_LIFE_SEED
+        {
+            continue
+        }
+        let dx = world.actors.pos_x[ai].to_f64() - px
+        let dy = world.actors.pos_y[ai].to_f64() - py
+        let dz = abs_i32(world.actors.pos_z[ai] - pz)
+        if dx * dx + dy * dy <= 512.0f64 * 512.0f64 && dz <= 8192i32 {
+            let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            cmds.push(WorldCmd.PickupItem { sprite: id, kind: kind })
+        }
+    }
+}
+
+pub fn apply_pickup_item(mut world: World, sprite_id: SpriteId, kind: i16) {
+    if !world.actors.is_live(sprite_id) {
+        return
+    }
+    let picked = false
+    if kind == ITEM_KEY_SKULL {
+        world.player.keys_mask = world.player.keys_mask | 1u32
+        picked = true
+    } else if kind == ITEM_KEY_DAGGER {
+        world.player.keys_mask = world.player.keys_mask | 8u32
+        picked = true
+    } else if kind == ITEM_WEAPON_FLARE {
+        world.player.has_weapon[WPN_FLARE.to_u64()] = true
+        world.player.ammo[AMMO_FLARES] = clip_range_i32(world.player.ammo[AMMO_FLARES] + 8i32, 0i32, 100i32)
+        picked = true
+    } else if kind == ITEM_WEAPON_SHOTGUN {
+        world.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
+        world.player.ammo[AMMO_SHELLS] = clip_range_i32(world.player.ammo[AMMO_SHELLS] + 4i32, 0i32, 100i32)
+        picked = true
+    } else if kind == ITEM_AMMO_FLARES {
+        world.player.ammo[AMMO_FLARES] = clip_range_i32(world.player.ammo[AMMO_FLARES] + 8i32, 0i32, 100i32)
+        picked = true
+    } else if kind == ITEM_AMMO_SHELLS {
+        world.player.ammo[AMMO_SHELLS] = clip_range_i32(world.player.ammo[AMMO_SHELLS] + 4i32, 0i32, 100i32)
+        picked = true
+    } else if kind == ITEM_LIFE_ESSENCE {
+        if world.player.hp < 3200i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 320i32, 0i32, 3200i32)
+            picked = true
+        }
+    } else if kind == ITEM_MED_POUCH {
+        if world.player.hp < 1600i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 320i32, 0i32, 1600i32)
+            picked = true
+        }
+    } else if kind == ITEM_FIRST_AID {
+        if world.player.hp < 1600i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 800i32, 0i32, 1600i32)
+            picked = true
+        }
+    } else if kind == ITEM_LIFE_SEED {
+        if world.player.hp < 3200i32 {
+            world.player.hp = 3200i32
+            picked = true
+        }
+    }
+    if picked {
+        let _d = world.actors.despawn(sprite_id)
+        set_player_msg(mut world, MSG_PICKUP, 45u16)
+    }
+}

@@ -1,0 +1,936 @@
+namespace sim
+
+pub const HIT_NONE: u8 = 0u8
+pub const HIT_SECTOR_FLOOR: u8 = 1u8
+pub const HIT_SECTOR_CEIL: u8 = 2u8
+pub const HIT_WALL: u8 = 3u8
+pub const HIT_SPRITE: u8 = 4u8
+
+pub const POSTURE_STAND: u8 = 0u8
+pub const POSTURE_SWIM: u8 = 1u8
+pub const POSTURE_CROUCH: u8 = 2u8
+
+@derive(Copy)
+pub struct ZRangeResult {
+    pub ceil_z: i32,
+    pub floor_z: i32,
+    pub ceil_hit: u8,
+    pub floor_hit: u8,
+}
+
+@derive(Copy)
+pub struct ClipMoveResult {
+    pub x: i32,
+    pub y: i32,
+    pub sect: SectorId,
+    pub hit_type: u8,
+    pub hit_wall: i32,
+    pub hit_sprite: SpriteId,
+}
+
+@derive(Copy)
+pub struct PushMoveResult {
+    pub ok: bool,
+    pub x: i32,
+    pub y: i32,
+    pub sect: SectorId,
+}
+
+@derive(Copy)
+pub struct CheckLinkResult {
+    pub crossed: bool,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub sect: SectorId,
+}
+
+/// Build even-odd ray-cast point-in-sector (handles multi-loop hole sectors).
+pub fn inside(geo: formats.BloodMap, x: i32, y: i32, sec_idx: u64) -> bool {
+    if sec_idx >= geo.sectors.len() {
+        return false
+    }
+    let sec = geo.sectors[sec_idx]
+    if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+        return false
+    }
+    let ws = sec.wall_ptr.to_u64()
+    let we = ws + sec.wall_num.to_u64()
+    if we > geo.walls.len() {
+        return false
+    }
+    let crossings: u32 = 0u32
+    let px = x.to_f64()
+    let py = y.to_f64()
+    for wi in ws..we {
+        let w0 = geo.walls[wi]
+        let p2 = w0.point2
+        if p2 < 0i16 || p2.to_u64() >= geo.walls.len() {
+            continue
+        }
+        let w1 = geo.walls[p2.to_u64()]
+        let y0 = w0.y.to_f64()
+        let y1 = w1.y.to_f64()
+        let above0 = y0 > py
+        let above1 = y1 > py
+        if above0 == above1 {
+            continue
+        }
+        let x0 = w0.x.to_f64()
+        let x1 = w1.x.to_f64()
+        let ix = x0 + ((py - y0) * (x1 - x0)) / (y1 - y0)
+        if ix > px {
+            crossings = crossings + 1u32
+        }
+    }
+    (crossings & 1u32) == 1u32
+}
+
+fn inside_with_z(geo: formats.BloodMap, x: i32, y: i32, z: i32, sec_idx: u64) -> bool {
+    if !inside(geo, x, y, sec_idx) {
+        return false
+    }
+    let cz = scene.get_ceil_z_of_slope(geo, sec_idx, x, y)
+    let fz = scene.get_floor_z_of_slope(geo, sec_idx, x, y)
+    z >= cz - 1024i32 && z <= fz + 1024i32
+}
+
+pub fn update_sector(geo: formats.BloodMap, x: i32, y: i32, z: i32, hint_sect: SectorId) -> SectorId {
+    let ns = geo.sectors.len()
+    if ns == 0u64 {
+        return hint_sect
+    }
+    let hi = hint_sect.raw.to_u64()
+    if hi < ns {
+        if inside_with_z(geo, x, y, z, hi) {
+            return hint_sect
+        }
+        let sec = geo.sectors[hi]
+        if sec.wall_ptr >= 0i16 && sec.wall_num > 0i16 {
+            let ws = sec.wall_ptr.to_u64()
+            let we = ws + sec.wall_num.to_u64()
+            if we <= geo.walls.len() {
+                for wi in ws..we {
+                    let nsec = geo.walls[wi].next_sector
+                    if nsec >= 0i16 && nsec.to_u64() < ns {
+                        if inside_with_z(geo, x, y, z, nsec.to_u64()) {
+                            return SectorId { raw: nsec.to_u16() }
+                        }
+                    }
+                }
+            }
+        }
+
+        let visited: Vec<bool> = Vec.with_capacity(ns)
+        for _i in 0u64..ns {
+            visited.push(false)
+        }
+        let queue: Vec<u64> = Vec.new()
+        visited[hi] = true
+        queue.push(hi)
+        let head: u64 = 0u64
+        let popped: u32 = 0u32
+        while head < queue.len() && popped < 255u32 {
+            let s = queue[head]
+            head = head + 1u64
+            popped = popped + 1u32
+            if s != hi && inside(geo, x, y, s) {
+                return SectorId { raw: s.to_u16() }
+            }
+            let sc = geo.sectors[s]
+            if sc.wall_ptr >= 0i16 && sc.wall_num > 0i16 {
+                let ws2 = sc.wall_ptr.to_u64()
+                let we2 = ws2 + sc.wall_num.to_u64()
+                if we2 <= geo.walls.len() {
+                    for wi in ws2..we2 {
+                        let nsec = geo.walls[wi].next_sector
+                        if nsec >= 0i16 {
+                            let nu = nsec.to_u64()
+                            if nu < ns && !visited[nu] {
+                                visited[nu] = true
+                                queue.push(nu)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for si in 0u64..ns {
+        if inside_with_z(geo, x, y, z, si) {
+            return SectorId { raw: si.to_u16() }
+        }
+    }
+    for si in 0u64..ns {
+        if inside(geo, x, y, si) {
+            return SectorId { raw: si.to_u16() }
+        }
+    }
+    hint_sect
+}
+
+pub fn find_up_link(world: World, sec_idx: u64) -> Option<RorPairSim> {
+    for p in world.ror_links {
+        if p.up_sec.to_u64() == sec_idx {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+pub fn find_low_link(world: World, sec_idx: u64) -> Option<RorPairSim> {
+    for p in world.ror_links {
+        if p.low_sec.to_u64() == sec_idx {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+pub fn is_up_stack_sector(world: World, sec_idx: u64) -> bool {
+    match find_up_link(world, sec_idx) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn is_low_stack_sector(world: World, sec_idx: u64) -> bool {
+    match find_low_link(world, sec_idx) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+fn seg_dist_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64, f64) {
+    let abx = bx - ax
+    let aby = by - ay
+    let len2 = abx * abx + aby * aby
+    let t: f64 = if len2 > 0.0f64 {
+        let raw = ((px - ax) * abx + (py - ay) * aby) / len2
+        if raw < 0.0f64 { 0.0f64 } else if raw > 1.0f64 { 1.0f64 } else { raw }
+    } else {
+        0.0f64
+    }
+    let cx = ax + abx * t
+    let cy = ay + aby * t
+    let dx = px - cx
+    let dy = py - cy
+    (dx * dx + dy * dy, cx, cy)
+}
+
+pub fn get_z_range(world: World, x: i32, y: i32, z: i32, sect: SectorId, radius: i32) -> ZRangeResult {
+    let si = sect.raw.to_u64()
+    if si >= world.geo.sectors.len() {
+        return ZRangeResult { ceil_z: -1048576i32, floor_z: 1048576i32, ceil_hit: HIT_NONE, floor_hit: HIT_NONE }
+    }
+
+    let is_up = is_up_stack_sector(world, si)
+    let is_low = is_low_stack_sector(world, si)
+
+    // Relax portal floor of UpStack and portal ceiling of LowStack so actors fall through ROR apertures.
+    let ceil_z = if is_low {
+        -10485760i32
+    } else {
+        scene.get_ceil_z_of_slope(world.geo, si, x, y)
+    }
+    let floor_z = if is_up {
+        10485760i32
+    } else {
+        scene.get_floor_z_of_slope(world.geo, si, x, y)
+    }
+    let ceil_hit = if is_low { HIT_NONE } else { HIT_SECTOR_CEIL }
+    let floor_hit = if is_up { HIT_NONE } else { HIT_SECTOR_FLOOR }
+
+    let sec = world.geo.sectors[si]
+    if sec.wall_ptr >= 0i16 && sec.wall_num > 0i16 {
+        let ws = sec.wall_ptr.to_u64()
+        let we = ws + sec.wall_num.to_u64()
+        let r2 = (radius.to_f64()) * (radius.to_f64())
+        let px = x.to_f64()
+        let py = y.to_f64()
+        if we <= world.geo.walls.len() {
+            for wi in ws..we {
+                let w = world.geo.walls[wi]
+                if w.next_sector < 0i16 || (w.cstat & CSTAT_WALL_BLOCK) != 0u16 {
+                    continue
+                }
+                let p2 = w.point2
+                if p2 < 0i16 || p2.to_u64() >= world.geo.walls.len() {
+                    continue
+                }
+                let w2 = world.geo.walls[p2.to_u64()]
+                let d = seg_dist_sq(px, py, w.x.to_f64(), w.y.to_f64(), w2.x.to_f64(), w2.y.to_f64())
+                if d.0 >= r2 {
+                    continue
+                }
+                let nsi = w.next_sector.to_u64()
+                if nsi >= world.geo.sectors.len() {
+                    continue
+                }
+                let n_up = is_up_stack_sector(world, nsi)
+                let n_low = is_low_stack_sector(world, nsi)
+                if !n_low {
+                    let ncz = scene.get_ceil_z_of_slope(world.geo, nsi, x, y)
+                    if ncz > ceil_z && ncz <= z {
+                        ceil_z = ncz
+                        ceil_hit = HIT_SECTOR_CEIL
+                    }
+                }
+                if !n_up {
+                    let nfz = scene.get_floor_z_of_slope(world.geo, nsi, x, y)
+                    if nfz < floor_z && nfz >= z - PLAYER_STEP_UP_Z {
+                        floor_z = nfz
+                        floor_hit = HIT_SECTOR_FLOOR
+                    }
+                }
+            }
+        }
+    }
+
+    ZRangeResult { ceil_z: ceil_z, floor_z: floor_z, ceil_hit: ceil_hit, floor_hit: floor_hit }
+}
+
+fn is_wall_blocking(
+    world: World,
+    w: formats.Wall,
+    x: i32,
+    y: i32,
+    z_feet: i32,
+    step_up_z: i32,
+    headroom_z: i32,
+) -> bool {
+    if w.next_sector < 0i16 {
+        return true
+    }
+    if (w.cstat & CSTAT_WALL_BLOCK) != 0u16 {
+        return true
+    }
+    let nsi = w.next_sector.to_u64()
+    if nsi >= world.geo.sectors.len() {
+        return true
+    }
+    let n_low = is_low_stack_sector(world, nsi)
+    let n_up = is_up_stack_sector(world, nsi)
+    let ncz = if n_low { -10485760i32 } else { scene.get_ceil_z_of_slope(world.geo, nsi, x, y) }
+    let nfz = if n_up { 10485760i32 } else { scene.get_floor_z_of_slope(world.geo, nsi, x, y) }
+    if nfz < z_feet - step_up_z {
+        return true
+    }
+    if (nfz - ncz) < headroom_z {
+        return true
+    }
+    if ncz > z_feet - headroom_z {
+        return true
+    }
+    false
+}
+
+fn resolve_wall_circle(
+    px: f64,
+    py: f64,
+    radius: f64,
+    w0x: f64,
+    w0y: f64,
+    w1x: f64,
+    w1y: f64,
+) -> (bool, f64, f64, f64, f64) {
+    let d = seg_dist_sq(px, py, w0x, w0y, w1x, w1y)
+    let r2 = radius * radius
+    if d.0 >= r2 {
+        return (false, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    let dist = std.f64.sqrt(d.0)
+    let nx: f64 = 0.0f64
+    let ny: f64 = 0.0f64
+    if dist > 0.0001f64 {
+        nx = (px - d.1) / dist
+        ny = (py - d.2) / dist
+    } else {
+        let ex = w1x - w0x
+        let ey = w1y - w0y
+        let elen = std.f64.sqrt(ex * ex + ey * ey)
+        if elen > 0.0001f64 {
+            nx = -ey / elen
+            ny = ex / elen
+        } else {
+            nx = 1.0f64
+            ny = 0.0f64
+        }
+    }
+    let pen = radius - dist
+    (true, nx * pen, ny * pen, nx, ny)
+}
+
+fn gather_neighbor_sectors(world: World, start_sec: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    if start_sec >= world.geo.sectors.len() {
+        return out
+    }
+    out.push(start_sec)
+    let sec = world.geo.sectors[start_sec]
+    if sec.wall_ptr >= 0i16 && sec.wall_num > 0i16 {
+        let ws = sec.wall_ptr.to_u64()
+        let we = ws + sec.wall_num.to_u64()
+        if we <= world.geo.walls.len() {
+            for wi in ws..we {
+                let ns = world.geo.walls[wi].next_sector
+                if ns >= 0i16 && ns.to_u64() < world.geo.sectors.len() {
+                    let nsu = ns.to_u64()
+                    let dup = for existing in out {
+                        if existing == nsu {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !dup {
+                        out.push(nsu)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn clip_move_single(
+    world: World,
+    start_x: i32,
+    start_y: i32,
+    z_feet: i32,
+    dx: i32,
+    dy: i32,
+    start_sect: SectorId,
+    radius: i32,
+    step_up_z: i32,
+    headroom_z: i32,
+    max_iters: u32,
+    ignore_sprite: SpriteId,
+) -> ClipMoveResult {
+    let cur_x = start_x.to_f64() + dx.to_f64()
+    let cur_y = start_y.to_f64() + dy.to_f64()
+    let rf = radius.to_f64()
+    let hit_type = HIT_NONE
+    let hit_wall: i32 = -1i32
+    let hit_sprite = SPRITE_NONE
+    let prev_nx: f64 = 0.0f64
+    let prev_ny: f64 = 0.0f64
+    let has_prev = false
+
+    let iters = if max_iters == 0u32 { 1u32 } else { max_iters }
+    let sectors_to_check = gather_neighbor_sectors(world, start_sect.raw.to_u64())
+
+    for _it in 0u32..iters {
+        let best_pen2: f64 = 0.0f64
+        let best_px: f64 = 0.0f64
+        let best_py: f64 = 0.0f64
+        let best_nx: f64 = 0.0f64
+        let best_ny: f64 = 0.0f64
+        let best_kind = HIT_NONE
+        let best_wall: i32 = -1i32
+        let best_spr = SPRITE_NONE
+
+        for si in sectors_to_check {
+            let sec = world.geo.sectors[si]
+            if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+                continue
+            }
+            let ws = sec.wall_ptr.to_u64()
+            let we = ws + sec.wall_num.to_u64()
+            if we > world.geo.walls.len() {
+                continue
+            }
+            for wi in ws..we {
+                let w = world.geo.walls[wi]
+                if !is_wall_blocking(world, w, cur_x.to_i32(), cur_y.to_i32(), z_feet, step_up_z, headroom_z) {
+                    continue
+                }
+                let p2 = w.point2
+                if p2 < 0i16 || p2.to_u64() >= world.geo.walls.len() {
+                    continue
+                }
+                let w2 = world.geo.walls[p2.to_u64()]
+                let res = resolve_wall_circle(cur_x, cur_y, rf, w.x.to_f64(), w.y.to_f64(), w2.x.to_f64(), w2.y.to_f64())
+                if res.0 {
+                    let pen2 = res.1 * res.1 + res.2 * res.2
+                    if pen2 > best_pen2 {
+                        best_pen2 = pen2
+                        best_px = res.1
+                        best_py = res.2
+                        best_nx = res.3
+                        best_ny = res.4
+                        best_kind = HIT_WALL
+                        best_wall = wi.to_i32()
+                        best_spr = SPRITE_NONE
+                    }
+                }
+            }
+        }
+
+        let z_top = z_feet - headroom_z
+        let na = world.actors.len()
+        for ai in 0u64..na {
+            if !world.actors.alive[ai] {
+                continue
+            }
+            if ai.to_u16() == ignore_sprite.index && world.actors.gen[ai] == ignore_sprite.gen {
+                continue
+            }
+            if (world.actors.cstat[ai] & CSTAT_SPR_BLOCK) == 0u16 {
+                continue
+            }
+            let st = world.actors.stat[ai]
+            if st == STAT_MARKER || st == STAT_PATH_MARKER {
+                continue
+            }
+            let sz = world.actors.pos_z[ai]
+            if sz < z_top || sz - 0x2000i32 > z_feet {
+                continue
+            }
+            let sr = (world.actors.clipdist[ai].to_i32() << 2i32).to_f64()
+            let combined = rf + sr
+            let sdx = cur_x - world.actors.pos_x[ai].to_f64()
+            let sdy = cur_y - world.actors.pos_y[ai].to_f64()
+            let dist2 = sdx * sdx + sdy * sdy
+            if dist2 < combined * combined {
+                let dist = std.f64.sqrt(dist2)
+                let nx = if dist > 0.0001f64 { sdx / dist } else { 1.0f64 }
+                let ny = if dist > 0.0001f64 { sdy / dist } else { 0.0f64 }
+                let pen = combined - dist
+                let pen2 = pen * pen
+                if pen2 > best_pen2 {
+                    best_pen2 = pen2
+                    best_px = nx * pen
+                    best_py = ny * pen
+                    best_nx = nx
+                    best_ny = ny
+                    best_kind = HIT_SPRITE
+                    best_wall = -1i32
+                    best_spr = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+                }
+            }
+        }
+
+        if best_kind == HIT_NONE {
+            break
+        }
+        hit_type = best_kind
+        hit_wall = best_wall
+        hit_sprite = best_spr
+
+        // Corner-snag guard: clamp to start if opposing normals alternate.
+        if has_prev && (best_nx * prev_nx + best_ny * prev_ny) < -0.1f64 {
+            cur_x = start_x.to_f64()
+            cur_y = start_y.to_f64()
+            break
+        }
+        prev_nx = best_nx
+        prev_ny = best_ny
+        has_prev = true
+
+        if max_iters == 1u32 {
+            cur_x = cur_x + best_px
+            cur_y = cur_y + best_py
+            break
+        }
+        cur_x = cur_x + best_px
+        cur_y = cur_y + best_py
+    }
+
+    let fx = cur_x.to_i32()
+    let fy = cur_y.to_i32()
+    let next_sect = update_sector(world.geo, fx, fy, z_feet - headroom_z / 2i32, start_sect)
+    ClipMoveResult {
+        x: fx,
+        y: fy,
+        sect: next_sect,
+        hit_type: hit_type,
+        hit_wall: hit_wall,
+        hit_sprite: hit_sprite,
+    }
+}
+
+pub fn clip_move(
+    world: World,
+    start_x: i32,
+    start_y: i32,
+    z_feet: i32,
+    dx: i32,
+    dy: i32,
+    start_sect: SectorId,
+    radius: i32,
+    step_up_z: i32,
+    headroom_z: i32,
+    max_iters: u32,
+    ignore_sprite: SpriteId,
+) -> ClipMoveResult {
+    let max_delta = abs_i32(dx)
+    if abs_i32(dy) > max_delta {
+        max_delta = abs_i32(dy)
+    }
+    let step_limit = clip_low_i32(radius / 2i32, 16i32)
+    if max_delta <= step_limit {
+        return clip_move_single(world, start_x, start_y, z_feet, dx, dy, start_sect, radius, step_up_z, headroom_z, max_iters, ignore_sprite)
+    }
+    let steps = clip_range_i32((max_delta + step_limit - 1i32) / step_limit, 1i32, 32i32)
+    let cx = start_x
+    let cy = start_y
+    let cs = start_sect
+    let last_hit = HIT_NONE
+    let last_wall = -1i32
+    let last_spr = SPRITE_NONE
+    let moved_x = 0i32
+    let moved_y = 0i32
+    for st in 1i32..(steps + 1i32) {
+        let tx = (dx * st) / steps
+        let ty = (dy * st) / steps
+        let sdx = tx - moved_x
+        let sdy = ty - moved_y
+        moved_x = tx
+        moved_y = ty
+        let res = clip_move_single(world, cx, cy, z_feet, sdx, sdy, cs, radius, step_up_z, headroom_z, max_iters, ignore_sprite)
+        cx = res.x
+        cy = res.y
+        cs = res.sect
+        if res.hit_type != HIT_NONE {
+            last_hit = res.hit_type
+            last_wall = res.hit_wall
+            last_spr = res.hit_sprite
+            if max_iters == 1u32 {
+                break
+            }
+        }
+    }
+    ClipMoveResult {
+        x: cx,
+        y: cy,
+        sect: cs,
+        hit_type: last_hit,
+        hit_wall: last_wall,
+        hit_sprite: last_spr,
+    }
+}
+
+pub fn pushmove_check(
+    world: World,
+    x: i32,
+    y: i32,
+    z_feet: i32,
+    sect: SectorId,
+    radius: i32,
+    height: i32,
+) -> PushMoveResult {
+    let si = sect.raw.to_u64()
+    if si >= world.geo.sectors.len() {
+        return PushMoveResult { ok: false, x: x, y: y, sect: sect }
+    }
+    let cz = scene.get_ceil_z_of_slope(world.geo, si, x, y)
+    let fz = scene.get_floor_z_of_slope(world.geo, si, x, y)
+    if (fz - cz) < height {
+        return PushMoveResult { ok: false, x: x, y: y, sect: sect }
+    }
+    let cm = clip_move(world, x, y, z_feet, 0i32, 0i32, sect, radius, PLAYER_STEP_UP_Z, height, 3u32, world.player.sprite_id)
+    if cm.sect.raw.to_u64() >= world.geo.sectors.len() {
+        return PushMoveResult { ok: false, x: cm.x, y: cm.y, sect: cm.sect }
+    }
+    let cz2 = scene.get_ceil_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
+    let fz2 = scene.get_floor_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
+    if (fz2 - cz2) < height {
+        return PushMoveResult { ok: false, x: cm.x, y: cm.y, sect: cm.sect }
+    }
+    PushMoveResult { ok: true, x: cm.x, y: cm.y, sect: cm.sect }
+}
+
+/// Mirrors NBlood warp.cpp:183-250 CheckLink.
+pub fn check_link(world: World, x: i32, y: i32, z: i32, sect: SectorId) -> CheckLinkResult {
+    let si = sect.raw.to_u64()
+    match find_up_link(world, si) {
+        .Some(p) => {
+            let z_link = scene.get_floor_z_of_slope(world.geo, si, x, y)
+            if z_link <= z {
+                let nx = x + (p.low_x - p.up_x)
+                let ny = y + (p.low_y - p.up_y)
+                let low_si = p.low_sec.to_u64()
+                let z_link2 = scene.get_ceil_z_of_slope(world.geo, low_si, nx, ny)
+                // Nudge +1 away from receiving ceiling to prevent exact-equality ping-pong when vz == 0.
+                let nz = z + (z_link2 - z_link)
+                if nz <= z_link2 {
+                    nz = z_link2 + 1i32
+                }
+                return CheckLinkResult {
+                    crossed: true,
+                    x: nx,
+                    y: ny,
+                    z: nz,
+                    sect: SectorId { raw: p.low_sec },
+                }
+            }
+        }
+        .None => {}
+    }
+    match find_low_link(world, si) {
+        .Some(p) => {
+            let z_link = scene.get_ceil_z_of_slope(world.geo, si, x, y)
+            if z_link >= z {
+                let nx = x + (p.up_x - p.low_x)
+                let ny = y + (p.up_y - p.low_y)
+                let up_si = p.up_sec.to_u64()
+                let z_link2 = scene.get_floor_z_of_slope(world.geo, up_si, nx, ny)
+                let nz = z + (z_link2 - z_link)
+                if nz >= z_link2 {
+                    nz = z_link2 - 1i32
+                }
+                return CheckLinkResult {
+                    crossed: true,
+                    x: nx,
+                    y: ny,
+                    z: nz,
+                    sect: SectorId { raw: p.up_sec },
+                }
+            }
+        }
+        .None => {}
+    }
+    CheckLinkResult { crossed: false, x: x, y: y, z: z, sect: sect }
+}
+
+fn posture_accel(posture: u8) -> i32 {
+    if posture == POSTURE_CROUCH {
+        0x2000i32
+    } else if posture == POSTURE_SWIM {
+        0x1200i32
+    } else {
+        0x4000i32
+    }
+}
+
+fn posture_jump_z(posture: u8) -> i32 {
+    if posture == POSTURE_SWIM {
+        JUMP_Z_SWIM
+    } else if posture == POSTURE_CROUCH {
+        0i32
+    } else {
+        JUMP_Z_STAND
+    }
+}
+
+fn is_sector_underwater(world: World, sec_idx: u64) -> bool {
+    if sec_idx >= world.geo.sectors.len() {
+        return false
+    }
+    let xi = world.geo.sectors[sec_idx].extra
+    if xi > 0i16 && xi.to_u64() < world.geo.x_sectors.len() {
+        world.geo.x_sectors[xi.to_u64()].underwater
+    } else {
+        false
+    }
+}
+
+pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
+    if world.player.msg_timer > 0u16 {
+        world.player.msg_timer = world.player.msg_timer - 1u16
+        if world.player.msg_timer == 0u16 {
+            world.player.msg_id = MSG_NONE
+        }
+    }
+
+    if world.player.dead {
+        world.player.vx = 0i32
+        world.player.vy = 0i32
+        world.player.vz = 0i32
+        return
+    }
+
+    if (input.input_bits & INPUT_GRANT_TEST_WEAPONS) != 0u32 {
+        world.player.has_weapon[WPN_FLARE.to_u64()] = true
+        world.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
+        if world.player.ammo[AMMO_FLARES] < 20i32 {
+            world.player.ammo[AMMO_FLARES] = 20i32
+        }
+        if world.player.ammo[AMMO_SHELLS] < 20i32 {
+            world.player.ammo[AMMO_SHELLS] = 20i32
+        }
+    }
+
+    let old_sect = world.player.sect
+    let underwater = is_sector_underwater(world, old_sect.raw.to_u64())
+    world.player.posture = if underwater {
+        POSTURE_SWIM
+    } else if (input.input_bits & INPUT_CROUCH) != 0u32 {
+        POSTURE_CROUCH
+    } else {
+        POSTURE_STAND
+    }
+
+    world.player.ang = (world.player.ang + input.yaw_delta) & 2047i32
+    if input.pitch_delta != 0i32 {
+        let max_pitch_rad = 1.3962634015954636f64
+        let cur_rad = std.f64.atan(world.player.pitch_q16.to_f64() / 65536.0f64)
+        let next_rad = cur_rad + (input.pitch_delta.to_f64() * 6.283185307179586f64) / 2048.0f64
+        let clamped = if next_rad < -max_pitch_rad {
+            -max_pitch_rad
+        } else if next_rad > max_pitch_rad {
+            max_pitch_rad
+        } else {
+            next_rad
+        }
+        world.player.pitch_q16 = (std.f64.tan(clamped) * 65536.0f64).to_i32()
+    }
+
+    let accel = posture_accel(world.player.posture)
+    let run_mul = if (input.input_bits & INPUT_RUN) != 0u32 { 2i32 } else { 1i32 }
+    let fwd = clip_range_i32(input.move_fwd, -127i32, 127i32) * run_mul
+    let side = clip_range_i32(input.move_side, -127i32, 127i32) * run_mul
+    let c = cos_build(world.player.ang)
+    let s = sin_build(world.player.ang)
+
+    if fwd != 0i32 {
+        let f_imp = ((accel.to_i64() * fwd.to_i64()) >> 8i64).to_i32()
+        world.player.vx = world.player.vx + dmulscale30r(f_imp, c, 0i32, 0i32)
+        world.player.vy = world.player.vy + dmulscale30r(f_imp, s, 0i32, 0i32)
+    }
+    if side != 0i32 {
+        let s_imp = ((accel.to_i64() * side.to_i64()) >> 8i64).to_i32()
+        // right_gl = forward_gl x up = [-sin, 0, cos] -> Build (-sin, +cos).
+        world.player.vx = world.player.vx - dmulscale30r(s_imp, s, 0i32, 0i32)
+        world.player.vy = world.player.vy + dmulscale30r(s_imp, c, 0i32, 0i32)
+    }
+
+    if world.player.on_ground || underwater {
+        world.player.vx = world.player.vx - (world.player.vx >> 3i32)
+        world.player.vy = world.player.vy - (world.player.vy >> 3i32)
+    } else {
+        world.player.vx = world.player.vx - (world.player.vx >> 5i32)
+        world.player.vy = world.player.vy - (world.player.vy >> 5i32)
+    }
+
+    let dx = world.player.vx >> 12i32
+    let dy = world.player.vy >> 12i32
+    let h = player_height(world.player.posture)
+    let cm = clip_move(
+        world,
+        world.player.x,
+        world.player.y,
+        world.player.z,
+        dx,
+        dy,
+        world.player.sect,
+        PLAYER_RADIUS,
+        PLAYER_STEP_UP_Z,
+        h,
+        3u32,
+        world.player.sprite_id,
+    )
+    world.player.x = cm.x
+    world.player.y = cm.y
+    world.player.sect = cm.sect
+
+    if (input.input_bits & INPUT_JUMP) != 0u32 && (world.player.on_ground || underwater) {
+        world.player.vz = posture_jump_z(world.player.posture)
+        world.player.on_ground = false
+    }
+
+    // Exact NBlood actor.cpp:4592-4632 order: integrate vz BEFORE get_z_range, player wd += 16.
+    if world.player.vz != 0i32 {
+        world.player.z = world.player.z + (world.player.vz >> 8i32)
+    }
+    let zr = get_z_range(world, world.player.x, world.player.y, world.player.z, world.player.sect, PLAYER_RADIUS + 16i32)
+    if !underwater && world.player.z < zr.floor_z {
+        world.player.z = world.player.z + 455i32
+        world.player.vz = world.player.vz + 58254i32
+        world.player.on_ground = false
+    }
+    if world.player.z >= zr.floor_z {
+        world.player.z = zr.floor_z
+        world.player.vz = 0i32
+        world.player.on_ground = true
+    }
+    if world.player.z - h < zr.ceil_z {
+        world.player.z = zr.ceil_z + h
+        if world.player.vz < 0i32 {
+            world.player.vz = 0i32
+        }
+    }
+
+    let lk = check_link(world, world.player.x, world.player.y, world.player.z, world.player.sect)
+    if lk.crossed {
+        world.player.x = lk.x
+        world.player.y = lk.y
+        world.player.z = lk.z
+        world.player.sect = lk.sect
+    }
+
+    if world.actors.is_live(world.player.sprite_id) {
+        let pi = world.player.sprite_id.index.to_u64()
+        world.actors.pos_x[pi] = world.player.x
+        world.actors.pos_y[pi] = world.player.y
+        world.actors.pos_z[pi] = world.player.z
+        world.actors.ang[pi] = world.player.ang.to_i16()
+        world.actors.sect[pi] = world.player.sect
+    }
+
+    let speed = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+    if world.player.on_ground && speed > 1.0f32 {
+        let pace: u32 = if world.player.posture == POSTURE_CROUCH {
+            if run_mul > 1i32 { 28u32 } else { 22u32 }
+        } else {
+            if run_mul > 1i32 { 17u32 } else { 14u32 }
+        }
+        world.player.bob_phase = (world.player.bob_phase + pace * 4u32) & 2047u32
+        let sb = sin_build(world.player.bob_phase.to_i32())
+        let cb = cos_build((world.player.bob_phase >> 1u32).to_i32())
+        world.player.bob_amp = (sb >> 22i32)
+        world.player.sway_x = (cb >> 26i32)
+        world.player.sway_y = abs_i32(sb >> 26i32)
+    } else {
+        world.player.bob_amp = world.player.bob_amp - (world.player.bob_amp >> 2i32)
+        world.player.sway_x = world.player.sway_x - (world.player.sway_x >> 2i32)
+        world.player.sway_y = world.player.sway_y - (world.player.sway_y >> 2i32)
+    }
+
+    if world.player.sect.raw != old_sect.raw {
+        let old_si = old_sect.raw.to_u64()
+        if old_si < world.geo.sectors.len() {
+            let oxi = world.geo.sectors[old_si].extra
+            if oxi > 0i16 && oxi.to_u64() < world.geo.x_sectors.len() {
+                let oxs = world.geo.x_sectors[oxi.to_u64()]
+                if oxs.exit && !oxs.locked && oxs.tx_id > 0u32 {
+                    cmds.push(WorldCmd.FireEvent {
+                        src_type: OBJ_SECTOR,
+                        src_idx: old_sect.raw,
+                        tx_id: oxs.tx_id.to_u16(),
+                        cmd: oxs.command.to_u8(),
+                        causer: world.player.sprite_id,
+                        delay_ticks: 0u16,
+                    })
+                }
+            }
+        }
+        let new_si = world.player.sect.raw.to_u64()
+        if new_si < world.geo.sectors.len() {
+            let nxi = world.geo.sectors[new_si].extra
+            if nxi > 0i16 && nxi.to_u64() < world.geo.x_sectors.len() {
+                let nxs = world.geo.x_sectors[nxi.to_u64()]
+                if nxs.enter && !nxs.locked {
+                    if world.geo.sectors[new_si].lotag == SECTOR_TELEPORT {
+                        operate_teleport(mut world, new_si)
+                    } else if nxs.tx_id > 0u32 {
+                        cmds.push(WorldCmd.FireEvent {
+                            src_type: OBJ_SECTOR,
+                            src_idx: world.player.sect.raw,
+                            tx_id: nxs.tx_id.to_u16(),
+                            cmd: nxs.command.to_u8(),
+                            causer: world.player.sprite_id,
+                            delay_ticks: 0u16,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    if (input.input_bits & INPUT_USE) != 0u32 {
+        player_use_action(mut world, mut cmds)
+    }
+}

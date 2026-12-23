@@ -1,0 +1,417 @@
+namespace sim
+
+@derive(Copy)
+pub struct RaycastHit {
+    pub hit_type: u8,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub sect: SectorId,
+    pub wall_idx: i32,
+    pub sprite_id: SpriteId,
+    pub dist: f64,
+}
+
+pub fn raycast_miss() -> RaycastHit {
+    RaycastHit {
+        hit_type: HIT_NONE,
+        x: 0i32,
+        y: 0i32,
+        z: 0i32,
+        sect: SectorId { raw: 0u16 },
+        wall_idx: -1i32,
+        sprite_id: SPRITE_NONE,
+        dist: 0.0f64,
+    }
+}
+
+fn plane_z_f64(geo: formats.BloodMap, sec_idx: u64, is_floor: bool, px: f64, py: f64) -> f64 {
+    let sec = geo.sectors[sec_idx]
+    let base_z = if is_floor { sec.floor_z.to_f64() } else { sec.ceiling_z.to_f64() }
+    let stat = if is_floor { sec.floor_stat } else { sec.ceiling_stat }
+    if (stat & scene.CSTAT_SEC_SLOPED) == 0u16 {
+        return base_z
+    }
+    let heinum = if is_floor { sec.floor_heinum.to_f64() } else { sec.ceiling_heinum.to_f64() }
+    if sec.wall_ptr < 0i16 || sec.wall_num < 2i16 {
+        return base_z
+    }
+    let w0i = sec.wall_ptr.to_u64()
+    if w0i >= geo.walls.len() {
+        return base_z
+    }
+    let w0 = geo.walls[w0i]
+    if w0.point2 < 0i16 || w0.point2.to_u64() >= geo.walls.len() {
+        return base_z
+    }
+    let w1 = geo.walls[w0.point2.to_u64()]
+    let wx = w1.x.to_f64() - w0.x.to_f64()
+    let wy = w1.y.to_f64() - w0.y.to_f64()
+    let wlen = std.f64.sqrt(wx * wx + wy * wy)
+    if wlen == 0.0f64 {
+        return base_z
+    }
+    let perp = (wx * (py - w0.y.to_f64()) - wy * (px - w0.x.to_f64())) / wlen
+    base_z + (heinum * perp) / 256.0f64
+}
+
+fn ray_plane_t(
+    geo: formats.BloodMap,
+    sec_idx: u64,
+    is_floor: bool,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> (bool, f64) {
+    let z0 = plane_z_f64(geo, sec_idx, is_floor, ox, oy)
+    let z1 = plane_z_f64(geo, sec_idx, is_floor, ox + dx, oy + dy)
+    let denom = dz - (z1 - z0)
+    if is_floor {
+        if denom <= 0.0001f64 {
+            return (false, 0.0f64)
+        }
+    } else {
+        if denom >= -0.0001f64 {
+            return (false, 0.0f64)
+        }
+    }
+    let t = (z0 - oz) / denom
+    if t < 0.0f64 {
+        return (false, 0.0f64)
+    }
+    (true, t)
+}
+
+fn ray_seg_intersect(
+    ox: f64,
+    oy: f64,
+    dx: f64,
+    dy: f64,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+) -> (bool, f64) {
+    let sx = bx - ax
+    let sy = by - ay
+    let denom = dx * sy - dy * sx
+    if std.f64.abs(denom) < 0.000001f64 {
+        return (false, 0.0f64)
+    }
+    // Skip backfaces in Build clockwise inner loop winding.
+    if denom < 0.0f64 {
+        return (false, 0.0f64)
+    }
+    let qpx = ax - ox
+    let qpy = ay - oy
+    let t = (qpx * sy - qpy * sx) / denom
+    let u = (qpx * dy - qpy * dx) / denom
+    if t > 0.0001f64 && u >= -0.0001f64 && u <= 1.0001f64 {
+        (true, t)
+    } else {
+        (false, 0.0f64)
+    }
+}
+
+fn ray_cylinder_t(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    cx: f64,
+    cy: f64,
+    z_bot: f64,
+    z_top: f64,
+    r: f64,
+) -> (bool, f64) {
+    let a = dx * dx + dy * dy
+    if a < 0.000001f64 {
+        return (false, 0.0f64)
+    }
+    let fx = ox - cx
+    let fy = oy - cy
+    let b = 2.0f64 * (fx * dx + fy * dy)
+    let c = fx * fx + fy * fy - r * r
+    let disc = b * b - 4.0f64 * a * c
+    if disc < 0.0f64 {
+        return (false, 0.0f64)
+    }
+    let sq = std.f64.sqrt(disc)
+    let t = (-b - sq) / (2.0f64 * a)
+    if t < 0.0001f64 {
+        t = (-b + sq) / (2.0f64 * a)
+    }
+    if t < 0.0001f64 {
+        return (false, 0.0f64)
+    }
+    let hz = oz + t * dz
+    if hz >= z_top && hz <= z_bot {
+        (true, t)
+    } else {
+        (false, 0.0f64)
+    }
+}
+
+fn is_sprite_ray_target(world: World, ai: u64, is_use: bool) -> bool {
+    let st = world.actors.stat[ai]
+    if st == STAT_MARKER || st == STAT_PATH_MARKER {
+        return false
+    }
+    let xi = world.actors.xspr_idx[ai].raw.to_u64()
+    let has_xspr = xi > 0u64 && xi < world.geo.x_sprites.len()
+    if is_use {
+        if has_xspr && world.geo.x_sprites[xi].push {
+            return true
+        }
+        return false
+    }
+    if st == STAT_DUDE || st == STAT_THING {
+        return true
+    }
+    if has_xspr && world.geo.x_sprites[xi].vector {
+        return true
+    }
+    false
+}
+
+/// 2D portal-walking DDA with mid-sector sloped plane intersection and ROR crossings.
+pub fn raycast_world(
+    world: World,
+    start_x: i32,
+    start_y: i32,
+    start_z: i32,
+    start_sect: SectorId,
+    dir_x: f64,
+    dir_y: f64,
+    dir_z: f64,
+    max_dist: f64,
+    ignore_sprite: SpriteId,
+    is_use: bool,
+) -> RaycastHit {
+    let ns = world.geo.sectors.len()
+    if ns == 0u64 || start_sect.raw.to_u64() >= ns {
+        return raycast_miss()
+    }
+    let ox = start_x.to_f64()
+    let oy = start_y.to_f64()
+    let oz = start_z.to_f64()
+    let cur_sec = start_sect.raw.to_u64()
+    let rem = max_dist
+    let traveled: f64 = 0.0f64
+
+    for _hop in 0u32..64u32 {
+        if rem <= 0.0f64 || cur_sec >= ns {
+            break
+        }
+        let sec = world.geo.sectors[cur_sec]
+        let best_wall_t = rem + 1.0f64
+        let best_wall_idx: i32 = -1i32
+
+        if sec.wall_ptr >= 0i16 && sec.wall_num > 0i16 {
+            let ws = sec.wall_ptr.to_u64()
+            let we = ws + sec.wall_num.to_u64()
+            if we <= world.geo.walls.len() {
+                for wi in ws..we {
+                    let w = world.geo.walls[wi]
+                    if w.point2 < 0i16 || w.point2.to_u64() >= world.geo.walls.len() {
+                        continue
+                    }
+                    let w2 = world.geo.walls[w.point2.to_u64()]
+                    let hit = ray_seg_intersect(ox, oy, dir_x, dir_y, w.x.to_f64(), w.y.to_f64(), w2.x.to_f64(), w2.y.to_f64())
+                    if hit.0 && hit.1 < best_wall_t {
+                        best_wall_t = hit.1
+                        best_wall_idx = wi.to_i32()
+                    }
+                }
+            }
+        }
+
+        let fl_hit = ray_plane_t(world.geo, cur_sec, true, ox, oy, oz, dir_x, dir_y, dir_z)
+        let ce_hit = ray_plane_t(world.geo, cur_sec, false, ox, oy, oz, dir_x, dir_y, dir_z)
+        let plane_t = rem + 1.0f64
+        let plane_kind = HIT_NONE
+        if fl_hit.0 && fl_hit.1 < plane_t && fl_hit.1 <= rem {
+            plane_t = fl_hit.1
+            plane_kind = HIT_SECTOR_FLOOR
+        }
+        if ce_hit.0 && ce_hit.1 < plane_t && ce_hit.1 <= rem {
+            plane_t = ce_hit.1
+            plane_kind = HIT_SECTOR_CEIL
+        }
+
+        let seg_limit = if plane_kind != HIT_NONE && plane_t < best_wall_t {
+            plane_t
+        } else if best_wall_idx >= 0i32 && best_wall_t <= rem {
+            best_wall_t
+        } else {
+            rem
+        }
+
+        let best_spr_t = seg_limit
+        let best_spr = SPRITE_NONE
+        let target_sec = cur_sec.to_u16()
+        let na = world.actors.len()
+        for ai in 0u64..na {
+            if !world.actors.alive[ai] || world.actors.sect[ai].raw != target_sec {
+                continue
+            }
+            if ai.to_u16() == ignore_sprite.index && world.actors.gen[ai] == ignore_sprite.gen {
+                continue
+            }
+            if !is_sprite_ray_target(world, ai, is_use) {
+                continue
+            }
+            let r = (world.actors.clipdist[ai].to_i32() << 2i32).to_f64()
+            let rad = if r < 24.0f64 { 24.0f64 } else { r }
+            let z_bot = world.actors.pos_z[ai].to_f64() + 1024.0f64
+            let z_top = z_bot - 8192.0f64
+            let ch = ray_cylinder_t(
+                ox, oy, oz, dir_x, dir_y, dir_z,
+                world.actors.pos_x[ai].to_f64(),
+                world.actors.pos_y[ai].to_f64(),
+                z_bot, z_top, rad,
+            )
+            if ch.0 && ch.1 < best_spr_t {
+                best_spr_t = ch.1
+                best_spr = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            }
+        }
+        if best_spr.gen != 0u16 {
+            return RaycastHit {
+                hit_type: HIT_SPRITE,
+                x: (ox + best_spr_t * dir_x).to_i32(),
+                y: (oy + best_spr_t * dir_y).to_i32(),
+                z: (oz + best_spr_t * dir_z).to_i32(),
+                sect: SectorId { raw: cur_sec.to_u16() },
+                wall_idx: -1i32,
+                sprite_id: best_spr,
+                dist: traveled + best_spr_t,
+            }
+        }
+
+        if plane_kind != HIT_NONE && plane_t < best_wall_t {
+            let hx = (ox + plane_t * dir_x).to_i32()
+            let hy = (oy + plane_t * dir_y).to_i32()
+            let hz = (oz + plane_t * dir_z).to_i32()
+            if plane_kind == HIT_SECTOR_FLOOR {
+                match find_up_link(world, cur_sec) {
+                    .Some(p) => {
+                        let z_link = scene.get_floor_z_of_slope(world.geo, cur_sec, hx, hy)
+                        let nx = hx + (p.low_x - p.up_x)
+                        let ny = hy + (p.low_y - p.up_y)
+                        let z_link2 = scene.get_ceil_z_of_slope(world.geo, p.low_sec.to_u64(), nx, ny)
+                        ox = nx.to_f64() + dir_x * 0.5f64
+                        oy = ny.to_f64() + dir_y * 0.5f64
+                        oz = (hz + (z_link2 - z_link)).to_f64() + dir_z * 0.5f64
+                        cur_sec = p.low_sec.to_u64()
+                        traveled = traveled + plane_t
+                        rem = rem - plane_t
+                        continue
+                    }
+                    .None => {}
+                }
+            } else {
+                match find_low_link(world, cur_sec) {
+                    .Some(p) => {
+                        let z_link = scene.get_ceil_z_of_slope(world.geo, cur_sec, hx, hy)
+                        let nx = hx + (p.up_x - p.low_x)
+                        let ny = hy + (p.up_y - p.low_y)
+                        let z_link2 = scene.get_floor_z_of_slope(world.geo, p.up_sec.to_u64(), nx, ny)
+                        ox = nx.to_f64() + dir_x * 0.5f64
+                        oy = ny.to_f64() + dir_y * 0.5f64
+                        oz = (hz + (z_link2 - z_link)).to_f64() + dir_z * 0.5f64
+                        cur_sec = p.up_sec.to_u64()
+                        traveled = traveled + plane_t
+                        rem = rem - plane_t
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+            return RaycastHit {
+                hit_type: plane_kind,
+                x: hx,
+                y: hy,
+                z: hz,
+                sect: SectorId { raw: cur_sec.to_u16() },
+                wall_idx: -1i32,
+                sprite_id: SPRITE_NONE,
+                dist: traveled + plane_t,
+            }
+        }
+
+        if best_wall_idx < 0i32 || best_wall_t > rem {
+            break
+        }
+
+        let wi = best_wall_idx.to_u64()
+        let w = world.geo.walls[wi]
+        let hx = (ox + best_wall_t * dir_x).to_i32()
+        let hy = (oy + best_wall_t * dir_y).to_i32()
+        let hz = (oz + best_wall_t * dir_z).to_i32()
+
+        let xwi = w.extra
+        let has_xw = xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len()
+        let xw_vec = has_xw && world.geo.x_walls[xwi.to_u64()].trigger_vector
+        let xw_push = has_xw && world.geo.x_walls[xwi.to_u64()].trigger_push
+        let is_gib_wall = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
+        let broken_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16
+
+        if w.next_sector < 0i16 || w.next_sector.to_u64() >= ns {
+            return RaycastHit {
+                hit_type: HIT_WALL,
+                x: hx,
+                y: hy,
+                z: hz,
+                sect: SectorId { raw: cur_sec.to_u16() },
+                wall_idx: best_wall_idx,
+                sprite_id: SPRITE_NONE,
+                dist: traveled + best_wall_t,
+            }
+        }
+
+        let nsi = w.next_sector.to_u64()
+        let ncz = plane_z_f64(world.geo, nsi, false, hx.to_f64(), hy.to_f64())
+        let nfz = plane_z_f64(world.geo, nsi, true, hx.to_f64(), hy.to_f64())
+        let hzf = hz.to_f64()
+
+        // Hitscan blocks on CSTAT_WALL_BLOCK_HITSCAN (64), NOT visual mask bit CSTAT_WALL_1WAY (32) or broken kWallGib.
+        let block_hit = (!is_use && ((w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16 || is_gib_wall || (xw_vec && !broken_gib)))
+        let block_use = (is_use && (xw_push || (w.cstat & CSTAT_WALL_BLOCK) != 0u16))
+        let block_face = hzf < ncz || hzf > nfz
+        let nsec_wall_push = false
+        if is_use {
+            let nxi = world.geo.sectors[nsi].extra
+            if nxi > 0i16 && nxi.to_u64() < world.geo.x_sectors.len() {
+                nsec_wall_push = world.geo.x_sectors[nxi.to_u64()].wall_push
+            }
+        }
+
+        if block_face || block_hit || block_use || nsec_wall_push {
+            return RaycastHit {
+                hit_type: HIT_WALL,
+                x: hx,
+                y: hy,
+                z: hz,
+                sect: SectorId { raw: cur_sec.to_u16() },
+                wall_idx: best_wall_idx,
+                sprite_id: SPRITE_NONE,
+                dist: traveled + best_wall_t,
+            }
+        }
+
+        ox = ox + (best_wall_t + 0.5f64) * dir_x
+        oy = oy + (best_wall_t + 0.5f64) * dir_y
+        oz = oz + (best_wall_t + 0.5f64) * dir_z
+        cur_sec = nsi
+        traveled = traveled + best_wall_t
+        rem = rem - best_wall_t
+    }
+
+    raycast_miss()
+}
