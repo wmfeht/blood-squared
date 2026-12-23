@@ -436,9 +436,21 @@ function main() {
       const pollDirty = () => {
         withTempOut(exports, 32 * 3 * 4, (ptr) => {
           const rc = exports.b2_scene_dirty_ranges(handle, ptr, 32 * 3);
-          if (rc === B2_ERR_OVERFLOW) simObservedDirtyOverflow = true;
-          else if (rc > 0) simObservedDirtyRange = true;
-          else assert.equal(rc, 0, `Unexpected b2_scene_dirty_ranges rc=${rc}`);
+          if (rc === B2_ERR_OVERFLOW) {
+            simObservedDirtyOverflow = true;
+          } else if (rc > 0) {
+            const dv = new DataView(exports.memory.buffer, ptr, rc * 12);
+            for (let i = 0; i < rc; i++) {
+              const pass = dv.getInt32(i * 12, true);
+              const start = dv.getInt32(i * 12 + 4, true);
+              const count = dv.getInt32(i * 12 + 8, true);
+              assert.ok(pass >= 0 && pass < 4, `Invalid dirty pass=${pass}`);
+              assert.ok(start >= 0 && count >= 0, `Invalid dirty span start=${start} count=${count}`);
+            }
+            simObservedDirtyRange = true;
+          } else {
+            assert.equal(rc, 0, `Unexpected b2_scene_dirty_ranges rc=${rc}`);
+          }
         });
       };
 
@@ -457,16 +469,32 @@ function main() {
       const hudMoved = readHud();
       const moveDist = Math.hypot(hudMoved.eyeX - hud0.eyeX, hudMoved.eyeZ - hud0.eyeZ);
       assert.ok(moveDist > 0.5, `Expected forward movement > 0.5 GL units, got ${moveDist}`);
-      assert.ok(simObservedDirtyOverflow || simObservedDirtyRange, "Expected dirty range or B2_ERR_OVERFLOW from E1M1 level-start motion");
+      assert.ok(simObservedDirtyOverflow, "Expected B2_ERR_OVERFLOW from E1M1 level-start motion");
+      assert.ok(simObservedDirtyRange, "Expected partial dirty range triple from E1M1 level-start motion");
+
+      // Verify b2_scene_build_sprites reads live World.geo + ActorStore while Session.world is active.
+      withTempOut(exports, 8, (cPtr) => {
+        const rcSmall = exports.b2_scene_build_sprites(handle, hudMoved.eyeX, hudMoved.eyeY, hudMoved.eyeZ, hudMoved.yawRad, -1, cPtr, 2, fbPtr, 36);
+        assert.equal(rcSmall, B2_ERR_BUFFER_TOO_SMALL);
+        const cv = new DataView(exports.memory.buffer, cPtr, 8);
+        const totalSp = cv.getUint32(0, true) + cv.getUint32(4, true);
+        assert.ok(totalSp > 0, "Expected live sim sprite verts > 0");
+        withTempOut(exports, totalSp * SCENE_VERTEX_BYTES, (spPtr) => {
+          const got = exports.b2_scene_build_sprites(handle, hudMoved.eyeX, hudMoved.eyeY, hudMoved.eyeZ, hudMoved.yawRad, -1, cPtr, 2, spPtr, totalSp * SCENE_VERTEX_BYTES);
+          assert.equal(got, totalSp);
+        });
+      });
 
       // Grant test weapons (bit12), switch to Flare Gun (slot 2), fire -> SFX 420 & 422.
       const switchFlare = INPUT_GRANT_TEST_WEAPONS | (2 << INPUT_WPN_SLOT_SHIFT);
-      exports.b2_sim_tick(handle, switchFlare, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
-      for (let t = 0; t < 20; t++) exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+      assert.ok(exports.b2_sim_tick(handle, switchFlare, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      for (let t = 0; t < 20; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      }
       assert.equal(readHud().weaponId, 2);
-      exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
       for (let t = 0; t < 6; t++) {
-        exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
         drainAudio();
       }
       assert.ok(simAudioSfx.includes(420), `Expected flare fire SFX 420, got [${simAudioSfx.join(",")}]`);
@@ -475,30 +503,50 @@ function main() {
 
       // Wait for FLARFIR2 (64 / 4 = 16 ticks total) to finish before requesting shotgun switch.
       for (let t = 0; t < 16; t++) {
-        exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
         drainAudio();
       }
-      // Switch to Sawed-Off Shotgun (slot 3), fire single (411), wait, alt-fire double (412).
+      // Switch to Sawed-Off Shotgun (slot 3), alt-fire double (412), reload (410), then single fire (411).
       const switchShot = 3 << INPUT_WPN_SLOT_SHIFT;
-      exports.b2_sim_tick(handle, switchShot, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
-      for (let t = 0; t < 24; t++) exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+      assert.ok(exports.b2_sim_tick(handle, switchShot, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      for (let t = 0; t < 24; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      }
       assert.equal(readHud().weaponId, 3);
-      // Alt-fire double barrel (SHOTF3, st=3->1, SFX 412), wait for auto-reload (SHOTL1, SFX 410), then single fire (411).
-      exports.b2_sim_tick(handle, INPUT_ALT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_ALT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
       drainAudio();
       assert.ok(simAudioSfx.includes(412), `Expected shotgun double SFX 412, got [${simAudioSfx.join(",")}]`);
       for (let t = 0; t < 40; t++) {
-        exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
         drainAudio();
       }
       assert.ok(simAudioSfx.includes(410), `Expected shotgun reload SFX 410, got [${simAudioSfx.join(",")}]`);
-      exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
       drainAudio();
       assert.ok(simAudioSfx.includes(411), `Expected shotgun single SFX 411, got [${simAudioSfx.join(",")}]`);
       assert.equal(exports.b2_sim_pop_audio(handle, audioPtr, AUDIO_EVENT_BYTES * 32), 0);
 
-      // Reloading map must clear Session.world so b2_sim_tick returns B2_ERR_NO_MAP until reset.
+      // Second b2_sim_reset must restore original E1M1 spawn sector and position from untouched baseline s.map.
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      const hudReset = readHud();
+      assert.equal(hudReset.curSector, hud0.curSector);
+      assert.equal(hudReset.weaponId, 1);
+      assert.ok(approxEq(hudReset.eyeX, hud0.eyeX, 1e-3), `Reset eyeX mismatch: ${hudReset.eyeX} vs ${hud0.eyeX}`);
+      assert.ok(approxEq(hudReset.eyeZ, hud0.eyeZ, 1e-3), `Reset eyeZ mismatch: ${hudReset.eyeZ} vs ${hud0.eyeZ}`);
+
+      // Reloading map/ART/RFF and calling b2_scene_build must clear Session.world.
       assert.equal(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.equal(exports.b2_scene_build(handle), 0);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      const art0Bytes = new Uint8Array(fs.readFileSync(path.join(ART_DIR, "TILES000.ART")));
+      assert.ok(withTempBytes(exports, art0Bytes, (ptr, len) => exports.b2_load_art(handle, ptr, len)) > 0);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.ok(withTempBytes(exports, rffBytes, (ptr, len) => exports.b2_load_rff(handle, ptr, len)) >= 600);
       assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
     } finally {
       exports.blood_free(qavPtr, QAV_OUT_BYTES);

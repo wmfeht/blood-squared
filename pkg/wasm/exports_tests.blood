@@ -500,6 +500,21 @@ test "b2 phase 2 sim exports real E1M1 lifecycle, weapons, sprites, dirty overfl
         assert(b2_load_map(h, e1m1.view_of()) == 155i32)
         assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
 
+        // b2_scene_build clears Session.world so scene and sim never desync.
+        assert(b2_sim_reset(h) == B2_OK)
+        assert(b2_scene_build(h) == B2_OK)
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
+
+        // Reloading ART clears Session.world.
+        assert(b2_sim_reset(h) == B2_OK)
+        assert(b2_load_art(h, art0_bytes.view_of()) > 0i32)
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
+
+        // Reloading RFF clears Session.world and sim_assets.
+        assert(b2_sim_reset(h) == B2_OK)
+        assert(b2_load_rff(h, rff_bytes.view_of()) >= 600i32)
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
+
         b2_close(h)
     }
 }

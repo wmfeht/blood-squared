@@ -87,9 +87,14 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
     lastSfxId = 0;
     input.clearAll();
     const initial = wasm.simTick({ inputBits: 0, moveFwd: 0, moveSide: 0, yawDelta: 0, pitchDelta: 0 });
-    if (initial && initial.hud) {
-      lastHud = initial.hud;
+    if (!initial || initial.error < 0 || !initial.hud) {
+      active = false;
+      onError?.("Could not start Play E1M1", `b2_sim_tick returned error code ${initial?.error ?? -1}.`);
+      return false;
     }
+    lastHud = initial.hud;
+    clock120 = 4;
+    if (initial.audioCount > 0) drainAudio();
     lastQavQuads = wasm.qavQuads();
     renderHud();
     return true;
@@ -98,7 +103,10 @@ export function createPlayLoop({ wasm, input, getRenderer, onError, dom }) {
   function stop() {
     active = false;
     accum = 0;
+    lastHud = null;
     lastQavQuads = [];
+    audioTotal = 0;
+    lastSfxId = 0;
   }
 
   function drainAudio() {

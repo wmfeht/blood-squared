@@ -116,6 +116,8 @@ fn scene_build_into(mut s: Session) -> i32 {
     let sc = scene.build_scene(map, s.tiles)
     s.scene = .Some(move sc)
     s.sprite_scratch.clear()
+    s.world = .None
+    s.render_sprites_scratch.clear()
     B2_OK
 }
 

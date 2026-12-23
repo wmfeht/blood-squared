@@ -202,16 +202,6 @@ export function createGlAtlas(gl) {
     }
 
     const totalLayers = Math.max(1, byLayer.length);
-    tileCount = nextTileCount;
-    baseTileMeta = nextBaseTileMeta;
-    tileWidths = nextWidths;
-    tileHeights = nextHeights;
-    tileXOfs = nextXOfs;
-    tileYOfs = nextYOfs;
-    animTiles = nextAnimTiles;
-    atlasLayers = totalLayers;
-    packedTileCount = items.length;
-
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
     gl.texImage3D(
@@ -265,8 +255,18 @@ export function createGlAtlas(gl) {
       TILE_META_HEIGHT,
       gl.RGBA_INTEGER,
       gl.UNSIGNED_SHORT,
-      baseTileMeta
+      nextBaseTileMeta
     );
+
+    tileCount = nextTileCount;
+    baseTileMeta = nextBaseTileMeta;
+    tileWidths = nextWidths;
+    tileHeights = nextHeights;
+    tileXOfs = nextXOfs;
+    tileYOfs = nextYOfs;
+    animTiles = nextAnimTiles;
+    atlasLayers = totalLayers;
+    packedTileCount = items.length;
   }
 
   function updateTileAnims(totalClock120) {

@@ -2,7 +2,7 @@
 
 import { createGlRenderer } from "./gl_renderer.js";
 import { idbClearFiles, idbGetAllFiles, idbPutFiles, isIdbAvailable } from "./idb.js";
-import { FLY_KEYS, PAN_KEYS, PITCH_LIMIT, PLAY_KEYS, createInputController } from "./input.js";
+import { CTRL_SAFE_PLAY_KEYS, FLY_KEYS, PAN_KEYS, PITCH_LIMIT, PLAY_KEYS, createInputController } from "./input.js";
 import { createPlayLoop } from "./play_loop.js";
 import { createWasmClient } from "./wasm_client.js";
 
@@ -555,6 +555,7 @@ async function restoreCachedAssets() {
 async function clearCachedAssets() {
   await idbClearFiles();
   playLoop.stop();
+  input.clearAll();
   state.artFiles.clear();
   glRenderer?.clearScene();
   Object.assign(state, {
@@ -826,14 +827,17 @@ function bindEvents() {
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+    if (e.metaKey || e.altKey || isEditableTarget(e.target)) return;
     if (state.mode === "play") {
-      if (PLAY_KEYS.has(e.code)) {
+      const isCtrlKey = e.code === "ControlLeft" || e.code === "ControlRight";
+      const allowWithCtrl = isCtrlKey || (document.pointerLockElement === dom.glCanvas && CTRL_SAFE_PLAY_KEYS.has(e.code));
+      if ((!e.ctrlKey || allowWithCtrl) && PLAY_KEYS.has(e.code)) {
         e.preventDefault();
         input.handlePlayKeyDown(e.code, e.repeat);
       }
       return;
     }
+    if (e.ctrlKey) return;
     if (state.mode === "3d") {
       if (FLY_KEYS.has(e.code)) {
         e.preventDefault();
@@ -869,6 +873,7 @@ function bindEvents() {
   window.addEventListener("pagehide", (e) => {
     if (!e.persisted) {
       playLoop.stop();
+      input.dispose();
       glRenderer?.dispose();
       glRenderer = null;
       wasm.close();

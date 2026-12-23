@@ -30,6 +30,13 @@ export const PLAY_KEYS = new Set([
   "KeyE", "KeyF", "KeyG", "KeyR", "Digit1", "Digit2", "Digit3", "BracketLeft", "BracketRight",
 ]);
 
+export const CTRL_SAFE_PLAY_KEYS = new Set([
+  "ControlLeft", "ControlRight", "KeyW", "KeyA", "KeyS", "KeyD",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space",
+  "ShiftLeft", "ShiftRight", "KeyC", "KeyE", "KeyF", "KeyG",
+  "Digit1", "Digit2", "Digit3", "BracketLeft", "BracketRight",
+]);
+
 export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
   const keysHeld = new Set();
   let dragging = false;
@@ -159,6 +166,25 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     };
   }
 
+  const onMouseMove = (e) => {
+    const mode = getMode();
+    if ((mode !== "3d" && mode !== "play") || document.pointerLockElement !== glCanvas) return;
+    applyLookDelta(e.movementX, e.movementY);
+  };
+  const onMouseDown = (e) => {
+    if (getMode() === "play" && document.pointerLockElement === glCanvas) {
+      mouseButtons = e.buttons;
+    }
+  };
+  const onMouseUp = (e) => {
+    if (getMode() === "play") mouseButtons = e.buttons;
+  };
+  const onPointerLockChange = () => {
+    if (document.pointerLockElement !== glCanvas) {
+      mouseButtons = 0;
+    }
+  };
+
   function bindPointerEvents() {
     glCanvas.addEventListener("pointerdown", (e) => {
       const mode = getMode();
@@ -203,24 +229,23 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
       if (e.deltaY > 0) pendingNextWpn = true;
       else if (e.deltaY < 0) pendingPrevWpn = true;
     }, { passive: false });
-    document.addEventListener("mousemove", (e) => {
-      const mode = getMode();
-      if ((mode !== "3d" && mode !== "play") || document.pointerLockElement !== glCanvas) return;
-      applyLookDelta(e.movementX, e.movementY);
-    });
-    window.addEventListener("mousedown", (e) => {
-      if (getMode() === "play" && document.pointerLockElement === glCanvas) {
-        mouseButtons = e.buttons;
-      }
-    });
-    window.addEventListener("mouseup", (e) => {
-      if (getMode() === "play") mouseButtons = e.buttons;
-    });
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("pointerlockchange", onPointerLockChange);
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mouseup", onMouseUp);
+  }
+
+  function dispose() {
+    document.removeEventListener("mousemove", onMouseMove);
+    document.removeEventListener("pointerlockchange", onPointerLockChange);
+    window.removeEventListener("mousedown", onMouseDown);
+    window.removeEventListener("mouseup", onMouseUp);
   }
 
   return {
     keysHeld,
     bindPointerEvents,
+    dispose,
     handlePlayKeyDown,
     consumeSimInput,
     consumeReset,
