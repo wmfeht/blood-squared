@@ -257,7 +257,8 @@ body {
   box-shadow: 0 0 0 2px var(--crimson-glow), 0 18px 42px rgba(0, 0, 0, 0.52);
 }
 
-#screen {
+#screen,
+#gl-screen {
   width: auto;
   height: auto;
   max-width: 100%;
@@ -270,6 +271,21 @@ body {
   cursor: default;
   touch-action: none;
   user-select: none;
+}
+
+#gl-screen.is-native {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.canvas-frame.is-3d-ready #gl-screen {
+  cursor: crosshair;
+}
+
+#screen[hidden],
+#gl-screen[hidden] {
+  display: none;
 }
 
 .canvas-frame.is-map-ready #screen {
@@ -694,6 +710,18 @@ body {
   width: 15px;
   height: 15px;
   cursor: pointer;
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pal-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
 }
 
 .field-group {

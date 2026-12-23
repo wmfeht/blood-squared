@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Blood² — WASM 2D Host</title>
+  <title>Blood² — WebGL2 3D Host</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -11,10 +11,21 @@
     <header class="topbar">
       <div class="brand">
         <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
-        <span class="brand-sub">Phase 0 · WASM 2D Host</span>
+        <span class="brand-sub">Phase 1 · WebGL2 Renderer</span>
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
+        <button
+          id="tab-3d"
+          class="mode-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-3d"
+          data-mode="3d"
+        >
+          3D Free-Cam
+        </button>
         <button
           id="tab-map"
           class="mode-tab is-active"
@@ -57,6 +68,7 @@
       <main class="stage">
         <div class="canvas-frame" id="canvas-frame">
           <canvas id="screen" width="640" height="480" aria-label="Blood 2D framebuffer"></canvas>
+          <canvas id="gl-screen" width="640" height="480" hidden aria-label="Blood 3D WebGL2 viewport"></canvas>
 
           <div id="drop-overlay" class="drop-overlay">
             <div class="drop-overlay-card">
@@ -109,6 +121,71 @@
           <p id="asset-summary" class="panel-note">
             No files loaded yet. Drop files anywhere on the window.
           </p>
+        </section>
+
+        <section id="panel-3d" class="panel" role="tabpanel" aria-labelledby="tab-3d" hidden>
+          <div class="panel-header">
+            <h2 class="panel-title">3D Free-Cam</h2>
+            <span id="gl-map-badge" class="micro-badge mono">—</span>
+          </div>
+
+          <div class="toolbar-row">
+            <button id="gl-reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera (R)">
+              Reset (R)
+            </button>
+            <div class="segmented" id="gl-res-group" role="group" aria-label="Render resolution">
+              <button type="button" class="seg-btn is-active" data-res="crisp">640×480</button>
+              <button type="button" class="seg-btn" data-res="native">Native</button>
+            </div>
+          </div>
+
+          <div class="field-stack">
+            <span class="field-label">Palette (PAL)</span>
+            <div class="pal-grid" id="gl-pal-group" role="group" aria-label="Active palette">
+              <button type="button" class="preset-btn is-active" data-pal="0">BLOOD</button>
+              <button type="button" class="preset-btn" data-pal="1">WATER</button>
+              <button type="button" class="preset-btn" data-pal="2">BEAST</button>
+              <button type="button" class="preset-btn" data-pal="3">SEWER</button>
+              <button type="button" class="preset-btn" data-pal="4">INVULN</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <dl class="stats-grid mono">
+            <div class="stat-cell">
+              <dt>FPS</dt>
+              <dd id="gl-stat-fps">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Stack ID</dt>
+              <dd id="gl-stat-stack">—</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Camera Pos (GL X, Y, Z)</dt>
+              <dd id="gl-stat-pos">—</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Yaw / Pitch</dt>
+              <dd id="gl-stat-angles">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Opaque / Trans</dt>
+              <dd id="gl-stat-verts">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>ROR / Sky</dt>
+              <dd id="gl-stat-ror-sky">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Atlas Layers</dt>
+              <dd id="gl-stat-atlas">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Anim Tiles</dt>
+              <dd id="gl-stat-anims">—</dd>
+            </div>
+          </dl>
         </section>
 
         <section id="panel-map" class="panel" role="tabpanel" aria-labelledby="tab-map">

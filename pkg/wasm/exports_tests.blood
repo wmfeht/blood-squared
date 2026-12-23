@@ -278,3 +278,94 @@ test "b2 session end-to-end synthetic RFF/ART/MAP/render" {
 
     b2_close(h)
 }
+
+test "b2 phase 1 scene exports on synthetic RFF/ART/MAP" {
+    let h = b2_open(32u32, 32u32)
+    assert(h != 0u64)
+
+    let art = make_art_2x2()
+    assert(b2_load_art(h, art.view_of()) == 1i32)
+
+    let info: [i32; 8] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    let short_info: [i32; 7] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    assert(b2_tile_info(h, 0u32, mut short_info) == B2_ERR_BUFFER_TOO_SMALL)
+    assert(b2_tile_info(h, 0u32, mut info) == 8i32)
+    assert(info[0u64] == 2i32 && info[1u64] == 2i32)
+    assert(b2_tile_info(h, 99u32, mut info) == 8i32)
+    assert(info[0u64] == 0i32 && info[1u64] == 0i32)
+
+    let px_short: [u8; 3] = [0u8, 0u8, 0u8]
+    assert(b2_tile_pixels_rowmajor(h, 0u32, mut px_short) == B2_ERR_BUFFER_TOO_SMALL)
+    let px: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert(b2_tile_pixels_rowmajor(h, 0u32, mut px) == 4i32)
+    // Column-major [10, 100, 200, 255] -> row-major [10, 200, 100, 255].
+    assert(px[0u64] == 10u8 && px[1u64] == 200u8 && px[2u64] == 100u8 && px[3u64] == 255u8)
+    assert(b2_tile_pixels_rowmajor(h, 99u32, mut px) == 0i32)
+
+    let rff = make_rff_v2(true, false)
+    assert(b2_load_rff(h, rff.view_of()) == 2i32)
+
+    let pal_buf: Vec<u8> = Vec.with_capacity(5120u64)
+    for _i in 0u64..5120u64 { pal_buf.push_byte(0u8) }
+    assert(b2_pal_rgba_bytes(h, mut pal_buf.view_of_mut()) == B2_ERR_PALETTE)
+    let short_pal: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert(b2_pal_rgba_bytes(h, mut short_pal) == B2_ERR_BUFFER_TOO_SMALL)
+
+    let plu_buf: Vec<u8> = Vec.with_capacity(245760u64)
+    for _i in 0u64..245760u64 { plu_buf.push_byte(0u8) }
+    assert(b2_plu_bytes(h, mut plu_buf.view_of_mut()) == B2_ERR_NOT_FOUND)
+    assert(b2_plu_bytes(h, mut short_pal) == B2_ERR_BUFFER_TOO_SMALL)
+
+    let tlu_buf: Vec<u8> = Vec.with_capacity(65536u64)
+    for _i in 0u64..65536u64 { tlu_buf.push_byte(0u8) }
+    assert(b2_trans_bytes(h, mut tlu_buf.view_of_mut()) == B2_ERR_NOT_FOUND)
+    assert(b2_trans_bytes(h, mut short_pal) == B2_ERR_BUFFER_TOO_SMALL)
+
+    assert(b2_scene_build(h) == B2_ERR_NO_MAP)
+    assert(b2_camera_stack(h, 0i32) == -1i32)
+
+    let e1m1 = std.bytes.of_str("E1M1")
+    assert(b2_load_map(h, e1m1.view_of()) == 1i32)
+    assert(b2_scene_build(h) == B2_OK)
+
+    let sstats: [i32; 7] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    assert(b2_scene_stats(h, mut sstats) == 7i32)
+    assert(sstats[0u64] > 0i32)
+    assert(sstats[5u64] >= 1i32)
+    assert(sstats[6u64] > 0i32)
+    assert(b2_camera_stack(h, 0i32) >= 0i32)
+    assert(b2_camera_stack(h, 99i32) == -1i32)
+
+    let sky: [i32; 20] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    let short_sky: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+    assert(b2_sky_info(h, mut short_sky) == B2_ERR_BUFFER_TOO_SMALL)
+    assert(b2_sky_info(h, mut sky) == 5i32)
+    assert(sky[1u64] == 0i32)
+    assert(sky[2u64] == 65536i32)
+
+    let dr_len = sstats[6u64].to_u64() * 16u64
+    let dr_buf: Vec<u8> = Vec.with_capacity(dr_len)
+    for _i in 0u64..dr_len { dr_buf.push_byte(0u8) }
+    assert(b2_scene_draw_ranges(h, mut dr_buf.view_of_mut()) == sstats[6u64])
+    assert(b2_scene_draw_ranges(h, mut short_pal) == B2_ERR_BUFFER_TOO_SMALL)
+
+    let dirty: [i32; 12] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    assert(b2_scene_dirty_ranges(h, mut dirty) == 0i32)
+
+    let ror_buf: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert(b2_ror_links(h, mut ror_buf) == 0i32)
+
+    let vbuf: Vec<u8> = Vec.with_capacity(36u64 * 6u64)
+    for _i in 0u64..(36u64 * 6u64) { vbuf.push_byte(0u8) }
+    assert(b2_scene_copy_verts(h, 0u32, 0u32, mut vbuf.view_of_mut()) == 6i32)
+    assert(b2_scene_copy_verts(h, 99u32, 0u32, mut vbuf.view_of_mut()) == B2_ERR_INVALID_ARG)
+
+    let sp_counts: [u32; 2] = [9u32, 9u32]
+    assert(b2_scene_build_sprites(h, 0.0f32, 0.0f32, 0.0f32, 0.0f32, -1i32, mut sp_counts, mut vbuf.view_of_mut()) == 0i32)
+    assert(sp_counts[0u64] == 0u32 && sp_counts[1u64] == 0u32)
+
+    b2_close(h)
+    assert(b2_scene_build(h) == B2_ERR_BAD_HANDLE)
+    assert(b2_scene_dirty_ranges(h, mut dirty) == B2_ERR_BAD_HANDLE)
+    assert(b2_ror_links(h, mut ror_buf) == B2_ERR_BAD_HANDLE)
+}
