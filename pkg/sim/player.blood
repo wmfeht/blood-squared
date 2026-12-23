@@ -32,6 +32,13 @@ pub fn is_sector_underwater(world: World, sec_idx: u64) -> bool {
     }
 }
 
+pub fn dead_eye_above(p: PlayerState) -> i32 {
+    let start = player_eye_above(p.posture)
+    let target = 0x1000i32
+    let t = clip_range_i32(p.death_time, 0i32, 128i32)
+    start + (((target - start).to_i64() * t.to_i64()) / 128i64).to_i32()
+}
+
 pub fn apply_damage_player_typed(mut world: World, raw_dmg: i32, dmg_type: u8) {
     if world.player.dead || raw_dmg <= 0i32 {
         return
@@ -42,21 +49,19 @@ pub fn apply_damage_player_typed(mut world: World, raw_dmg: i32, dmg_type: u8) {
     if world.player.hp <= 0i32 {
         world.player.hp = 0i32
         world.player.dead = true
+        world.player.death_time = 0i32
+        world.player.death_roll_rad = 0.0f32
+        world.player.pain_effect = clip_low_i32(world.player.pain_effect, 32i32)
+        world.player.throw_power = 0i32
         set_player_msg(mut world, MSG_DEAD, 0u16)
-        let death_sfx = if dmg_type == DMG_BURN {
-            711i32
-        } else if dmg_type == DMG_BULLET {
-            712i32
-        } else if dmg_type == DMG_EXPLODE {
-            713i32
-        } else if dmg_type == DMG_DROWN {
-            714i32
-        } else if dmg_type == DMG_SPIRIT {
-            715i32
-        } else {
-            710i32
+        // Exact NBlood player.cpp:2349-2381 death screams.
+        if dmg_type == DMG_EXPLODE && dmg >= (9i32 << 4i32) {
+            emit_audio(mut world, SFX_DIE_GIB, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
+        } else if dmg_type == DMG_BURN {
+            emit_audio(mut world, SFX_PLAYER_DIE_BURN, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
+        } else if dmg_type != DMG_DROWN {
+            emit_audio(mut world, SFX_PLAYER_DIE_1, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
         }
-        emit_audio(mut world, death_sfx, 0i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
     } else {
         let pain_sfx = if dmg_type == DMG_BURN {
             742i32 + world.rng.random(3i32)
@@ -81,9 +86,7 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     if world.player.two_guns_timer > 0i32 {
         world.player.two_guns_timer = clip_low_i32(world.player.two_guns_timer - decay, 0i32)
     }
-    if world.player.beast_vision_timer > 0i32 {
-        world.player.beast_vision_timer = clip_low_i32(world.player.beast_vision_timer - decay, 0i32)
-    }
+    step_pack_items(mut world)
 
     if world.player.msg_timer > 0u16 {
         world.player.msg_timer = world.player.msg_timer - 1u16
@@ -96,17 +99,76 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.player.vx = 0i32
         world.player.vy = 0i32
         world.player.vz = 0i32
+        world.player.throw_power = 0i32
+        world.player.death_time = world.player.death_time + decay
+        world.player.pain_effect = clip_low_i32(world.player.pain_effect, 32i32)
+        let dt_clamped = clip_high_i32(world.player.death_time * 8i32, 1024i32)
+        let ease = 0x8000i32 - (cos_build(dt_clamped) >> 15i32)
+        world.player.death_roll_rad = (ease.to_f32() / 65536.0f32) * 0.18f32
+        let pitch_bias = mulscale16(ease, 120i32)
+        world.player.pitch_q16 = (std.f64.tan(pitch_bias.to_f64() * 0.005f64) * 65536.0f64).to_i32()
         return
+    }
+
+    if world.player.level_exited || world.level_exit {
+        world.player.vx = 0i32
+        world.player.vy = 0i32
+        world.player.vz = 0i32
+        world.player.throw_power = 0i32
+        return
+    }
+
+    if (input.input_bits & INPUT_PREV_ITEM) != 0u32 {
+        pack_prev_item(mut world.player)
+    }
+    if (input.input_bits & INPUT_NEXT_ITEM) != 0u32 {
+        pack_next_item(mut world.player)
+    }
+    if (input.input_bits & INPUT_USE_ITEM) != 0u32 && world.player.pack_item_id >= 0i32 {
+        pack_use_item(mut world.player, world.player.pack_item_id.to_u64())
+    }
+    if (input.input_bits & INPUT_USE_MEDKIT) != 0u32 {
+        pack_use_item(mut world.player, PACK_MEDKIT)
+    }
+    if (input.input_bits & INPUT_USE_BEAST_VISION) != 0u32 {
+        pack_use_item(mut world.player, PACK_BEAST_VISION)
+    }
+    if (input.input_bits & INPUT_USE_CRYSTAL_BALL) != 0u32 {
+        pack_use_item(mut world.player, PACK_CRYSTAL_BALL)
     }
 
     if (input.input_bits & INPUT_GRANT_TEST_WEAPONS) != 0u32 {
         world.player.has_weapon[WPN_FLARE.to_u64()] = true
         world.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
-        if world.player.ammo[AMMO_FLARES] < 20i32 {
-            world.player.ammo[AMMO_FLARES] = 20i32
+        world.player.has_weapon[WPN_TOMMY.to_u64()] = true
+        world.player.has_weapon[WPN_NAPALM.to_u64()] = true
+        world.player.has_weapon[WPN_TNT.to_u64()] = true
+        world.player.has_weapon[WPN_SPRAY.to_u64()] = true
+        world.player.has_weapon[WPN_PROX.to_u64()] = true
+        world.player.has_weapon[WPN_REMOTE.to_u64()] = true
+        if world.player.ammo[AMMO_FLARES] < 40i32 {
+            world.player.ammo[AMMO_FLARES] = 40i32
         }
-        if world.player.ammo[AMMO_SHELLS] < 20i32 {
-            world.player.ammo[AMMO_SHELLS] = 20i32
+        if world.player.ammo[AMMO_SHELLS] < 40i32 {
+            world.player.ammo[AMMO_SHELLS] = 40i32
+        }
+        if world.player.ammo[AMMO_BULLETS] < 200i32 {
+            world.player.ammo[AMMO_BULLETS] = 200i32
+        }
+        if world.player.ammo[AMMO_GASOLINE] < 40i32 {
+            world.player.ammo[AMMO_GASOLINE] = 40i32
+        }
+        if world.player.ammo[AMMO_TNT] < 10i32 {
+            world.player.ammo[AMMO_TNT] = 10i32
+        }
+        if world.player.ammo[AMMO_SPRAY] < 1152i32 {
+            world.player.ammo[AMMO_SPRAY] = 1152i32
+        }
+        if world.player.ammo[AMMO_PROX] < 10i32 {
+            world.player.ammo[AMMO_PROX] = 10i32
+        }
+        if world.player.ammo[AMMO_REMOTE] < 10i32 {
+            world.player.ammo[AMMO_REMOTE] = 10i32
         }
     }
 
@@ -245,9 +307,10 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     }
 
     let now_underwater = is_sector_underwater(world, world.player.sect.raw.to_u64())
+    let beast_active = (world.player.pack_active_mask & (1u8 << PACK_BEAST_VISION.to_u8())) != 0u8 && world.player.beast_vision_timer > 0i32
     world.player.pal_id = if now_underwater {
         PAL_WATER
-    } else if world.player.beast_vision_timer > 0i32 {
+    } else if beast_active {
         PAL_BEAST
     } else {
         PAL_BLOOD

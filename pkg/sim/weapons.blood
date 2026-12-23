@@ -11,42 +11,24 @@ fn aim_dir_from_player(world: World) -> (f64, f64, f64) {
 fn idle_qav_for_weapon(p: PlayerState) -> i16 {
     if p.cur_weapon == WPN_PITCHFORK {
         QAV_FORK_IDLE
-    } else if p.cur_weapon == WPN_FLARE {
-        QAV_FLARE_IDLE
-    } else if p.cur_weapon == WPN_SHOTGUN {
-        if p.weapon_state == 3i8 {
-            QAV_SHOT_IDLE_2
-        } else if p.weapon_state == 2i8 {
-            QAV_SHOT_IDLE_1
-        } else {
-            QAV_SHOT_IDLE_EMPTY
-        }
     } else {
-        -1i16
+        extra_idle_qav(p)
     }
 }
 
-fn raise_qav_for_weapon(wpn: u8) -> i16 {
+fn raise_qav_for_weapon(p: PlayerState, wpn: u8) -> i16 {
     if wpn == WPN_PITCHFORK {
         QAV_FORK_UP
-    } else if wpn == WPN_FLARE {
-        QAV_FLARE_UP
-    } else if wpn == WPN_SHOTGUN {
-        QAV_SHOT_UP
     } else {
-        -1i16
+        extra_raise_qav(p, wpn)
     }
 }
 
-fn lower_qav_for_weapon(wpn: u8) -> i16 {
+fn lower_qav_for_weapon(p: PlayerState, wpn: u8) -> i16 {
     if wpn == WPN_PITCHFORK {
         QAV_FORK_DOWN
-    } else if wpn == WPN_FLARE {
-        QAV_FLARE_DOWN
-    } else if wpn == WPN_SHOTGUN {
-        QAV_SHOT_DOWN
     } else {
-        -1i16
+        extra_lower_qav(p, wpn)
     }
 }
 
@@ -205,7 +187,7 @@ fn fire_shotgun_callback(mut world: World, n_trigger: i32, mut cmds: Vec<WorldCm
     world.player.ammo[AMMO_SHELLS] = if avail > n_trigger { avail - n_trigger } else { 0i32 }
 }
 
-fn dispatch_qav_callback(mut world: World, cb_kind: i32, _cb_id: i32, mut cmds: Vec<WorldCmd>) {
+fn dispatch_qav_callback(mut world: World, assets: SimAssets, cb_kind: i32, cb_id: i32, mut cmds: Vec<WorldCmd>) {
     if cb_kind == CB_FORK_FIRE {
         fire_pitchfork_callback(mut world, mut cmds)
     } else if cb_kind == CB_FLARE_FIRE {
@@ -213,13 +195,16 @@ fn dispatch_qav_callback(mut world: World, cb_kind: i32, _cb_id: i32, mut cmds: 
     } else if cb_kind == CB_SHOT_SINGLE {
         fire_shotgun_callback(mut world, 1i32, mut cmds)
     } else if cb_kind == CB_SHOT_DOUBLE {
-        fire_shotgun_callback(mut world, 2i32, mut cmds)
+        let n_trig = if cb_id > 0i32 { clip_range_i32(cb_id, 1i32, 4i32) } else { 2i32 }
+        fire_shotgun_callback(mut world, n_trig, mut cmds)
+    } else {
+        let _handled = dispatch_extra_qav_callback(mut world, assets, cb_kind, cb_id, mut cmds)
     }
 }
 
-/// Mirrors NBlood QAV::Play (qav.cpp:92-140); fires strictly when callback_id > 0.
-pub fn qav_play(
+fn qav_play_with_assets(
     mut world: World,
+    assets: SimAssets,
     qav: formats.Qav,
     start: i32,
     end: i32,
@@ -237,19 +222,35 @@ pub fn qav_play(
     }
     let ticks = tpf * frame
     let fired: u32 = 0u32
+    let init_qav = world.player.weapon_qav
     while ticks <= end {
         if frame >= 0i32 && frame < qav.n_frames {
             let fr = qav.frames[frame.to_u64()]
             // Retail FLARFIR2 encodes -1 on non-firing frames; only callback_id > 0 fires.
             if fr.callback_id > 0i32 && cb_kind != CB_NONE {
-                dispatch_qav_callback(mut world, cb_kind, fr.callback_id, mut cmds)
+                dispatch_qav_callback(mut world, assets, cb_kind, fr.callback_id, mut cmds)
                 fired = fired + 1u32
+                if world.player.weapon_qav != init_qav || world.player.qav_callback != cb_kind {
+                    break
+                }
             }
         }
         frame = frame + 1i32
         ticks = ticks + tpf
     }
     fired
+}
+
+/// Mirrors NBlood QAV::Play (qav.cpp:92-140); fires strictly when callback_id > 0.
+pub fn qav_play(
+    mut world: World,
+    qav: formats.Qav,
+    start: i32,
+    end: i32,
+    cb_kind: i32,
+    mut cmds: Vec<WorldCmd>,
+) -> u32 {
+    qav_play_with_assets(mut world, SimAssets.empty(), qav, start, end, cb_kind, mut cmds)
 }
 
 /// Mirrors NBlood StartQAV (weapon.cpp:301-311): runs Play(-4, 0) BEFORE subtracting kTicsPerFrame (4).
@@ -263,7 +264,7 @@ pub fn start_qav(mut world: World, assets: SimAssets, qav_id: i16, cb_kind: i32,
             world.player.weapon_qav = qav_id
             world.player.weapon_timer = qav.duration
             world.player.qav_callback = cb_kind
-            let fired = qav_play(mut world, qav, -4i32, 0i32, cb_kind, mut cmds)
+            let fired = qav_play_with_assets(mut world, assets, qav, -4i32, 0i32, cb_kind, mut cmds)
             world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
             if world.player.weapon_timer < 0i32 {
                 world.player.weapon_timer = 0i32
@@ -283,50 +284,18 @@ fn weapon_play_tick(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>
     match assets.qavs[idx] {
         .Some(qav) => {
             let n_ticks = qav.duration - world.player.weapon_timer
-            let _fired = qav_play(mut world, qav, n_ticks - K_TICS_PER_FRAME.to_i32(), n_ticks, world.player.qav_callback, mut cmds)
+            let _fired = qav_play_with_assets(mut world, assets, qav, n_ticks - K_TICS_PER_FRAME.to_i32(), n_ticks, world.player.qav_callback, mut cmds)
         }
         .None => {}
     }
 }
 
 fn select_requested_weapon(p: PlayerState, input_bits: u32) -> u8 {
-    let slot = (input_bits >> INPUT_WPN_SLOT_SHIFT) & INPUT_WPN_SLOT_MASK
-    if slot >= 1u32 && slot <= 3u32 {
-        let su = slot.to_u8()
-        if p.has_weapon[su.to_u64()] && su != p.cur_weapon {
-            return su
-        }
-    }
-    if (input_bits & INPUT_NEXT_WPN) != 0u32 {
-        let cand = p.cur_weapon
-        for _step in 0u32..3u32 {
-            cand = if cand >= 3u8 { 1u8 } else { cand + 1u8 }
-            if p.has_weapon[cand.to_u64()] && cand != p.cur_weapon {
-                return cand
-            }
-        }
-    }
-    if (input_bits & INPUT_PREV_WPN) != 0u32 {
-        let cand = p.cur_weapon
-        for _step in 0u32..3u32 {
-            cand = if cand <= 1u8 { 3u8 } else { cand - 1u8 }
-            if p.has_weapon[cand.to_u64()] && cand != p.cur_weapon {
-                return cand
-            }
-        }
-    }
-    WPN_NONE
+    select_requested_weapon_ext(p, input_bits)
 }
 
 fn default_shotgun_state(p: PlayerState) -> i8 {
-    let shells = p.ammo[AMMO_SHELLS]
-    if shells > 1i32 {
-        3i8
-    } else if shells == 1i32 {
-        2i8
-    } else {
-        1i8
-    }
+    default_weapon_state(p, WPN_SHOTGUN)
 }
 
 pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cmds: Vec<WorldCmd>) {
@@ -334,12 +303,26 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         return
     }
     if world.player.weapon_timer > 0i32 {
+        let prev_qav = world.player.weapon_qav
         weapon_play_tick(mut world, assets, mut cmds)
-        world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
-        if world.player.weapon_timer > 0i32 {
-            return
+        if world.player.weapon_qav == prev_qav {
+            world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
+            if world.player.weapon_timer < 0i32 {
+                world.player.weapon_timer = 0i32
+            }
         }
-        world.player.weapon_timer = 0i32
+    }
+
+    if world.player.level_exited || world.level_exit {
+        return
+    }
+
+    if process_explosive_charging(mut world, assets, input, mut cmds) {
+        return
+    }
+
+    if world.player.weapon_timer > 0i32 {
+        return
     }
 
     // Handle pending weapon switch completion (lower finished -> raise new).
@@ -347,8 +330,10 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         let next_w = world.player.next_weapon
         world.player.cur_weapon = next_w
         world.player.next_weapon = WPN_NONE
-        world.player.weapon_state = if next_w == WPN_SHOTGUN { default_shotgun_state(world.player) } else { 0i8 }
-        let _f = start_qav(mut world, assets, raise_qav_for_weapon(next_w), CB_NONE, mut cmds)
+        world.player.throw_power = 0i32
+        world.player.weapon_ammo = weapon_ammo_slot(next_w)
+        world.player.weapon_state = default_weapon_state(world.player, next_w)
+        let _f = start_qav(mut world, assets, raise_qav_for_weapon(world.player, next_w), CB_NONE, mut cmds)
         return
     }
 
@@ -356,7 +341,8 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
     let req_w = select_requested_weapon(world.player, input.input_bits)
     if req_w != WPN_NONE {
         world.player.next_weapon = req_w
-        let _f = start_qav(mut world, assets, lower_qav_for_weapon(world.player.cur_weapon), CB_NONE, mut cmds)
+        world.player.throw_power = 0i32
+        let _f = start_qav(mut world, assets, lower_qav_for_weapon(world.player, world.player.cur_weapon), CB_NONE, mut cmds)
         return
     }
 
@@ -377,6 +363,15 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         return
     }
 
+    // If akimbo just kicked in or expired while holding shotgun, reconcile state cleanly.
+    if world.player.cur_weapon == WPN_SHOTGUN {
+        if akimbo_active_for(world.player, WPN_SHOTGUN) && (world.player.weapon_state == 3i8 || world.player.weapon_state == 2i8) {
+            world.player.weapon_state = 7i8
+        } else if !akimbo_active_for(world.player, WPN_SHOTGUN) && world.player.weapon_state == 7i8 {
+            world.player.weapon_state = default_shotgun_state(world.player)
+        }
+    }
+
     let fire = (input.input_bits & INPUT_FIRE) != 0u32
     let alt = (input.input_bits & INPUT_ALT_FIRE) != 0u32
 
@@ -386,8 +381,7 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
             let _f = start_qav(mut world, assets, QAV_FORK_FIRE, CB_FORK_FIRE, mut cmds)
             return
         }
-        if cw == WPN_FLARE && world.player.ammo[AMMO_FLARES] > 0i32 {
-            let _f = start_qav(mut world, assets, QAV_FLARE_FIRE, CB_FLARE_FIRE, mut cmds)
+        if trigger_extra_weapon_fire(mut world, assets, input.input_bits, mut cmds) {
             return
         }
         if cw == WPN_SHOTGUN {
@@ -411,204 +405,6 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
 
     world.player.weapon_qav = idle_qav_for_weapon(world.player)
     world.player.qav_callback = CB_NONE
-}
-
-pub fn spawn_flare_actor(
-    mut world: World,
-    x: i32,
-    y: i32,
-    z: i32,
-    vx: i32,
-    vy: i32,
-    vz: i32,
-    ang: i16,
-    sect: SectorId,
-    owner: SpriteId,
-) -> SpriteId {
-    let id = world.actors.spawn(
-        x, y, z, ang, sect, STAT_PROJECTILE, MISSILE_FLARE_REGULAR,
-        FLARE_PICNUM, 0u16, -128i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8,
-        XIdx { raw: 0u16 }, 0i32,
-    )
-    let i = id.index.to_u64()
-    world.actors.vel_x[i] = vx
-    world.actors.vel_y[i] = vy
-    world.actors.vel_z[i] = vz
-    world.actors.owner[i] = owner
-    world.actors.timer[i] = FLARE_MAX_TICKS
-    emit_audio(mut world, SFX_FLARE_FLY, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
-    id
-}
-
-fn find_blocking_two_sided_trigger_wall(
-    world: World,
-    start_x: i32,
-    start_y: i32,
-    z: i32,
-    dx: i32,
-    dy: i32,
-    sect: SectorId,
-) -> i32 {
-    let si = sect.raw.to_u64()
-    if si >= world.geo.sectors.len() {
-        return -1i32
-    }
-    let len = std.f64.sqrt((dx * dx + dy * dy).to_f64())
-    if len < 0.001f64 {
-        return -1i32
-    }
-    let sec = world.geo.sectors[si]
-    if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
-        return -1i32
-    }
-    let ws = sec.wall_ptr.to_u64()
-    let we = ws + sec.wall_num.to_u64()
-    if we > world.geo.walls.len() {
-        return -1i32
-    }
-    let best_t = len + 32.0f64
-    let best_wi: i32 = -1i32
-    let dir_x = dx.to_f64() / len
-    let dir_y = dy.to_f64() / len
-    for wi in ws..we {
-        let w = world.geo.walls[wi]
-        if w.next_sector < 0i16 || w.next_sector.to_u64() >= world.geo.sectors.len() {
-            continue
-        }
-        let is_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
-        let broken_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16
-        let xwi = w.extra
-        let has_vec = xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() && world.geo.x_walls[xwi.to_u64()].trigger_vector
-        if !is_gib && !(has_vec && !broken_gib) {
-            continue
-        }
-        if w.point2 < 0i16 || w.point2.to_u64() >= world.geo.walls.len() {
-            continue
-        }
-        let w2 = world.geo.walls[w.point2.to_u64()]
-        let hit = ray_seg_intersect(start_x.to_f64(), start_y.to_f64(), dir_x, dir_y, w.x.to_f64(), w.y.to_f64(), w2.x.to_f64(), w2.y.to_f64())
-        if hit.0 && hit.1 < best_t {
-            let nsi = w.next_sector.to_u64()
-            let ncz = scene.get_ceil_z_of_slope(world.geo, nsi, start_x + dx, start_y + dy)
-            let nfz = scene.get_floor_z_of_slope(world.geo, nsi, start_x + dx, start_y + dy)
-            if z >= ncz && z <= nfz {
-                best_t = hit.1
-                best_wi = wi.to_i32()
-            }
-        }
-    }
-    best_wi
-}
-
-pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
-    let n = world.actors.len()
-    for ai in 0u64..n {
-        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_PROJECTILE {
-            continue
-        }
-        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-        if world.actors.timer[ai] == 0u16 {
-            cmds.push(WorldCmd.DespawnActor { target: id })
-            continue
-        }
-        world.actors.timer[ai] = world.actors.timer[ai] - 1u16
-
-        let ox = world.actors.pos_x[ai]
-        let oy = world.actors.pos_y[ai]
-        let oz = world.actors.pos_z[ai]
-        let vx = world.actors.vel_x[ai]
-        let vy = world.actors.vel_y[ai]
-        let vz = world.actors.vel_z[ai]
-        let owner = world.actors.owner[ai]
-        let sect = world.actors.sect[ai]
-
-        // Up to 2 retries when breaking a kWallGib portal clears CSTAT_WALL_BLOCK_HITSCAN mid-step.
-        let hit_solid = false
-        for _retry in 0u32..2u32 {
-            let tw = find_blocking_two_sided_trigger_wall(world, ox, oy, oz + vz, vx, vy, sect)
-            if tw >= 0i32 {
-                let twu = tw.to_u64()
-                let w = world.geo.walls[twu]
-                if w.lotag == WALL_GIB {
-                    kill_wall_gib(mut world, twu)
-                    if (world.geo.walls[twu].cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16 {
-                        continue
-                    }
-                } else {
-                    operate_wall(mut world, twu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
-                    hit_solid = true
-                    break
-                }
-            }
-
-            // Missile movement uses max_iters = 1 (actor.cpp:5000-5001: no wall sliding).
-            let cm = clip_move(world, ox, oy, oz, vx, vy, sect, 32i32, 0i32, 512i32, 1u32, owner)
-            let nz = oz + vz
-            let zr = get_z_range(world, cm.x, cm.y, nz, cm.sect, 32i32)
-
-            let lk = check_link(world, cm.x, cm.y, nz, cm.sect)
-            let fx = if lk.crossed { lk.x } else { cm.x }
-            let fy = if lk.crossed { lk.y } else { cm.y }
-            let fz = if lk.crossed { lk.z } else { nz }
-            let fsect = if lk.crossed { lk.sect } else { cm.sect }
-
-            world.actors.pos_x[ai] = fx
-            world.actors.pos_y[ai] = fy
-            world.actors.pos_z[ai] = fz
-            world.actors.sect[ai] = fsect
-
-            if cm.hit_type == HIT_WALL {
-                if cm.hit_wall >= 0i32 {
-                    let hwu = cm.hit_wall.to_u64()
-                    if hwu < world.geo.walls.len() {
-                        let hw = world.geo.walls[hwu]
-                        if hw.lotag == WALL_GIB {
-                            kill_wall_gib(mut world, hwu)
-                            continue
-                        }
-                        let hxwi = hw.extra
-                        if hxwi > 0i16 && hxwi.to_u64() < world.geo.x_walls.len() {
-                            if world.geo.x_walls[hxwi.to_u64()].trigger_vector {
-                                operate_wall(mut world, hwu, CMD_WALL_IMPACT, OBJ_SYSTEM, id, mut cmds)
-                            }
-                        }
-                    }
-                }
-                hit_solid = true
-                break
-            }
-            if cm.hit_type == HIT_SPRITE && world.actors.is_live(cm.hit_sprite) {
-                let ti = cm.hit_sprite.index.to_u64()
-                let txi = world.actors.xspr_idx[ti].raw.to_u64()
-                if txi > 0u64 && txi < world.geo.x_sprites.len() {
-                    let txsp = world.geo.x_sprites[txi]
-                    if txsp.vector || txsp.impact {
-                        operate_sprite(mut world, ti, CMD_TOGGLE, OBJ_SYSTEM, id.index, id, mut cmds)
-                    }
-                }
-                let dmg = (20i32 + world.rng.random(10i32)) << 4i32
-                let ti_st = world.actors.stat[ti]
-                if ti_st == STAT_DUDE || ti_st == STAT_THING {
-                    let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                    let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 240i32, cap)
-                    world.actors.burn_time[ti] = bt.to_u16()
-                    world.actors.burn_source[ti] = owner
-                }
-                cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: dmg, dmg_type: DMG_BURN, causer: owner })
-                hit_solid = true
-                break
-            }
-            if !lk.crossed && (fz >= zr.floor_z || fz <= zr.ceil_z) {
-                hit_solid = true
-                break
-            }
-            break
-        }
-
-        if hit_solid {
-            cmds.push(WorldCmd.DespawnActor { target: id })
-        }
-    }
 }
 
 /// Builds QavQuad overlays for the active weapon frame (qav.cpp:44-89, screen.cpp:196-203).

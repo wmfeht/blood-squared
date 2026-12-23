@@ -121,14 +121,34 @@ fn pickup_armor(mut p: PlayerState, kind: i16) -> bool {
 fn item_picnum(kind: i16) -> i16 {
     if kind == ITEM_WEAPON_SHOTGUN {
         559i16
+    } else if kind == ITEM_WEAPON_TOMMY {
+        558i16
     } else if kind == ITEM_WEAPON_FLARE {
         524i16
+    } else if kind == ITEM_WEAPON_NAPALM {
+        525i16
+    } else if kind == ITEM_AMMO_SPRAY {
+        526i16
+    } else if kind == ITEM_AMMO_TNT_BUNDLE {
+        589i16
+    } else if kind == ITEM_AMMO_TNT_BOX {
+        809i16
+    } else if kind == ITEM_AMMO_PROX {
+        810i16
+    } else if kind == ITEM_AMMO_REMOTE {
+        811i16
     } else if kind == ITEM_AMMO_SHELLS_FEW {
         619i16
     } else if kind == ITEM_AMMO_SHELLS {
         812i16
+    } else if kind == ITEM_AMMO_VOODOO {
+        527i16
+    } else if kind == ITEM_AMMO_TOMMY_DRUM {
+        813i16
     } else if kind == ITEM_AMMO_FLARES {
         816i16
+    } else if kind == ITEM_AMMO_GASOLINE {
+        817i16
     } else if kind == ITEM_KEY_SKULL {
         2552i16
     } else if kind == ITEM_KEY_DAGGER {
@@ -139,6 +159,12 @@ fn item_picnum(kind: i16) -> i16 {
         2169i16
     } else if kind == ITEM_LIFE_SEED {
         2433i16
+    } else if kind == ITEM_TWO_GUNS {
+        2570i16
+    } else if kind == ITEM_CRYSTAL_BALL {
+        2566i16
+    } else if kind == ITEM_BEAST_VISION {
+        2568i16
     } else if kind == ITEM_ARMOR_BODY {
         2586i16
     } else if kind == ITEM_ARMOR_FIRE {
@@ -147,6 +173,110 @@ fn item_picnum(kind: i16) -> i16 {
         2594i16
     } else {
         812i16
+    }
+}
+
+pub fn pack_add_item(mut p: PlayerState, slot: u64) -> bool {
+    if slot >= PACK_MAX {
+        return false
+    }
+    if p.pack_amounts[slot] >= 100u8 {
+        return false
+    }
+    p.pack_amounts[slot] = 100u8
+    if slot == PACK_BEAST_VISION {
+        p.beast_vision_timer = 3600i32
+    }
+    if p.pack_item_id < 0i32 || p.pack_item_id.to_u64() >= PACK_MAX || p.pack_amounts[p.pack_item_id.to_u64()] == 0u8 {
+        p.pack_item_id = slot.to_i32()
+    }
+    true
+}
+
+pub fn pack_use_item(mut p: PlayerState, slot: u64) {
+    if slot >= PACK_MAX {
+        return
+    }
+    if p.pack_amounts[slot] > 0u8 {
+        if slot == PACK_MEDKIT {
+            let hp_int = p.hp >> 4i32
+            if hp_int < 100i32 {
+                let need = 100i32 - hp_int
+                let avail = p.pack_amounts[PACK_MEDKIT].to_i32()
+                let heal = if need < avail { need } else { avail }
+                p.hp = clip_high_i32(p.hp + (heal << 4i32), 1600i32)
+                p.pack_amounts[PACK_MEDKIT] = (avail - heal).to_u8()
+            }
+        } else {
+            let bit = 1u8 << slot.to_u8()
+            p.pack_active_mask = p.pack_active_mask ^ bit
+        }
+    }
+    p.pack_item_time = 0i32
+}
+
+pub fn pack_prev_item(mut p: PlayerState) {
+    if p.pack_item_time > 0i32 && p.pack_item_id > 0i32 {
+        let cur = p.pack_item_id - 1i32
+        while cur >= 0i32 {
+            if p.pack_amounts[cur.to_u64()] > 0u8 {
+                p.pack_item_id = cur
+                break
+            }
+            cur = cur - 1i32
+        }
+    }
+    p.pack_item_time = 600i32
+}
+
+pub fn pack_next_item(mut p: PlayerState) {
+    if p.pack_item_time > 0i32 {
+        let cur = if p.pack_item_id < 0i32 { 0i32 } else { p.pack_item_id + 1i32 }
+        while cur < PACK_MAX.to_i32() {
+            if p.pack_amounts[cur.to_u64()] > 0u8 {
+                p.pack_item_id = cur
+                break
+            }
+            cur = cur + 1i32
+        }
+    }
+    p.pack_item_time = 600i32
+}
+
+pub fn step_pack_items(mut world: World) {
+    let decay = K_TICS_PER_FRAME.to_i32()
+    if world.player.pack_item_time > 0i32 {
+        world.player.pack_item_time = clip_low_i32(world.player.pack_item_time - decay, 0i32)
+    }
+    let beast_bit = 1u8 << PACK_BEAST_VISION.to_u8()
+    if (world.player.pack_active_mask & beast_bit) != 0u8 {
+        if world.player.beast_vision_timer > 0i32 {
+            world.player.beast_vision_timer = clip_low_i32(world.player.beast_vision_timer - decay, 0i32)
+            let pct = clip_range_i32((world.player.beast_vision_timer + 35i32) / 36i32, 0i32, 100i32)
+            world.player.pack_amounts[PACK_BEAST_VISION] = pct.to_u8()
+        }
+        if world.player.beast_vision_timer <= 0i32 {
+            world.player.pack_active_mask = world.player.pack_active_mask & (255u8 ^ beast_bit)
+            world.player.pack_amounts[PACK_BEAST_VISION] = 0u8
+        }
+    }
+    // Toggleable timed pack items without a dedicated timer field last 900 30Hz ticks (30s).
+    if (world.tick % 9u32) == 0u32 {
+        for slot in 1u64..PACK_MAX {
+            if slot == PACK_BEAST_VISION {
+                continue
+            }
+            let bit = 1u8 << slot.to_u8()
+            if (world.player.pack_active_mask & bit) != 0u8 {
+                let cur = world.player.pack_amounts[slot]
+                if cur <= 1u8 {
+                    world.player.pack_amounts[slot] = 0u8
+                    world.player.pack_active_mask = world.player.pack_active_mask & (255u8 ^ bit)
+                } else {
+                    world.player.pack_amounts[slot] = cur - 1u8
+                }
+            }
+        }
     }
 }
 
@@ -245,8 +375,7 @@ pub fn apply_pickup_item_cmds(mut world: World, sprite_id: SpriteId, kind: i16, 
             sfx_id = SFX_PICK_AMMO
         }
     } else if kind == ITEM_FIRST_AID {
-        if world.player.hp < 1600i32 {
-            world.player.hp = clip_range_i32(world.player.hp + 1600i32, 0i32, 1600i32)
+        if pack_add_item(mut world.player, PACK_MEDKIT) {
             picked = true
             sfx_id = SFX_PICK_HEAL
         }
@@ -277,24 +406,103 @@ pub fn apply_pickup_item_cmds(mut world: World, sprite_id: SpriteId, kind: i16, 
         world.player.two_guns_timer = 3600i32
         picked = true
         sfx_id = SFX_PICK_POWERUP
+    } else if kind == ITEM_CRYSTAL_BALL {
+        if pack_add_item(mut world.player, PACK_CRYSTAL_BALL) {
+            picked = true
+            sfx_id = SFX_PICK_POWERUP
+        }
     } else if kind == ITEM_BEAST_VISION {
-        world.player.beast_vision_timer = 3600i32
-        picked = true
-        sfx_id = SFX_PICK_POWERUP
-    } else if kind == ITEM_WEAPON_TOMMY || kind == ITEM_WEAPON_NAPALM {
-        picked = true
-        sfx_id = SFX_PICK_WEAPON
-    } else if kind == ITEM_AMMO_SPRAY
-        || kind == ITEM_AMMO_TNT_BUNDLE
-        || kind == ITEM_AMMO_TNT_BOX
-        || kind == ITEM_AMMO_PROX
-        || kind == ITEM_AMMO_REMOTE
-        || kind == ITEM_AMMO_VOODOO
-        || kind == ITEM_AMMO_TOMMY_DRUM
-        || kind == ITEM_AMMO_GASOLINE
-    {
-        picked = true
-        sfx_id = SFX_PICK_AMMO
+        if pack_add_item(mut world.player, PACK_BEAST_VISION) {
+            picked = true
+            sfx_id = SFX_PICK_POWERUP
+        }
+    } else if kind == ITEM_WEAPON_TOMMY {
+        let need_wpn = !world.player.has_weapon[WPN_TOMMY.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_BULLETS] < 500i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_TOMMY.to_u64()] = true
+            world.player.ammo[AMMO_BULLETS] = clip_range_i32(world.player.ammo[AMMO_BULLETS] + 50i32, 0i32, 500i32)
+            if need_wpn && world.player.cur_weapon < WPN_TOMMY {
+                world.player.next_weapon = WPN_TOMMY
+            }
+            picked = true
+            sfx_id = SFX_PICK_WEAPON
+        }
+    } else if kind == ITEM_WEAPON_NAPALM {
+        let need_wpn = !world.player.has_weapon[WPN_NAPALM.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_GASOLINE] < 100i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_NAPALM.to_u64()] = true
+            world.player.ammo[AMMO_GASOLINE] = clip_range_i32(world.player.ammo[AMMO_GASOLINE] + 12i32, 0i32, 100i32)
+            if need_wpn && world.player.cur_weapon < WPN_NAPALM {
+                world.player.next_weapon = WPN_NAPALM
+            }
+            picked = true
+            sfx_id = SFX_PICK_WEAPON
+        }
+    } else if kind == ITEM_AMMO_SPRAY {
+        let need_wpn = !world.player.has_weapon[WPN_SPRAY.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_SPRAY] < 2880i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_SPRAY.to_u64()] = true
+            world.player.ammo[AMMO_SPRAY] = clip_range_i32(world.player.ammo[AMMO_SPRAY] + 288i32, 0i32, 2880i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_TNT_BUNDLE {
+        let need_wpn = !world.player.has_weapon[WPN_TNT.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_TNT] < 50i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_TNT.to_u64()] = true
+            world.player.ammo[AMMO_TNT] = clip_range_i32(world.player.ammo[AMMO_TNT] + 1i32, 0i32, 50i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_TNT_BOX {
+        let need_wpn = !world.player.has_weapon[WPN_TNT.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_TNT] < 50i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_TNT.to_u64()] = true
+            world.player.ammo[AMMO_TNT] = clip_range_i32(world.player.ammo[AMMO_TNT] + 5i32, 0i32, 50i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_PROX {
+        let need_wpn = !world.player.has_weapon[WPN_PROX.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_PROX] < 50i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_PROX.to_u64()] = true
+            world.player.ammo[AMMO_PROX] = clip_range_i32(world.player.ammo[AMMO_PROX] + 1i32, 0i32, 50i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_REMOTE {
+        let need_wpn = !world.player.has_weapon[WPN_REMOTE.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_REMOTE] < 50i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_REMOTE.to_u64()] = true
+            world.player.ammo[AMMO_REMOTE] = clip_range_i32(world.player.ammo[AMMO_REMOTE] + 1i32, 0i32, 50i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_VOODOO {
+        if world.player.ammo[AMMO_VOODOO] < 100i32 {
+            world.player.ammo[AMMO_VOODOO] = clip_range_i32(world.player.ammo[AMMO_VOODOO] + 100i32, 0i32, 100i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_TOMMY_DRUM {
+        if world.player.ammo[AMMO_BULLETS] < 500i32 {
+            world.player.ammo[AMMO_BULLETS] = clip_range_i32(world.player.ammo[AMMO_BULLETS] + 50i32, 0i32, 500i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_GASOLINE {
+        if world.player.ammo[AMMO_GASOLINE] < 100i32 {
+            world.player.ammo[AMMO_GASOLINE] = clip_range_i32(world.player.ammo[AMMO_GASOLINE] + 12i32, 0i32, 100i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
     }
 
     if picked {
@@ -315,6 +523,7 @@ pub fn apply_pickup_item_cmds(mut world: World, sprite_id: SpriteId, kind: i16, 
             }
         }
         world.player.pickup_effect = 30i32
+        world.player.msg_item_kind = kind.to_i32()
         emit_audio(mut world, sfx_id, 1i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
         set_player_msg(mut world, MSG_PICKUP, 45u16)
         let _d = world.actors.despawn(sprite_id)

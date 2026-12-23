@@ -227,7 +227,20 @@ test "E1M1 pickup fixes: 107/108/109/110 Life Seed cap, 41/43/67/68, SFX 780, pi
     w.player.hp = 100i32
     let fa = spawn_test_item(mut w, ITEM_FIRST_AID)
     apply_pickup_item(mut w, fa, ITEM_FIRST_AID)
+    assert w.player.hp == 100i32
+    assert w.player.pack_amounts[PACK_MEDKIT] == 100u8
+    assert w.player.pack_item_id == PACK_MEDKIT.to_i32()
+    assert w.player.msg_item_kind == ITEM_FIRST_AID.to_i32()
+    pack_use_item(mut w.player, PACK_MEDKIT)
     assert w.player.hp == 1600i32
+    assert w.player.pack_amounts[PACK_MEDKIT] == 6u8
+
+    let bv = spawn_test_item(mut w, ITEM_BEAST_VISION)
+    apply_pickup_item(mut w, bv, ITEM_BEAST_VISION)
+    assert w.player.pack_amounts[PACK_BEAST_VISION] == 100u8
+    assert (w.player.pack_active_mask & (1u8 << PACK_BEAST_VISION.to_u8())) == 0u8
+    pack_use_item(mut w.player, PACK_BEAST_VISION)
+    assert (w.player.pack_active_mask & (1u8 << PACK_BEAST_VISION.to_u8())) != 0u8
 
     // Weapons & ammo exact counts.
     let sg = spawn_test_item(mut w, ITEM_WEAPON_SHOTGUN)
