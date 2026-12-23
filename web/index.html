@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blood² — WASM 2D Host</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
+        <span class="brand-sub">Phase 0 · WASM 2D Host</span>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
+        <button
+          id="tab-map"
+          class="mode-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-map"
+          data-mode="map"
+        >
+          2D Map
+        </button>
+        <button
+          id="tab-tiles"
+          class="mode-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-tiles"
+          data-mode="tiles"
+        >
+          Tile Viewer
+        </button>
+      </nav>
+
+      <div id="wasm-status" class="status-pill is-loading" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="wasm-status-text">Loading WASM…</span>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <div class="error-banner-body">
+        <strong class="error-banner-title" id="error-banner-title">Error</strong>
+        <span id="error-banner-message"></span>
+      </div>
+      <button id="error-dismiss" class="icon-btn" type="button" aria-label="Dismiss error">×</button>
+    </div>
+
+    <div class="workspace">
+      <main class="stage">
+        <div class="canvas-frame" id="canvas-frame">
+          <canvas id="screen" width="640" height="480" aria-label="Blood 2D framebuffer"></canvas>
+
+          <div id="drop-overlay" class="drop-overlay">
+            <div class="drop-overlay-card">
+              <div class="drop-icon" aria-hidden="true">▲</div>
+              <h2 class="drop-title">Drop Blood 1.21 Assets</h2>
+              <p class="drop-desc">
+                Drop <code>BLOOD.RFF</code> and any <code>TILES*.ART</code> files here.
+                Files stay local in your browser and are cached in IndexedDB.
+              </p>
+              <button id="overlay-pick-btn" class="btn btn-primary" type="button">
+                Choose Files
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-footer">
+          <span id="control-hint" class="stage-hint">
+            Drag to pan · Scroll to zoom · WASD / Arrows · +/− zoom · R reset camera
+          </span>
+          <span id="stage-readout" class="stage-readout mono">640×480</span>
+        </div>
+      </main>
+
+      <aside class="sidebar">
+        <section class="panel" aria-labelledby="assets-heading">
+          <div class="panel-header">
+            <h2 id="assets-heading" class="panel-title">Assets</h2>
+            <span id="cache-badge" class="micro-badge">IndexedDB</span>
+          </div>
+
+          <input
+            id="file-input"
+            class="visually-hidden"
+            type="file"
+            multiple
+            accept=".rff,.art,.RFF,.ART"
+          >
+
+          <div class="btn-row">
+            <button id="pick-files-btn" class="btn btn-primary" type="button">Add Files</button>
+            <button id="clear-cache-btn" class="btn btn-ghost" type="button">Clear cache</button>
+          </div>
+
+          <div id="asset-chips" class="chip-list" aria-live="polite">
+            <span class="chip is-missing">BLOOD.RFF</span>
+            <span class="chip is-missing">TILES*.ART (0)</span>
+          </div>
+
+          <p id="asset-summary" class="panel-note">
+            No files loaded yet. Drop files anywhere on the window.
+          </p>
+        </section>
+
+        <section id="panel-map" class="panel" role="tabpanel" aria-labelledby="tab-map">
+          <div class="panel-header">
+            <h2 class="panel-title">2D Map</h2>
+            <span id="active-map-badge" class="micro-badge mono">—</span>
+          </div>
+
+          <form id="map-form" class="input-group" autocomplete="off">
+            <label for="map-name" class="visually-hidden">Map lump name</label>
+            <input
+              id="map-name"
+              class="text-input mono"
+              type="text"
+              value="E1M1"
+              maxlength="8"
+              placeholder="E1M1"
+              spellcheck="false"
+            >
+            <button id="load-map-btn" class="btn btn-secondary" type="submit">Load</button>
+          </form>
+
+          <div class="preset-grid" id="map-presets" aria-label="Quick map presets">
+            <button type="button" class="preset-btn" data-map="E1M1">E1M1</button>
+            <button type="button" class="preset-btn" data-map="E1M2">E1M2</button>
+            <button type="button" class="preset-btn" data-map="E1M3">E1M3</button>
+            <button type="button" class="preset-btn" data-map="E1M4">E1M4</button>
+            <button type="button" class="preset-btn" data-map="E1M5">E1M5</button>
+            <button type="button" class="preset-btn" data-map="E1M6">E1M6</button>
+            <button type="button" class="preset-btn" data-map="E1M7">E1M7</button>
+            <button type="button" class="preset-btn" data-map="E2M1">E2M1</button>
+            <button type="button" class="preset-btn" data-map="E3M1">E3M1</button>
+            <button type="button" class="preset-btn" data-map="E4M1">E4M1</button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="toolbar-row">
+            <div class="zoom-controls">
+              <button id="zoom-out-btn" class="btn btn-small btn-ghost" type="button" title="Zoom out (-)">−</button>
+              <span id="zoom-readout" class="mono zoom-readout">0.06×</span>
+              <button id="zoom-in-btn" class="btn btn-small btn-ghost" type="button" title="Zoom in (+)">+</button>
+            </div>
+            <button id="reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera (R)">
+              Reset (R)
+            </button>
+          </div>
+
+          <dl class="stats-grid mono">
+            <div class="stat-cell">
+              <dt>Sectors</dt>
+              <dd id="stat-sectors">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Walls</dt>
+              <dd id="stat-walls">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Sprites</dt>
+              <dd id="stat-sprites">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>FPS</dt>
+              <dd id="stat-fps">—</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Start Pos (X, Y, Z)</dt>
+              <dd id="stat-start-pos">—</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Start Angle</dt>
+              <dd id="stat-start-ang">—</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section id="panel-tiles" class="panel" role="tabpanel" aria-labelledby="tab-tiles" hidden>
+          <div class="panel-header">
+            <h2 class="panel-title">Tile Viewer</h2>
+            <span id="tile-span-badge" class="micro-badge mono">0 tiles</span>
+          </div>
+
+          <div class="tile-nav">
+            <button id="tile-prev-btn" class="btn btn-small btn-secondary" type="button" title="Previous tile (Left arrow)">
+              ◀ Prev
+            </button>
+            <label for="tile-index" class="visually-hidden">Tile index</label>
+            <input
+              id="tile-index"
+              class="text-input mono tile-index-input"
+              type="number"
+              min="0"
+              step="1"
+              value="0"
+            >
+            <button id="tile-next-btn" class="btn btn-small btn-secondary" type="button" title="Next tile (Right arrow)">
+              Next ▶
+            </button>
+          </div>
+
+          <label class="checkbox-row" for="skip-empty">
+            <input id="skip-empty" type="checkbox" checked>
+            <span>Skip empty tiles</span>
+          </label>
+
+          <div class="field-group">
+            <span class="field-label">Scale</span>
+            <div class="segmented" id="tile-scale-group" role="group" aria-label="Tile render scale">
+              <button type="button" class="seg-btn is-active" data-scale="1">1x</button>
+              <button type="button" class="seg-btn" data-scale="2">2x</button>
+              <button type="button" class="seg-btn" data-scale="4">4x</button>
+            </div>
+          </div>
+
+          <dl class="stats-grid mono">
+            <div class="stat-cell">
+              <dt>Dimensions</dt>
+              <dd id="tile-dims">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Total Span</dt>
+              <dd id="tile-total">0</dd>
+            </div>
+          </dl>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="./host.js"></script>
+</body>
+</html>
