@@ -170,7 +170,7 @@ void main() {
     int layer = clamp(int(meta.b >> 12u), 0, max(u_atlas_layers - 1, 0));
     ivec2 origin = ivec2(int(meta.r), int(meta.g));
     float u_local = fract(az * float(sky_count));
-    float v_local = clamp(0.5 - (ray.y / max(xz_len, 0.001)) * u_sky_v_scale, 0.0, 1.0);
+    float v_local = clamp(0.5 - (asin(clamp(ray.y, -1.0, 1.0)) / (0.5 * PI)) * u_sky_v_scale, 0.0, 1.0);
     ivec2 tex_xy = clamp(
         origin + clamp(ivec2(floor(vec2(u_local, v_local) * vec2(float(w_px), float(h_px)))), ivec2(0), ivec2(w_px - 1, h_px - 1)),
         ivec2(0),
