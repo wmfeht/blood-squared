@@ -1,0 +1,502 @@
+namespace wasm
+
+const PAL_ATLAS_BYTES: u64 = 5120u64
+const PLU_ATLAS_BYTES: u64 = 245760u64
+const TRANS_TABLE_BYTES: u64 = 65536u64
+const MAX_SKY_LOG_TILES: i16 = 4i16
+
+fn copy_bytes_into(src: [u8], mut out: [u8]) -> i32 {
+    let n = src.len()
+    if n > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    if out.len() < n {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0u64..n {
+        out[i] = src[i]
+    }
+    n.to_i32()
+}
+
+fn copy_pal_rgba_from(s: Session, mut out: [u8]) -> i32 {
+    if out.len() < PAL_ATLAS_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    match s.pal_set {
+        .Some(ps) => copy_bytes_into(ps.rgba_atlas_bytes(), mut out),
+        .None => B2_ERR_PALETTE,
+    }
+}
+
+fn copy_plu_from(s: Session, mut out: [u8]) -> i32 {
+    if out.len() < PLU_ATLAS_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    match s.plu_set {
+        .Some(ps) => copy_bytes_into(ps.as_bytes(), mut out),
+        .None => B2_ERR_NOT_FOUND,
+    }
+}
+
+fn copy_trans_from(s: Session, mut out: [u8]) -> i32 {
+    if out.len() < TRANS_TABLE_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    match s.trans_tbl {
+        .Some(t) => copy_bytes_into(t.as_bytes(), mut out),
+        .None => B2_ERR_NOT_FOUND,
+    }
+}
+
+fn tile_info_from(s: Session, idx: u32, mut out: [i32]) -> i32 {
+    if out.len() < 8u64 {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    if idx >= s.tiles.tile_count() {
+        for i in 0u64..8u64 {
+            out[i] = 0i32
+        }
+        return 8i32
+    }
+    let (w, h) = s.tiles.tile_dims(idx)
+    let anim = s.tiles.tile_picanm_decoded(idx)
+    out[0u64] = w.to_i32()
+    out[1u64] = h.to_i32()
+    out[2u64] = anim.x_ofs.to_i32()
+    out[3u64] = anim.y_ofs.to_i32()
+    out[4u64] = anim.num_frames.to_i32()
+    out[5u64] = anim.anim_type.to_i32()
+    out[6u64] = anim.anim_speed.to_i32()
+    out[7u64] = anim.extra.to_i32()
+    8i32
+}
+
+fn tile_pixels_rowmajor_from(s: Session, idx: u32, mut out: [u8]) -> i32 {
+    let rc = s.tiles.copy_tile_pixels_rowmajor(idx, mut out)
+    if rc == -1i32 {
+        B2_ERR_BUFFER_TOO_SMALL
+    } else if rc < -1i32 {
+        B2_ERR_OVERFLOW
+    } else {
+        rc
+    }
+}
+
+fn sky_info_from(s: Session, mut out: [i32]) -> i32 {
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let sky_log = sc.sky_info.sky_log_num_tiles
+    if sky_log < 0i16 || sky_log > MAX_SKY_LOG_TILES {
+        return B2_ERR_OVERFLOW
+    }
+    let count = 1u64 << sky_log.to_u64()
+    let needed = 4u64 + count
+    if out.len() < needed {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    out[0u64] = sc.sky_info.parallax_type.to_i32()
+    out[1u64] = sky_log.to_i32()
+    out[2u64] = sc.sky_info.horiz_frac
+    out[3u64] = sc.sky_info.base_sky_tile
+    let off_len = sc.sky_info.sky_offsets.len()
+    for i in 0u64..count {
+        out[4u64 + i] = if i < off_len { sc.sky_info.sky_offsets[i].to_i32() } else { 0i32 }
+    }
+    needed.to_i32()
+}
+
+fn scene_build_into(mut s: Session) -> i32 {
+    let map = match s.map {
+        .Some(m) => m,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let sc = scene.build_scene(map, s.tiles)
+    s.scene = .Some(move sc)
+    s.sprite_scratch.clear()
+    B2_OK
+}
+
+fn scene_stats_from(s: Session, mut out: [i32]) -> i32 {
+    if out.len() < 7u64 {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    out[0u64] = sc.opaque.len().to_i32()
+    out[1u64] = sc.trans.len().to_i32()
+    out[2u64] = sc.ror_cap.len().to_i32()
+    out[3u64] = sc.sky.len().to_i32()
+    out[4u64] = sc.ror_links.len().to_i32()
+    out[5u64] = sc.stack_count.to_i32()
+    out[6u64] = sc.draw_ranges.len().to_i32()
+    7i32
+}
+
+fn scene_draw_ranges_from(s: Session, mut out: [u8]) -> i32 {
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let n = sc.draw_ranges.len()
+    let needed = n * scene.DRAW_RANGE_BYTES
+    if out.len() < needed {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0u64..n {
+        scene.write_draw_range_bytes(sc.draw_ranges[i], mut out, i * scene.DRAW_RANGE_BYTES)
+    }
+    n.to_i32()
+}
+
+fn copy_verts_slice(src: [scene.SceneVertex], start: u32, mut out: [u8]) -> i32 {
+    let start_idx = start.to_u64()
+    if start_idx >= src.len() {
+        return 0i32
+    }
+    let max_verts = out.len() / scene.SCENE_VERTEX_BYTES
+    let avail = src.len() - start_idx
+    let count = if avail < max_verts { avail } else { max_verts }
+    if count > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    for i in 0u64..count {
+        scene.write_scene_vertex_bytes(src[start_idx + i], mut out, i * scene.SCENE_VERTEX_BYTES)
+    }
+    count.to_i32()
+}
+
+fn scene_copy_verts_from(s: Session, pass: u32, start: u32, mut out: [u8]) -> i32 {
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    if pass == scene.PASS_OPAQUE {
+        copy_verts_slice(sc.opaque.view_of(), start, mut out)
+    } else if pass == scene.PASS_TRANS {
+        copy_verts_slice(sc.trans.view_of(), start, mut out)
+    } else if pass == scene.PASS_ROR_CAP {
+        copy_verts_slice(sc.ror_cap.view_of(), start, mut out)
+    } else if pass == scene.PASS_SKY {
+        copy_verts_slice(sc.sky.view_of(), start, mut out)
+    } else {
+        B2_ERR_INVALID_ARG
+    }
+}
+
+fn scene_dirty_ranges_from(mut s: Session, mut out: [i32]) -> i32 {
+    let ranges = match move s.scene {
+        .Some(sc) => {
+            let taken = sc.take_dirty_ranges()
+            s.scene = .Some(move sc)
+            taken
+        },
+        .None => {
+            s.scene = .None
+            return B2_ERR_NO_MAP
+        },
+    }
+    let n = ranges.len()
+    let cap_triples = out.len() / 3u64
+    if n > cap_triples || n > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    for i in 0u64..n {
+        let r = ranges[i]
+        let base = i * 3u64
+        out[base] = r.0.to_i32()
+        out[base + 1u64] = r.1.to_i32()
+        out[base + 2u64] = r.2.to_i32()
+    }
+    n.to_i32()
+}
+
+fn ror_links_from(s: Session, mut out: [u8]) -> i32 {
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let n = sc.ror_links.len()
+    let needed = n * scene.ROR_LINK_BYTES
+    if out.len() < needed {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0u64..n {
+        scene.write_ror_link_bytes(sc.ror_links[i], mut out, i * scene.ROR_LINK_BYTES)
+    }
+    n.to_i32()
+}
+
+fn build_sprites_from(
+    mut s: Session,
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_id: i32,
+    mut counts_out: [u32],
+    mut out: [u8],
+) -> i32 {
+    if counts_out.len() < 2u64 {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let map = match s.map {
+        .Some(m) => m,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let sc = match s.scene {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_MAP,
+    }
+    let counts = sc.build_sprites(
+        map,
+        s.tiles,
+        cam_x,
+        cam_y,
+        cam_z,
+        cam_yaw,
+        stack_id,
+        mut s.sprite_scratch,
+    )
+    counts_out[0u64] = counts.opaque_verts
+    counts_out[1u64] = counts.trans_verts
+    let total = s.sprite_scratch.len()
+    if total > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    if out.len() < total * scene.SCENE_VERTEX_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    for i in 0u64..total {
+        scene.write_scene_vertex_bytes(s.sprite_scratch[i], mut out, i * scene.SCENE_VERTEX_BYTES)
+    }
+    total.to_i32()
+}
+
+@export("b2_pal_rgba_bytes")
+pub fn b2_pal_rgba_bytes(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = copy_pal_rgba_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_plu_bytes")
+pub fn b2_plu_bytes(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = copy_plu_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_trans_bytes")
+pub fn b2_trans_bytes(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = copy_trans_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_tile_info")
+pub fn b2_tile_info(handle: u64, idx: u32, mut out: [i32]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = tile_info_from(session, idx, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_tile_pixels_rowmajor")
+pub fn b2_tile_pixels_rowmajor(handle: u64, idx: u32, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = tile_pixels_rowmajor_from(session, idx, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_sky_info")
+pub fn b2_sky_info(handle: u64, mut out: [i32]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = sky_info_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_scene_build")
+pub fn b2_scene_build(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => scene_build_into(mut s) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_scene_stats")
+pub fn b2_scene_stats(handle: u64, mut out: [i32]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = scene_stats_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_scene_draw_ranges")
+pub fn b2_scene_draw_ranges(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = scene_draw_ranges_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_camera_stack")
+pub fn b2_camera_stack(handle: u64, sect_id: i32) -> i32 {
+    if sect_id < -1i32 {
+        return -1i32
+    }
+    match std.hot.try_with_box<Session, i32>(handle, { s =>
+        match s.scene {
+            .Some(sc) => {
+                // sect_id == -1 queries the loaded map's start_sector stack.
+                let target = if sect_id == -1i32 {
+                    match s.map {
+                        .Some(m) => m.header.start_sector.to_i32(),
+                        .None => return -1i32,
+                    }
+                } else {
+                    sect_id
+                }
+                sc.camera_stack(target)
+            },
+            .None => -1i32,
+        }
+    }) {
+        .Some(st) => st,
+        .None => -1i32,
+    }
+}
+
+@export("b2_scene_copy_verts")
+pub fn b2_scene_copy_verts(handle: u64, pass: u32, start: u32, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = scene_copy_verts_from(session, pass, start, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_scene_dirty_ranges")
+pub fn b2_scene_dirty_ranges(handle: u64, mut out: [i32]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = scene_dirty_ranges_from(mut session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_ror_links")
+pub fn b2_ror_links(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = ror_links_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_scene_build_sprites")
+pub fn b2_scene_build_sprites(
+    handle: u64,
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_id: i32,
+    mut counts_out: [u32],
+    mut out: [u8],
+) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = build_sprites_from(mut session, cam_x, cam_y, cam_z, cam_yaw, stack_id, mut counts_out, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}

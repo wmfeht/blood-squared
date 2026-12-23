@@ -12,6 +12,7 @@ pub const B2_ERR_BAD_NAME: i32 = -6i32
 pub const B2_ERR_NO_MAP: i32 = -7i32
 pub const B2_ERR_BUFFER_TOO_SMALL: i32 = -8i32
 pub const B2_ERR_INVALID_ARG: i32 = -9i32
+pub const B2_ERR_OVERFLOW: i32 = -10i32
 
 // Maximum framebuffer pixel count allowed in b2_open (64 MiB RGBA).
 const MAX_FB_PIXELS: u64 = 16777216u64
@@ -22,9 +23,14 @@ struct Session {
     height: u32,
     rff: Option<formats.Rff>,
     pal: Option<formats.Palette>,
+    pal_set: Option<formats.PaletteSet>,
+    plu_set: Option<formats.PluSet>,
+    trans_tbl: Option<formats.TransTable>,
     tiles: formats.TileSet,
     map: Option<formats.BloodMap>,
     walls2d: Vec<render2d.Wall2D>,
+    scene: Option<scene.Scene>,
+    sprite_scratch: Vec<scene.SceneVertex>,
 }
 
 fn ascii_upper(b: u8) -> u8 {
@@ -105,6 +111,42 @@ fn build_walls2d(map: formats.BloodMap) -> Vec<render2d.Wall2D> {
     out
 }
 
+fn try_load_pal_set(rff: formats.Rff) -> Option<formats.PaletteSet> {
+    let ps = formats.PaletteSet.load_from_rff(rff) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return .None,
+    }
+    .Some(move ps)
+}
+
+fn try_load_plu_set(rff: formats.Rff) -> Option<formats.PluSet> {
+    let ps = formats.PluSet.load_from_rff(rff) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return .None,
+    }
+    .Some(move ps)
+}
+
+fn try_load_trans_tbl(rff: formats.Rff) -> Option<formats.TransTable> {
+    let t = formats.TransTable.load_from_rff(rff) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return .None,
+    }
+    .Some(move t)
+}
+
 fn load_rff_into(mut s: Session, data: [u8]) -> i32 {
     let rff = formats.Rff.parse(data) catch {
         formats.FormatError.BadMagic
@@ -126,10 +168,18 @@ fn load_rff_into(mut s: Session, data: [u8]) -> i32 {
     if count > I32_MAX_U64 {
         return B2_ERR_PARSE
     }
+    let pal_set = try_load_pal_set(rff)
+    let plu_set = try_load_plu_set(rff)
+    let trans_tbl = try_load_trans_tbl(rff)
     s.rff = .Some(move rff)
     s.pal = .Some(move pal)
+    s.pal_set = move pal_set
+    s.plu_set = move plu_set
+    s.trans_tbl = move trans_tbl
     s.map = .None
     s.walls2d.clear()
+    s.scene = .None
+    s.sprite_scratch.clear()
     count.to_i32()
 }
 
@@ -145,6 +195,8 @@ fn load_art_into(mut s: Session, data: [u8]) -> i32 {
     if loaded.to_u64() > I32_MAX_U64 {
         return B2_ERR_PARSE
     }
+    s.scene = .None
+    s.sprite_scratch.clear()
     loaded.to_i32()
 }
 
@@ -176,6 +228,8 @@ fn load_map_into(mut s: Session, map_name: str) -> i32 {
     let walls2d = build_walls2d(map)
     s.map = .Some(move map)
     s.walls2d = move walls2d
+    s.scene = .None
+    s.sprite_scratch.clear()
     sec_count.to_i32()
 }
 
@@ -238,9 +292,14 @@ pub fn b2_open(width: u32, height: u32) -> u64 {
         height: height,
         rff: .None,
         pal: .None,
+        pal_set: .None,
+        plu_set: .None,
+        trans_tbl: .None,
         tiles: formats.TileSet.new(),
         map: .None,
         walls2d: Vec.new(),
+        scene: .None,
+        sprite_scratch: Vec.new(),
     }
     match std.hot.try_box_new<Session>(move session) {
         .Ok(h) => h,

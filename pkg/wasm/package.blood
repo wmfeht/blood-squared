@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "formats", caps: [] },
         Dep { name: "render2d", caps: [] },
+        Dep { name: "scene", caps: [] },
     ]
     ffi: Ffi { symbols: ["b2_*"] }
 }
