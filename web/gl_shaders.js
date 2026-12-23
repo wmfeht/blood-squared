@@ -228,6 +228,87 @@ void main() {
 }
 `;
 
+export const QAV_VERT_SRC = `#version 300 es
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec2 a_ndc;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in uint a_tile;
+layout(location = 3) in uint a_plu;
+layout(location = 4) in float a_shade;
+layout(location = 5) in uint a_flags;
+
+out vec2 v_uv;
+flat out uint v_tile;
+flat out uint v_plu;
+out float v_shade;
+flat out uint v_flags;
+
+void main() {
+    v_uv = a_uv;
+    v_tile = a_tile;
+    v_plu = a_plu;
+    v_shade = a_shade;
+    v_flags = a_flags;
+    gl_Position = vec4(a_ndc, 0.0, 1.0);
+}
+`;
+
+export const QAV_FRAG_SRC = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+precision highp usampler2DArray;
+
+uniform usampler2DArray u_atlas;
+uniform usampler2D u_tile_meta;
+uniform usampler2DArray u_plu;
+uniform sampler2D u_pal;
+uniform int u_atlas_layers;
+uniform int u_cur_pal;
+
+in vec2 v_uv;
+flat in uint v_tile;
+flat in uint v_plu;
+in float v_shade;
+flat in uint v_flags;
+
+out vec4 frag_color;
+
+void main() {
+    int tid = int(min(v_tile, 5119u));
+    uvec4 meta = texelFetch(u_tile_meta, ivec2(tid & 1023, tid >> 10), 0);
+    int w_px = int(meta.b & 4095u);
+    int h_px = int(meta.a);
+    if (w_px <= 0 || h_px <= 0) {
+        discard;
+    }
+    int layer = clamp(int(meta.b >> 12u), 0, max(u_atlas_layers - 1, 0));
+    ivec2 origin = ivec2(int(meta.r), int(meta.g));
+    // CPU already negates local quad Y for bit1 (RS_YFLIP); only flip U here for bit0.
+    float u_coord = ((v_flags & 1u) != 0u) ? (1.0 - v_uv.x) : v_uv.x;
+    vec2 local = clamp(vec2(u_coord, v_uv.y), vec2(0.0), vec2(1.0));
+    ivec2 tex_xy = clamp(
+        origin + clamp(ivec2(floor(local * vec2(float(w_px), float(h_px)))), ivec2(0), ivec2(w_px - 1, h_px - 1)),
+        ivec2(0),
+        ivec2(2047)
+    );
+    uint raw_idx = texelFetch(u_atlas, ivec3(tex_xy, layer), 0).r;
+    if (raw_idx == 255u) {
+        discard;
+    }
+    // Negative QAV shade (e.g. SHOTF3 -128) clamps to row 0 (fullbright).
+    int shade_row = clamp(int(floor(v_shade)), 0, 63);
+    int plu_id = clamp(int(v_plu), 0, 14);
+    int pal_row = clamp(u_cur_pal, 0, 4);
+    uint shaded_idx = texelFetch(u_plu, ivec3(int(raw_idx), shade_row, plu_id), 0).r;
+    vec3 rgb = texelFetch(u_pal, ivec2(int(shaded_idx), pal_row), 0).rgb;
+    float alpha = ((v_flags & 4u) != 0u) ? (1.0 / 3.0) : (((v_flags & 8u) != 0u) ? (2.0 / 3.0) : 1.0);
+    frag_color = vec4(rgb, alpha);
+}
+`;
+
 export function compileShader(gl, type, source, label) {
   const shader = gl.createShader(type);
   if (!shader) throw new Error(`Failed to allocate shader (${label}).`);

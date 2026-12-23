@@ -116,6 +116,8 @@ fn scene_build_into(mut s: Session) -> i32 {
     let sc = scene.build_scene(map, s.tiles)
     s.scene = .Some(move sc)
     s.sprite_scratch.clear()
+    s.world = .None
+    s.render_sprites_scratch.clear()
     B2_OK
 }
 
@@ -189,8 +191,10 @@ fn scene_copy_verts_from(s: Session, pass: u32, start: u32, mut out: [u8]) -> i3
 }
 
 fn scene_dirty_ranges_from(mut s: Session, mut out: [i32]) -> i32 {
+    let mut_full = false
     let ranges = match move s.scene {
         .Some(sc) => {
+            mut_full = sc.take_full_rebuild_pending()
             let taken = sc.take_dirty_ranges()
             s.scene = .Some(move sc)
             taken
@@ -202,7 +206,7 @@ fn scene_dirty_ranges_from(mut s: Session, mut out: [i32]) -> i32 {
     }
     let n = ranges.len()
     let cap_triples = out.len() / 3u64
-    if n > cap_triples || n > I32_MAX_U64 {
+    if mut_full || n > cap_triples || n > I32_MAX_U64 {
         return B2_ERR_OVERFLOW
     }
     for i in 0u64..n {
@@ -244,24 +248,54 @@ fn build_sprites_from(
     if counts_out.len() < 2u64 {
         return B2_ERR_BUFFER_TOO_SMALL
     }
-    let map = match s.map {
-        .Some(m) => m,
-        .None => return B2_ERR_NO_MAP,
-    }
-    let sc = match s.scene {
+    let sc = match move s.scene {
         .Some(v) => v,
-        .None => return B2_ERR_NO_MAP,
+        .None => {
+            s.scene = .None
+            return B2_ERR_NO_MAP
+        },
     }
-    let counts = sc.build_sprites(
-        map,
-        s.tiles,
-        cam_x,
-        cam_y,
-        cam_z,
-        cam_yaw,
-        stack_id,
-        mut s.sprite_scratch,
-    )
+    let counts = match move s.world {
+        .Some(w) => {
+            w.export_render_sprites(mut s.render_sprites_scratch)
+            let c = sc.build_sprites_slice(
+                w.geo,
+                s.tiles,
+                s.render_sprites_scratch.view_of(),
+                cam_x,
+                cam_y,
+                cam_z,
+                cam_yaw,
+                stack_id,
+                mut s.sprite_scratch,
+            )
+            s.world = .Some(move w)
+            s.scene = .Some(move sc)
+            c
+        },
+        .None => {
+            s.world = .None
+            let map = match s.map {
+                .Some(m) => m,
+                .None => {
+                    s.scene = .Some(move sc)
+                    return B2_ERR_NO_MAP
+                },
+            }
+            let c = sc.build_sprites(
+                map,
+                s.tiles,
+                cam_x,
+                cam_y,
+                cam_z,
+                cam_yaw,
+                stack_id,
+                mut s.sprite_scratch,
+            )
+            s.scene = .Some(move sc)
+            c
+        },
+    }
     counts_out[0u64] = counts.opaque_verts
     counts_out[1u64] = counts.trans_verts
     let total = s.sprite_scratch.len()

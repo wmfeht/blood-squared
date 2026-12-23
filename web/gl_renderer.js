@@ -1,5 +1,7 @@
-// Indexed-palette WebGL2 renderer with shelf-packed R8UI atlas, picanm LUT animation, and ROR stencil portals.
+// Indexed-palette WebGL2 renderer coordinating atlas, ROR stencil portals, dirty VBO patches, and QAV overlays.
 
+import { createGlAtlas } from "./gl_atlas.js";
+import { createGlQav } from "./gl_qav.js";
 import {
   DEPTH_CLEAR_FRAG_SRC,
   DEPTH_CLEAR_VERT_SRC,
@@ -12,11 +14,6 @@ import {
   createProgram,
 } from "./gl_shaders.js";
 
-const ATLAS_SIZE = 2048;
-const ATLAS_GUTTER = 1;
-const TILE_META_WIDTH = 1024;
-const TILE_META_HEIGHT = 5;
-const MAX_TILE_SLOTS = TILE_META_WIDTH * TILE_META_HEIGHT;
 const VERTEX_BYTES = 36;
 const PASS_OPAQUE = 0;
 const PASS_TRANS = 1;
@@ -29,9 +26,6 @@ const CLIP_EPS = 1e-4;
 const FOV_Y_RAD = (68 * Math.PI) / 180;
 const NEAR_Z = 0.05;
 const FAR_Z = 1024.0;
-const PICANM_OSC = 64;
-const PICANM_FWD = 128;
-const PICANM_BACK = 192;
 
 function mat4Perspective(fovy, aspect, near, far) {
   const f = 1.0 / Math.tan(fovy * 0.5);
@@ -105,31 +99,6 @@ function setupSceneVao(gl, vbo) {
   return vao;
 }
 
-function makeDefaultPalRgba() {
-  const out = new Uint8Array(256 * 5 * 4);
-  for (let row = 0; row < 5; row++) {
-    for (let i = 0; i < 256; i++) {
-      const o = (row * 256 + i) * 4;
-      out[o] = i;
-      out[o + 1] = i;
-      out[o + 2] = i;
-      out[o + 3] = i === 255 ? 0 : 255;
-    }
-  }
-  return out;
-}
-
-function makeDefaultPlu() {
-  const out = new Uint8Array(256 * 64 * 15);
-  for (let layer = 0; layer < 15; layer++) {
-    for (let row = 0; row < 64; row++) {
-      const base = (layer * 64 + row) * 256;
-      for (let i = 0; i < 256; i++) out[base + i] = i;
-    }
-  }
-  return out;
-}
-
 export function createGlRenderer(canvas) {
   const gl = canvas.getContext("webgl2", {
     antialias: false,
@@ -140,6 +109,9 @@ export function createGlRenderer(canvas) {
   if (!gl) {
     throw new Error("WebGL2 is not available in this browser context.");
   }
+
+  const atlas = createGlAtlas(gl);
+  const qav = createGlQav(gl, atlas);
 
   const mainProg = createProgram(gl, MAIN_VERT_SRC, MAIN_FRAG_SRC, "main");
   const skyProg = createProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC, "sky");
@@ -192,12 +164,6 @@ export function createGlRenderer(canvas) {
   const spriteVao = setupSceneVao(gl, spriteVbo);
   let spriteVboCap = 0;
 
-  const atlasTex = gl.createTexture();
-  const tileMetaTex = gl.createTexture();
-  const pluTex = gl.createTexture();
-  const palTex = gl.createTexture();
-  const transTex = gl.createTexture();
-
   let fbo = null;
   let fboColor = null;
   let fboDepthStencil = null;
@@ -205,62 +171,16 @@ export function createGlRenderer(canvas) {
   let fboHeight = 0;
   let nativeRes = false;
 
-  let atlasLayers = 0;
-  let packedTileCount = 0;
   let curPal = 0;
   let globalVis = DEFAULT_GLOBAL_VIS;
   let skyLog = 0;
   let skyOffsets = new Int32Array(16);
-  let tileCount = 0;
-  let baseTileMeta = new Uint16Array(MAX_TILE_SLOTS * 4);
-  let animTiles = [];
-  let singleTexelScratch = new Uint16Array(4);
 
   let sceneReady = false;
   let disposed = false;
   let sceneStats = null;
   let drawRanges = [];
   let rorLinks = [];
-
-  function initLookupTexDefaults() {
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-
-    gl.bindTexture(gl.TEXTURE_2D, tileMetaTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, TILE_META_WIDTH, TILE_META_HEIGHT, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, baseTileMeta);
-
-    gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 5, 0, gl.RGBA, gl.UNSIGNED_BYTE, makeDefaultPalRgba());
-
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8UI, 256, 64, 15, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, makeDefaultPlu());
-
-    gl.bindTexture(gl.TEXTURE_2D, transTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, 256, 256, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(65536));
-
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8UI, 1, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array([255]));
-    atlasLayers = 1;
-  }
 
   function ensureFbo(targetW, targetH) {
     const w = Math.max(1, targetW | 0);
@@ -293,223 +213,14 @@ export function createGlRenderer(canvas) {
   }
 
   function uploadPalettes(wasm) {
-    if (disposed) return;
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    const palBytes = wasm.palRgbaBytes();
-    gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      256,
-      5,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      palBytes && palBytes.byteLength === 5120 ? palBytes : makeDefaultPalRgba()
-    );
-    const pluBytes = wasm.pluBytes();
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
-    gl.texSubImage3D(
-      gl.TEXTURE_2D_ARRAY,
-      0,
-      0,
-      0,
-      0,
-      256,
-      64,
-      15,
-      gl.RED_INTEGER,
-      gl.UNSIGNED_BYTE,
-      pluBytes && pluBytes.byteLength === 245760 ? pluBytes : makeDefaultPlu()
-    );
-    const transBytes = wasm.transBytes();
-    gl.bindTexture(gl.TEXTURE_2D, transTex);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      256,
-      256,
-      gl.RED_INTEGER,
-      gl.UNSIGNED_BYTE,
-      transBytes && transBytes.byteLength === 65536 ? transBytes : new Uint8Array(65536)
-    );
+    if (!disposed) atlas.uploadPalettes(wasm);
   }
 
   function buildAtlas(wasm) {
-    if (disposed) return;
-    const nextTileCount = Math.min(wasm.tileCount() ?? 0, MAX_TILE_SLOTS);
-    const nextBaseTileMeta = new Uint16Array(MAX_TILE_SLOTS * 4);
-    const nextAnimTiles = [];
-
-    const items = [];
-    for (let id = 0; id < nextTileCount; id++) {
-      const info = wasm.tileInfo(id);
-      if (!info) continue;
-      if (info.numFrames > 0 && info.animType !== 0) {
-        nextAnimTiles.push({
-          id,
-          numFrames: info.numFrames,
-          animType: info.animType,
-          animSpeed: info.animSpeed,
-          lastTarget: id,
-        });
-      }
-      if (info.width <= 0 || info.height <= 0 || info.width > ATLAS_SIZE || info.height > ATLAS_SIZE) continue;
-      items.push({ id, width: info.width, height: info.height });
-    }
-
-    items.sort((a, b) => b.height - a.height || b.width - a.width || a.id - b.id);
-
-    const byLayer = [];
-    let layer = 0;
-    let curX = 0;
-    let curY = 0;
-    let shelfH = 0;
-    for (const item of items) {
-      if (curX + item.width > ATLAS_SIZE) {
-        curX = 0;
-        curY += shelfH + ATLAS_GUTTER;
-        shelfH = 0;
-      }
-      if (curY + item.height > ATLAS_SIZE) {
-        layer += 1;
-        if (layer >= 16) {
-          throw new Error("Atlas exceeded 16-layer 4-bit u_tile_meta limit");
-        }
-        curX = 0;
-        curY = 0;
-        shelfH = 0;
-      }
-      const placed = { id: item.id, x: curX, y: curY, width: item.width, height: item.height, layer };
-      if (!byLayer[layer]) byLayer[layer] = [];
-      byLayer[layer].push(placed);
-      const m = item.id * 4;
-      nextBaseTileMeta[m] = curX;
-      nextBaseTileMeta[m + 1] = curY;
-      nextBaseTileMeta[m + 2] = (item.width & 0x0fff) | ((layer & 0x000f) << 12);
-      nextBaseTileMeta[m + 3] = item.height;
-      curX += item.width + ATLAS_GUTTER;
-      if (item.height > shelfH) shelfH = item.height;
-    }
-
-    const totalLayers = Math.max(1, byLayer.length);
-    tileCount = nextTileCount;
-    baseTileMeta = nextBaseTileMeta;
-    animTiles = nextAnimTiles;
-    atlasLayers = totalLayers;
-    packedTileCount = items.length;
-
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
-    gl.texImage3D(
-      gl.TEXTURE_2D_ARRAY,
-      0,
-      gl.R8UI,
-      ATLAS_SIZE,
-      ATLAS_SIZE,
-      totalLayers,
-      0,
-      gl.RED_INTEGER,
-      gl.UNSIGNED_BYTE,
-      null
-    );
-
-    for (let li = 0; li < byLayer.length; li++) {
-      const layerItems = byLayer[li];
-      if (!layerItems || layerItems.length === 0) continue;
-      let page = new Uint8Array(ATLAS_SIZE * ATLAS_SIZE);
-      page.fill(255);
-      wasm.copyTilePixelsRowMajorBatch(layerItems, (e, srcPx) => {
-        for (let row = 0; row < e.height; row++) {
-          const dstOff = (e.y + row) * ATLAS_SIZE + e.x;
-          const srcOff = row * e.width;
-          page.set(srcPx.subarray(srcOff, srcOff + e.width), dstOff);
-        }
-      });
-      gl.texSubImage3D(
-        gl.TEXTURE_2D_ARRAY,
-        0,
-        0,
-        0,
-        li,
-        ATLAS_SIZE,
-        ATLAS_SIZE,
-        1,
-        gl.RED_INTEGER,
-        gl.UNSIGNED_BYTE,
-        page
-      );
-      page = null;
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D, tileMetaTex);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      TILE_META_WIDTH,
-      TILE_META_HEIGHT,
-      gl.RGBA_INTEGER,
-      gl.UNSIGNED_SHORT,
-      baseTileMeta
-    );
+    if (!disposed) atlas.buildAtlas(wasm);
   }
 
-  function updateTileAnims(totalClock120) {
-    if (animTiles.length === 0 || tileCount === 0) return;
-    gl.bindTexture(gl.TEXTURE_2D, tileMetaTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    for (const a of animTiles) {
-      const step = totalClock120 >>> a.animSpeed;
-      const num = a.numFrames;
-      let offs = 0;
-      if (a.animType === PICANM_OSC) {
-        const mod = step % (num * 2);
-        offs = mod >= num ? num * 2 - mod : mod;
-      } else if (a.animType === PICANM_FWD) {
-        offs = step % (num + 1);
-      } else if (a.animType === PICANM_BACK) {
-        offs = -(step % (num + 1));
-      } else {
-        continue;
-      }
-      let target = Math.max(0, Math.min(tileCount - 1, a.id + offs));
-      const tm = target * 4;
-      if ((baseTileMeta[tm + 2] & 0x0fff) === 0 || baseTileMeta[tm + 3] === 0) {
-        target = a.id;
-      }
-      if (target === a.lastTarget) continue;
-      a.lastTarget = target;
-      const src = target * 4;
-      singleTexelScratch[0] = baseTileMeta[src];
-      singleTexelScratch[1] = baseTileMeta[src + 1];
-      singleTexelScratch[2] = baseTileMeta[src + 2];
-      singleTexelScratch[3] = baseTileMeta[src + 3];
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        a.id & 1023,
-        a.id >> 10,
-        1,
-        1,
-        gl.RGBA_INTEGER,
-        gl.UNSIGNED_SHORT,
-        singleTexelScratch
-      );
-    }
-  }
-
-  function uploadScene(wasm) {
-    if (disposed) return -1;
-    const rc = wasm.sceneBuild();
-    if (rc === undefined || rc < 0) {
-      sceneReady = false;
-      return rc ?? -1;
-    }
+  function refreshSceneBuffers(wasm) {
     const stats = wasm.sceneStats();
     if (!stats) {
       sceneReady = false;
@@ -538,13 +249,43 @@ export function createGlRenderer(canvas) {
           sceneReady = false;
           return -1;
         }
-        gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.DYNAMIC_DRAW);
       } else {
-        gl.bufferData(gl.ARRAY_BUFFER, 0, gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
       }
     }
     sceneReady = true;
     return 0;
+  }
+
+  function uploadScene(wasm) {
+    if (disposed) return -1;
+    const rc = wasm.sceneBuild();
+    if (rc === undefined || rc < 0) {
+      sceneReady = false;
+      return rc ?? -1;
+    }
+    return refreshSceneBuffers(wasm);
+  }
+
+  function syncDirtyScene(wasm) {
+    if (disposed || !sceneReady || !wasm.isReady()) return;
+    const dirty = wasm.sceneDirtyRanges();
+    if (!dirty) return;
+    if (dirty.overflow) {
+      refreshSceneBuffers(wasm);
+      return;
+    }
+    for (const r of dirty.ranges) {
+      if (r.pass < 0 || r.pass >= 4 || r.countVert <= 0) continue;
+      const bytes = wasm.sceneCopyVertsRange(r.pass, r.startVert, r.countVert);
+      if (bytes.byteLength !== r.countVert * VERTEX_BYTES) {
+        refreshSceneBuffers(wasm);
+        return;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, passVbos[r.pass]);
+      gl.bufferSubData(gl.ARRAY_BUFFER, r.startVert * VERTEX_BYTES, bytes);
+    }
   }
 
   function uploadSprites(bytes) {
@@ -574,7 +315,7 @@ export function createGlRenderer(canvas) {
     gl.uniform1i(mainLoc.tileMeta, 1);
     gl.uniform1i(mainLoc.plu, 2);
     gl.uniform1i(mainLoc.pal, 3);
-    gl.uniform1i(mainLoc.atlasLayers, atlasLayers);
+    gl.uniform1i(mainLoc.atlasLayers, atlas.getAtlasLayers());
     gl.uniform1f(mainLoc.globalVis, globalVis);
     gl.uniform1f(mainLoc.visScale, DEFAULT_VIS_SCALE);
     gl.uniform1i(mainLoc.curPal, curPal);
@@ -588,7 +329,7 @@ export function createGlRenderer(canvas) {
     gl.uniform1i(skyLoc.atlas, 0);
     gl.uniform1i(skyLoc.tileMeta, 1);
     gl.uniform1i(skyLoc.pal, 3);
-    gl.uniform1i(skyLoc.atlasLayers, atlasLayers);
+    gl.uniform1i(skyLoc.atlasLayers, atlas.getAtlasLayers());
     gl.uniform1i(skyLoc.curPal, curPal);
     gl.uniform3f(skyLoc.camPos, camPos[0], camPos[1], camPos[2]);
     gl.uniform1i(skyLoc.skyLog, skyLog);
@@ -650,7 +391,7 @@ export function createGlRenderer(canvas) {
     gl.enable(gl.CULL_FACE);
   }
 
-  function render(wasm, cam, curStack, timeSec) {
+  function render(wasm, cam, curStack, timeSec, qavQuads = null) {
     if (disposed || !sceneReady || !wasm.isReady()) return;
 
     const targetW = nativeRes ? Math.max(320, canvas.clientWidth | 0) : 640;
@@ -661,16 +402,8 @@ export function createGlRenderer(canvas) {
     }
     ensureFbo(targetW, targetH);
 
-    updateTileAnims(Math.floor(timeSec * 120));
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlasTex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, tileMetaTex);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, pluTex);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, palTex);
+    atlas.updateTileAnims(Math.floor(timeSec * 120));
+    atlas.bindTextures();
 
     const proj = mat4Perspective(FOV_Y_RAD, fboWidth / fboHeight, NEAR_Z, FAR_Z);
     const camPos = [cam.x, cam.y, cam.z];
@@ -691,11 +424,10 @@ export function createGlRenderer(canvas) {
     gl.clearStencil(0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
-    // Defer curStack translucent surfaces until Step 7 so ROR portals never double-draw them.
+    // Defer curStack translucent surfaces until after ROR passes so portals never double-draw them.
     const mainSp = drawWorldStack(wasm, curStack, camPos, cam.yaw, view, viewProj, false, noClip, false);
 
     const activeLinks = rorLinks.filter((l) => l.srcStack === curStack && l.capCount > 0);
-    // Preserve main stack sprites before ROR sub-passes reuse the shared sprite buffer.
     const step7Sp = activeLinks.length > 0 && mainSp && mainSp.transVerts > 0
       ? { opaqueVerts: mainSp.opaqueVerts, transVerts: mainSp.transVerts, bytes: mainSp.bytes.slice() }
       : mainSp;
@@ -748,6 +480,9 @@ export function createGlRenderer(canvas) {
     }
 
     drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, activeLinks.length > 0);
+    if (qavQuads && qavQuads.length > 0) {
+      qav.draw(qavQuads, curPal);
+    }
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
@@ -766,11 +501,7 @@ export function createGlRenderer(canvas) {
     if (disposed) return;
     disposed = true;
     clearScene();
-    animTiles = [];
-    atlasLayers = 0;
-    packedTileCount = 0;
     spriteVboCap = 0;
-    tileCount = 0;
     if (fbo) gl.deleteFramebuffer(fbo);
     if (fboColor) gl.deleteRenderbuffer(fboColor);
     if (fboDepthStencil) gl.deleteRenderbuffer(fboDepthStencil);
@@ -785,23 +516,20 @@ export function createGlRenderer(canvas) {
     gl.deleteBuffer(spriteVbo);
     gl.deleteVertexArray(depthClearVao);
     gl.deleteBuffer(depthClearVbo);
-    gl.deleteTexture(atlasTex);
-    gl.deleteTexture(tileMetaTex);
-    gl.deleteTexture(pluTex);
-    gl.deleteTexture(palTex);
-    gl.deleteTexture(transTex);
     gl.deleteProgram(mainProg);
     gl.deleteProgram(skyProg);
     gl.deleteProgram(maskProg);
     gl.deleteProgram(depthClearProg);
+    qav.dispose();
+    atlas.dispose();
   }
-
-  initLookupTexDefaults();
 
   return {
     uploadPalettes,
     buildAtlas,
     uploadScene,
+    refreshSceneBuffers,
+    syncDirtyScene,
     render,
     clearScene,
     dispose,
@@ -812,9 +540,9 @@ export function createGlRenderer(canvas) {
     setGlobalVis: (v) => { globalVis = v > 0 ? v : DEFAULT_GLOBAL_VIS; },
     isSceneReady: () => sceneReady,
     getInfo: () => ({
-      atlasLayers,
-      packedTileCount,
-      animTileCount: animTiles.length,
+      atlasLayers: atlas.getAtlasLayers(),
+      packedTileCount: atlas.getPackedTileCount(),
+      animTileCount: atlas.getAnimTileCount(),
       sceneStats,
       rorLinkCount: rorLinks.length,
     }),

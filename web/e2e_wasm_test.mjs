@@ -24,8 +24,18 @@ const WASM_ALIGN = 16;
 const SCENE_VERTEX_BYTES = 36;
 const DRAW_RANGE_BYTES = 16;
 const ROR_LINK_BYTES = 40;
+const B2_ERR_NO_MAP = -7;
 const B2_ERR_BUFFER_TOO_SMALL = -8;
 const B2_ERR_INVALID_ARG = -9;
+const B2_ERR_OVERFLOW = -10;
+const HUD_SNAPSHOT_BYTES = 64;
+const AUDIO_EVENT_BYTES = 28;
+const QAV_QUAD_BYTES = 32;
+const QAV_OUT_BYTES = QAV_QUAD_BYTES * 8;
+const INPUT_FIRE = 1;
+const INPUT_ALT_FIRE = 2;
+const INPUT_WPN_SLOT_SHIFT = 8;
+const INPUT_GRANT_TEST_WEAPONS = 4096;
 
 const REQUIRED_RUNTIME_EXPORTS = ["memory", "blood_alloc", "blood_free"];
 const REQUIRED_B2_EXPORTS = [
@@ -53,6 +63,10 @@ const REQUIRED_B2_EXPORTS = [
   "b2_scene_dirty_ranges",
   "b2_ror_links",
   "b2_scene_build_sprites",
+  "b2_sim_reset",
+  "b2_sim_tick",
+  "b2_sim_pop_audio",
+  "b2_qav_quads",
 ];
 
 function allocBytes(exports, byteLen) {
@@ -123,7 +137,7 @@ function main() {
   const wasmBytes = fs.readFileSync(WASM_PATH);
   const rawSize = wasmBytes.byteLength;
   const gzipSize = gzipSync(wasmBytes).byteLength;
-  assert.ok(gzipSize < 153600, `WASM gzip size ${gzipSize} exceeds 150 KB budget`);
+  assert.ok(gzipSize < 204800, `WASM gzip size ${gzipSize} exceeds 200 KB budget`);
 
   const mod = new WebAssembly.Module(wasmBytes);
   const imports = WebAssembly.Module.imports(mod);
@@ -177,6 +191,10 @@ function main() {
     assert.ok(exports.b2_scene_dirty_ranges(0n, statsPtr, 3) < 0);
     assert.ok(exports.b2_ror_links(0n, statsPtr, 40) < 0);
     assert.ok(exports.b2_scene_build_sprites(0n, 0, 0, 0, 0, -1, statsPtr, 2, fbPtr, 36) < 0);
+    assert.ok(exports.b2_sim_reset(0n) < 0);
+    assert.ok(exports.b2_sim_tick(0n, 0, 0, 0, 0, 0, fbPtr, HUD_SNAPSHOT_BYTES) < 0);
+    assert.ok(exports.b2_sim_pop_audio(0n, fbPtr, AUDIO_EVENT_BYTES) < 0);
+    assert.ok(exports.b2_qav_quads(0n, fbPtr, QAV_OUT_BYTES) < 0);
 
     const encoder = new TextEncoder();
     const e1m1Bytes = encoder.encode("E1M1");
@@ -372,10 +390,175 @@ function main() {
       exports.blood_free(countsPtr, 8);
     }
 
+    // Phase 2 simulation E2E against real E1M1.MAP + BLOOD.RFF + TILES*.ART.
+    let simObservedDirtyOverflow = false;
+    let simObservedDirtyRange = false;
+    let simAudioSfx = [];
+    let simQavCount = 0;
+    const hudPtr = allocBytes(exports, HUD_SNAPSHOT_BYTES);
+    const audioPtr = allocBytes(exports, AUDIO_EVENT_BYTES * 32);
+    const qavPtr = allocBytes(exports, QAV_OUT_BYTES);
+    try {
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.equal(exports.b2_qav_quads(handle, qavPtr, QAV_OUT_BYTES - 1), B2_ERR_BUFFER_TOO_SMALL);
+      simQavCount = exports.b2_qav_quads(handle, qavPtr, QAV_OUT_BYTES);
+      assert.ok(simQavCount > 0 && simQavCount <= 8, `Expected initial QavQuads in 1..8, got ${simQavCount}`);
+
+      const readHud = () => {
+        const hv = new DataView(exports.memory.buffer, hudPtr, HUD_SNAPSHOT_BYTES);
+        const h = {
+          health: hv.getInt32(0, true),
+          weaponId: hv.getInt32(20, true),
+          ammoCur: hv.getInt32(24, true),
+          ammoReserve: hv.getInt32(28, true),
+          keysMask: hv.getUint32(32, true),
+          curSector: hv.getUint32(36, true),
+          msgId: hv.getUint32(40, true),
+          eyeX: hv.getFloat32(44, true),
+          eyeY: hv.getFloat32(48, true),
+          eyeZ: hv.getFloat32(52, true),
+          yawRad: hv.getFloat32(56, true),
+          pitchRad: hv.getFloat32(60, true),
+        };
+        for (const f of [h.eyeX, h.eyeY, h.eyeZ, h.yawRad, h.pitchRad]) {
+          assert.ok(Number.isFinite(f), `Non-finite HudSnapshot float: ${JSON.stringify(h)}`);
+        }
+        return h;
+      };
+      const drainAudio = () => {
+        const rc = exports.b2_sim_pop_audio(handle, audioPtr, AUDIO_EVENT_BYTES * 32);
+        assert.ok(rc >= 0, `b2_sim_pop_audio returned ${rc}`);
+        const av = new DataView(exports.memory.buffer, audioPtr, rc * AUDIO_EVENT_BYTES);
+        for (let i = 0; i < rc; i++) {
+          simAudioSfx.push(av.getInt32(i * AUDIO_EVENT_BYTES, true));
+        }
+      };
+      const pollDirty = () => {
+        withTempOut(exports, 32 * 3 * 4, (ptr) => {
+          const rc = exports.b2_scene_dirty_ranges(handle, ptr, 32 * 3);
+          if (rc === B2_ERR_OVERFLOW) {
+            simObservedDirtyOverflow = true;
+          } else if (rc > 0) {
+            const dv = new DataView(exports.memory.buffer, ptr, rc * 12);
+            for (let i = 0; i < rc; i++) {
+              const pass = dv.getInt32(i * 12, true);
+              const start = dv.getInt32(i * 12 + 4, true);
+              const count = dv.getInt32(i * 12 + 8, true);
+              assert.ok(pass >= 0 && pass < 4, `Invalid dirty pass=${pass}`);
+              assert.ok(start >= 0 && count >= 0, `Invalid dirty span start=${start} count=${count}`);
+            }
+            simObservedDirtyRange = true;
+          } else {
+            assert.equal(rc, 0, `Unexpected b2_scene_dirty_ranges rc=${rc}`);
+          }
+        });
+      };
+
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES - 1), B2_ERR_BUFFER_TOO_SMALL);
+      assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      const hud0 = readHud();
+      assert.equal(hud0.health, 100);
+      assert.equal(hud0.weaponId, 1);
+      assert.equal(hud0.curSector, 22);
+
+      // Walk forward and wait for kChannelLevelStart (sec=28/30 motion triggers dirty ranges/overflow).
+      for (let t = 0; t < 28; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 127, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+        pollDirty();
+      }
+      const hudMoved = readHud();
+      const moveDist = Math.hypot(hudMoved.eyeX - hud0.eyeX, hudMoved.eyeZ - hud0.eyeZ);
+      assert.ok(moveDist > 0.5, `Expected forward movement > 0.5 GL units, got ${moveDist}`);
+      assert.ok(simObservedDirtyOverflow, "Expected B2_ERR_OVERFLOW from E1M1 level-start motion");
+      assert.ok(simObservedDirtyRange, "Expected partial dirty range triple from E1M1 level-start motion");
+
+      // Verify b2_scene_build_sprites reads live World.geo + ActorStore while Session.world is active.
+      withTempOut(exports, 8, (cPtr) => {
+        const rcSmall = exports.b2_scene_build_sprites(handle, hudMoved.eyeX, hudMoved.eyeY, hudMoved.eyeZ, hudMoved.yawRad, -1, cPtr, 2, fbPtr, 36);
+        assert.equal(rcSmall, B2_ERR_BUFFER_TOO_SMALL);
+        const cv = new DataView(exports.memory.buffer, cPtr, 8);
+        const totalSp = cv.getUint32(0, true) + cv.getUint32(4, true);
+        assert.ok(totalSp > 0, "Expected live sim sprite verts > 0");
+        withTempOut(exports, totalSp * SCENE_VERTEX_BYTES, (spPtr) => {
+          const got = exports.b2_scene_build_sprites(handle, hudMoved.eyeX, hudMoved.eyeY, hudMoved.eyeZ, hudMoved.yawRad, -1, cPtr, 2, spPtr, totalSp * SCENE_VERTEX_BYTES);
+          assert.equal(got, totalSp);
+        });
+      });
+
+      // Grant test weapons (bit12), switch to Flare Gun (slot 2), fire -> SFX 420 & 422.
+      const switchFlare = INPUT_GRANT_TEST_WEAPONS | (2 << INPUT_WPN_SLOT_SHIFT);
+      assert.ok(exports.b2_sim_tick(handle, switchFlare, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      for (let t = 0; t < 20; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      }
+      assert.equal(readHud().weaponId, 2);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      for (let t = 0; t < 6; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+        drainAudio();
+      }
+      assert.ok(simAudioSfx.includes(420), `Expected flare fire SFX 420, got [${simAudioSfx.join(",")}]`);
+      assert.ok(simAudioSfx.includes(422), `Expected flare fly SFX 422, got [${simAudioSfx.join(",")}]`);
+      assert.ok(exports.b2_qav_quads(handle, qavPtr, QAV_OUT_BYTES) > 0);
+
+      // Wait for FLARFIR2 (64 / 4 = 16 ticks total) to finish before requesting shotgun switch.
+      for (let t = 0; t < 16; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+        drainAudio();
+      }
+      // Switch to Sawed-Off Shotgun (slot 3), alt-fire double (412), reload (410), then single fire (411).
+      const switchShot = 3 << INPUT_WPN_SLOT_SHIFT;
+      assert.ok(exports.b2_sim_tick(handle, switchShot, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      for (let t = 0; t < 24; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      }
+      assert.equal(readHud().weaponId, 3);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_ALT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      drainAudio();
+      assert.ok(simAudioSfx.includes(412), `Expected shotgun double SFX 412, got [${simAudioSfx.join(",")}]`);
+      for (let t = 0; t < 40; t++) {
+        assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+        drainAudio();
+      }
+      assert.ok(simAudioSfx.includes(410), `Expected shotgun reload SFX 410, got [${simAudioSfx.join(",")}]`);
+      assert.ok(exports.b2_sim_tick(handle, INPUT_FIRE, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      drainAudio();
+      assert.ok(simAudioSfx.includes(411), `Expected shotgun single SFX 411, got [${simAudioSfx.join(",")}]`);
+      assert.equal(exports.b2_sim_pop_audio(handle, audioPtr, AUDIO_EVENT_BYTES * 32), 0);
+
+      // Second b2_sim_reset must restore original E1M1 spawn sector and position from untouched baseline s.map.
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.ok(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES) >= 0);
+      const hudReset = readHud();
+      assert.equal(hudReset.curSector, hud0.curSector);
+      assert.equal(hudReset.weaponId, 1);
+      assert.ok(approxEq(hudReset.eyeX, hud0.eyeX, 1e-3), `Reset eyeX mismatch: ${hudReset.eyeX} vs ${hud0.eyeX}`);
+      assert.ok(approxEq(hudReset.eyeZ, hud0.eyeZ, 1e-3), `Reset eyeZ mismatch: ${hudReset.eyeZ} vs ${hud0.eyeZ}`);
+
+      // Reloading map/ART/RFF and calling b2_scene_build must clear Session.world.
+      assert.equal(withTempBytes(exports, e1m1Bytes, (ptr, len) => exports.b2_load_map(handle, ptr, len)), 155);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.equal(exports.b2_scene_build(handle), 0);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      const art0Bytes = new Uint8Array(fs.readFileSync(path.join(ART_DIR, "TILES000.ART")));
+      assert.ok(withTempBytes(exports, art0Bytes, (ptr, len) => exports.b2_load_art(handle, ptr, len)) > 0);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+      assert.equal(exports.b2_sim_reset(handle), 0);
+      assert.ok(withTempBytes(exports, rffBytes, (ptr, len) => exports.b2_load_rff(handle, ptr, len)) >= 600);
+      assert.equal(exports.b2_sim_tick(handle, 0, 0, 0, 0, 0, hudPtr, HUD_SNAPSHOT_BYTES), B2_ERR_NO_MAP);
+    } finally {
+      exports.blood_free(qavPtr, QAV_OUT_BYTES);
+      exports.blood_free(audioPtr, AUDIO_EVENT_BYTES * 32);
+      exports.blood_free(hudPtr, HUD_SNAPSHOT_BYTES);
+    }
+
     exports.b2_close(handle);
     assert.equal(exports.b2_tile_count(handle) >>> 0, 0);
     assert.ok(exports.b2_map_stats(handle, statsPtr, STATS_LEN) < 0);
     assert.ok(exports.b2_scene_build(handle) < 0);
+    assert.ok(exports.b2_sim_reset(handle) < 0);
     exports.b2_close(handle);
 
     console.log("PASS: web/e2e_wasm_test.mjs");
@@ -387,6 +570,9 @@ function main() {
     console.log(`  E1M1 stats:  sectors=${stats.numSectors}, walls=${stats.numWalls}, sprites=${stats.numSprites}, start_stack=${startStack}`);
     console.log(
       `  E1M1 scene:  opaque=${sceneStats.opaqueVerts}, trans=${sceneStats.transVerts}, ror_cap=${sceneStats.rorCapVerts}, sky=${sceneStats.skyVerts}, ror_links=${sceneStats.rorLinkCount}, stacks=${sceneStats.stackCount}, ranges=${sceneStats.drawRangeCount}`
+    );
+    console.log(
+      `  E1M1 sim:    qav_quads=${simQavCount}, audio_sfx=[${simAudioSfx.join(",")}], dirty_overflow=${simObservedDirtyOverflow}, dirty_range=${simObservedDirtyRange}`
     );
   } finally {
     exports.blood_free(statsPtr, STATS_BYTES);

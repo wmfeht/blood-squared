@@ -11,10 +11,21 @@
     <header class="topbar">
       <div class="brand">
         <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
-        <span class="brand-sub">Phase 1 · WebGL2 Renderer</span>
+        <span class="brand-sub">Phase 2 · Playable E1M1</span>
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
+        <button
+          id="tab-play"
+          class="mode-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-play"
+          data-mode="play"
+        >
+          Play E1M1
+        </button>
         <button
           id="tab-3d"
           class="mode-tab"
@@ -70,6 +81,17 @@
           <canvas id="screen" width="640" height="480" aria-label="Blood 2D framebuffer"></canvas>
           <canvas id="gl-screen" width="640" height="480" hidden aria-label="Blood 3D WebGL2 viewport"></canvas>
 
+          <div id="play-hud" class="play-hud mono" hidden aria-live="polite">
+            <div id="hud-msg" class="play-hud-msg" hidden></div>
+            <div class="play-hud-bar">
+              <span id="hud-hp">HP —</span>
+              <span id="hud-weapon">—</span>
+              <span id="hud-ammo">AMMO —</span>
+              <span id="hud-keys">KEYS None</span>
+              <span id="hud-sector">SEC —</span>
+            </div>
+          </div>
+
           <div id="drop-overlay" class="drop-overlay">
             <div class="drop-overlay-card">
               <div class="drop-icon" aria-hidden="true">▲</div>
@@ -121,6 +143,59 @@
           <p id="asset-summary" class="panel-note">
             No files loaded yet. Drop files anywhere on the window.
           </p>
+        </section>
+
+        <section id="panel-play" class="panel" role="tabpanel" aria-labelledby="tab-play" hidden>
+          <div class="panel-header">
+            <h2 class="panel-title">Play E1M1</h2>
+            <span id="play-map-badge" class="micro-badge mono">—</span>
+          </div>
+
+          <div class="btn-row">
+            <button id="play-reset-btn" class="btn btn-small btn-secondary" type="button" title="Reset level (R)">
+              Reset (R)
+            </button>
+            <button id="play-grant-btn" class="btn btn-small btn-primary" type="button" title="Grant test weapons (G)">
+              Grant Weapons (G)
+            </button>
+          </div>
+
+          <div class="divider"></div>
+
+          <dl class="stats-grid mono">
+            <div class="stat-cell">
+              <dt>HP</dt>
+              <dd id="play-stat-hp">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>FPS</dt>
+              <dd id="play-stat-fps">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Weapon</dt>
+              <dd id="play-stat-weapon">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Ammo</dt>
+              <dd id="play-stat-ammo">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Sector</dt>
+              <dd id="play-stat-sector">—</dd>
+            </div>
+            <div class="stat-cell">
+              <dt>Audio Events</dt>
+              <dd id="play-stat-audio">0</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Keys</dt>
+              <dd id="play-stat-keys">—</dd>
+            </div>
+            <div class="stat-cell stat-wide">
+              <dt>Message</dt>
+              <dd id="play-stat-msg">—</dd>
+            </div>
+          </dl>
         </section>
 
         <section id="panel-3d" class="panel" role="tabpanel" aria-labelledby="tab-3d" hidden>

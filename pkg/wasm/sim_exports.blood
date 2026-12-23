@@ -1,0 +1,274 @@
+namespace wasm
+
+const QAV_MAX_QUADS: u64 = 8u64
+const QAV_OUT_MIN_BYTES: u64 = 256u64
+
+fn clone_blood_map(src: formats.BloodMap) -> formats.BloodMap {
+    let sky_offsets: Vec<u16> = Vec.with_capacity(src.sky_offsets.len())
+    for v in src.sky_offsets {
+        sky_offsets.push(v)
+    }
+    let sectors: Vec<formats.Sector> = Vec.with_capacity(src.sectors.len())
+    for v in src.sectors {
+        sectors.push(v)
+    }
+    let walls: Vec<formats.Wall> = Vec.with_capacity(src.walls.len())
+    for v in src.walls {
+        walls.push(v)
+    }
+    let sprites: Vec<formats.Sprite> = Vec.with_capacity(src.sprites.len())
+    for v in src.sprites {
+        sprites.push(v)
+    }
+    let x_sectors: Vec<formats.XSector> = Vec.with_capacity(src.x_sectors.len())
+    for v in src.x_sectors {
+        x_sectors.push(v)
+    }
+    let x_walls: Vec<formats.XWall> = Vec.with_capacity(src.x_walls.len())
+    for v in src.x_walls {
+        x_walls.push(v)
+    }
+    let x_sprites: Vec<formats.XSprite> = Vec.with_capacity(src.x_sprites.len())
+    for v in src.x_sprites {
+        x_sprites.push(v)
+    }
+    formats.BloodMap {
+        header: src.header,
+        sky_offsets: move sky_offsets,
+        sectors: move sectors,
+        walls: move walls,
+        sprites: move sprites,
+        x_sectors: move x_sectors,
+        x_walls: move x_walls,
+        x_sprites: move x_sprites,
+    }
+}
+
+fn ensure_sim_assets(mut s: Session) -> i32 {
+    let has_assets = match s.sim_assets {
+        .Some(_) => true,
+        .None => false,
+    }
+    if has_assets {
+        return B2_OK
+    }
+    let rff = match s.rff {
+        .Some(r) => r,
+        .None => return B2_ERR_NO_RFF,
+    }
+    let assets = sim.SimAssets.from_rff(rff) catch {
+        formats.FormatError.NotFound => return B2_ERR_NOT_FOUND,
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    s.sim_assets = .Some(move assets)
+    B2_OK
+}
+
+fn sim_reset_into(mut s: Session) -> i32 {
+    let has_rff = match s.rff {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !has_rff {
+        return B2_ERR_NO_RFF
+    }
+    let map_clone = match s.map {
+        .Some(m) => clone_blood_map(m),
+        .None => return B2_ERR_NO_MAP,
+    }
+    let assets_rc = ensure_sim_assets(mut s)
+    if assets_rc != B2_OK {
+        return assets_rc
+    }
+    let w = sim.World.from_map(move map_clone)
+    w.pending_audio.clear()
+    w.dirty_sectors.clear()
+    let sc = scene.build_scene(w.geo, s.tiles)
+    s.scene = .Some(move sc)
+    s.world = .Some(move w)
+    s.sprite_scratch.clear()
+    s.render_sprites_scratch.clear()
+    B2_OK
+}
+
+fn sim_tick_into(
+    mut s: Session,
+    input_bits: u32,
+    move_fwd: i32,
+    move_side: i32,
+    yaw_delta: i32,
+    pitch_delta: i32,
+    mut hud_out: [u8],
+) -> i32 {
+    if hud_out.len() < sim.HUD_SNAPSHOT_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let w = match move s.world {
+        .Some(v) => v,
+        .None => {
+            s.world = .None
+            return B2_ERR_NO_MAP
+        },
+    }
+    let assets = match move s.sim_assets {
+        .Some(a) => a,
+        .None => {
+            s.sim_assets = .None
+            s.world = .Some(move w)
+            return B2_ERR_NO_RFF
+        },
+    }
+    let input = sim.SimInput {
+        input_bits: input_bits,
+        move_fwd: move_fwd,
+        move_side: move_side,
+        yaw_delta: yaw_delta,
+        pitch_delta: pitch_delta,
+    }
+    sim.sim_tick(mut w, assets, input)
+
+    let sc_opt = match move s.scene {
+        .Some(sc) => {
+            for sec in w.dirty_sectors {
+                sc.mark_sector_dirty(sec)
+            }
+            w.dirty_sectors.clear()
+            let _rebuilt = sc.rebuild_dirty(w.geo, s.tiles)
+            Option<scene.Scene>.Some(move sc)
+        },
+        .None => {
+            w.dirty_sectors.clear()
+            Option<scene.Scene>.None
+        },
+    }
+    s.scene = move sc_opt
+
+    let hud = sim.build_hud_snapshot(w)
+    hud.write_to_bytes(mut hud_out, 0u64)
+
+    let pending_len = w.pending_audio.len()
+    s.sim_assets = .Some(move assets)
+    s.world = .Some(move w)
+    if pending_len > I32_MAX_U64 {
+        B2_ERR_OVERFLOW
+    } else {
+        pending_len.to_i32()
+    }
+}
+
+fn sim_pop_audio_into(mut s: Session, mut out: [u8]) -> i32 {
+    let w = match move s.world {
+        .Some(v) => v,
+        .None => {
+            s.world = .None
+            return 0i32
+        },
+    }
+    let total = w.pending_audio.len()
+    let max_events = out.len() / sim.AUDIO_EVENT_BYTES
+    let take = if total < max_events { total } else { max_events }
+    if take > I32_MAX_U64 {
+        s.world = .Some(move w)
+        return B2_ERR_OVERFLOW
+    }
+    for i in 0u64..take {
+        w.pending_audio[i].write_to_bytes(mut out, i * sim.AUDIO_EVENT_BYTES)
+    }
+    if take == total {
+        w.pending_audio.clear()
+    } else if take > 0u64 {
+        let remain: Vec<sim.AudioEvent> = Vec.with_capacity(total - take)
+        for i in take..total {
+            remain.push(w.pending_audio[i])
+        }
+        w.pending_audio = move remain
+    }
+    s.world = .Some(move w)
+    take.to_i32()
+}
+
+fn qav_quads_from(s: Session, mut out: [u8]) -> i32 {
+    if out.len() < QAV_OUT_MIN_BYTES {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let w = match s.world {
+        .Some(v) => v,
+        .None => return 0i32,
+    }
+    let assets = match s.sim_assets {
+        .Some(a) => a,
+        .None => return 0i32,
+    }
+    let quads: Vec<sim.QavQuad> = Vec.with_capacity(QAV_MAX_QUADS)
+    sim.build_qav_quads(w, assets, mut quads)
+    let count = if quads.len() < QAV_MAX_QUADS { quads.len() } else { QAV_MAX_QUADS }
+    for i in 0u64..count {
+        quads[i].write_to_bytes(mut out, i * sim.QAV_QUAD_BYTES)
+    }
+    count.to_i32()
+}
+
+@export("b2_sim_reset")
+pub fn b2_sim_reset(handle: u64) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => sim_reset_into(mut s) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_sim_tick")
+pub fn b2_sim_tick(
+    handle: u64,
+    input_bits: u32,
+    move_fwd: i32,
+    move_side: i32,
+    yaw_delta: i32,
+    pitch_delta: i32,
+    mut hud_out: [u8],
+) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = sim_tick_into(mut session, input_bits, move_fwd, move_side, yaw_delta, pitch_delta, mut hud_out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_sim_pop_audio")
+pub fn b2_sim_pop_audio(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = sim_pop_audio_into(mut session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_qav_quads")
+pub fn b2_qav_quads(handle: u64, mut out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = qav_quads_from(session, mut out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
