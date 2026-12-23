@@ -23,6 +23,21 @@ test "build trig helpers match cardinal directions and wrap negative angles" {
     let _a = sin_build_q14(-2147483648i32)
     let _b = cos_build_q14(2147483647i32)
     assert(norm_build_ang(-1i32) == 2047u32)
+
+    // Non-cardinal quadrant angles (45, 135, 225, 315 degrees) and exact/interpolated entries.
+    assert(sin_build_q14(256i32) == 11585i32)
+    assert(cos_build_q14(256i32) == 11585i32)
+    assert(sin_build_q14(768i32) == 11585i32)
+    assert(cos_build_q14(768i32) == -11585i32)
+    assert(sin_build_q14(1280i32) == -11585i32)
+    assert(cos_build_q14(1280i32) == -11585i32)
+    assert(sin_build_q14(1792i32) == -11585i32)
+    assert(cos_build_q14(1792i32) == 11585i32)
+    // Entry 16 (128): sin = 6270, cos = sin(640) = sin_q0(384) = entry 48 = 15137.
+    assert(sin_build_q14(128i32) == 6270i32)
+    assert(cos_build_q14(128i32) == 15137i32)
+    // Mid-entry interpolation at 124 (idx=15, frac=4): 5897 + ((6270 - 5897) * 4 >> 3) = 6083.
+    assert(sin_build_q14(124i32) == 6083i32)
 }
 
 test "render_map2d clears background and handles empty wall slice" {
@@ -98,4 +113,49 @@ test "render_map2d handles extreme zoom, pan, and world coordinates without trap
 
     // Extreme negative camera pan and negative zoom_q8 (defaults to 256).
     render_map2d(mut fb, 32u32, 32u32, walls, 0i32, 0i32, -2147483648i32, -2147483648i32, 2147483647i32, -100i32)
+}
+
+test "render_map2d supports panning, non-default zoom_q8, Wall2D.new, and guards bad framebuffers" {
+    let fb = make_fb(64u32, 64u32)
+    // Solid horizontal wall at y=160 spanning x=[-160, 160].
+    let walls = [
+        Wall2D.new(-160i32, 160i32, 160i32, 160i32, false),
+    ]
+
+    // Pan camera to (160, 80) at zoom_q8=256 (16 units/px):
+    // Wall shifts to x=[-320..0]/16 => sx=[12..32], y=80/16 => sy=37.
+    // Player start at (0, 0) shifts to sx=32-10=22, sy=32-5=27.
+    render_map2d(mut fb, 64u32, 64u32, walls, 0i32, 0i32, 0i32, 160i32, 80i32, 256i32)
+    assert(px_eq(fb, 64u32, 12u32, 37u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 32u32, 37u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 33u32, 37u32, 16u8, 12u8, 16u8, 255u8))
+    assert(px_eq(fb, 64u32, 22u32, 27u32, 80u8, 230u8, 120u8, 255u8))
+
+    // Zoom in: zoom_q8=512 (8 units/px), camera at (0, 0):
+    // Wall at y=160 -> sy = 32 + 20 = 52, sx = [12..52].
+    render_map2d(mut fb, 64u32, 64u32, walls, 50000i32, 50000i32, 0i32, 0i32, 0i32, 512i32)
+    assert(px_eq(fb, 64u32, 12u32, 52u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 52u32, 52u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 32u32, 42u32, 16u8, 12u8, 16u8, 255u8))
+
+    // Zoom out: zoom_q8=128 (32 units/px), camera at (0, 0):
+    // Wall at y=160 -> sy = 32 + 5 = 37, sx = [27..37].
+    render_map2d(mut fb, 64u32, 64u32, walls, 50000i32, 50000i32, 0i32, 0i32, 0i32, 128i32)
+    assert(px_eq(fb, 64u32, 27u32, 37u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 37u32, 37u32, 235u8, 220u8, 210u8, 255u8))
+    assert(px_eq(fb, 64u32, 26u32, 37u32, 16u8, 12u8, 16u8, 255u8))
+
+    // Non-cardinal arrow direction 256 (+X,+Y diagonal SE) draws SE pixels from (32,32).
+    let empty: Vec<Wall2D> = Vec.new<Wall2D>()
+    render_map2d(mut fb, 64u32, 64u32, empty, 0i32, 0i32, 256i32, 0i32, 0i32, 256i32)
+    // cos(256)=sin(256)=11585 => round(11585*14/16384)=10 => tip at (42, 42).
+    assert(px_eq(fb, 64u32, 42u32, 42u32, 80u8, 230u8, 120u8, 255u8))
+    assert(px_eq(fb, 64u32, 22u32, 22u32, 16u8, 12u8, 16u8, 255u8))
+
+    // 0x0 and undersized framebuffer guards return cleanly without trapping.
+    let tiny = make_fb(1u32, 1u32)
+    clear(mut tiny, 1u32, 1u32, 42u8, 43u8, 44u8, 255u8)
+    render_map2d(mut tiny, 0u32, 0u32, walls, 0i32, 0i32, 0i32, 0i32, 0i32, 256i32)
+    render_map2d(mut tiny, 16u32, 16u32, walls, 0i32, 0i32, 0i32, 0i32, 0i32, 256i32)
+    assert(px_eq(tiny, 1u32, 0u32, 0u32, 42u8, 43u8, 44u8, 255u8))
 }

@@ -3,11 +3,16 @@ namespace render2d
 // Decoupled 2D map wall segment for top-down rendering.
 @derive(Copy, Eq)
 pub struct Wall2D {
-    x1: i32
-    y1: i32
-    x2: i32
-    y2: i32
-    is_portal: bool
+    pub x1: i32
+    pub y1: i32
+    pub x2: i32
+    pub y2: i32
+    pub is_portal: bool
+}
+
+// Constructs a Wall2D segment (usable from external packages alongside direct struct literals).
+pub fn Wall2D.new(x1: i32, y1: i32, x2: i32, y2: i32, is_portal: bool) -> Wall2D {
+    Wall2D { x1, y1, x2, y2, is_portal }
 }
 
 // Quarter-wave sine lookup table in Q14 (16384 == 1.0) for Build 2048-unit angles.

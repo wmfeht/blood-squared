@@ -140,6 +140,9 @@ fn clip_edge(p: f64, q: f64, t0: f64, t1: f64) -> (bool, f64, f64) {
 
 // Clips a line segment with i64 endpoints to the closed rectangle [0, max_x] x [0, max_y]
 // using Liang-Barsky in f64 so extreme offscreen coordinates never overflow or hang.
+// Precondition: |x0|, |y0|, |x1|, |y1| <= 2^52 (f64 significand precision limit).
+// Above 2^52, f64 rounding can collapse or shift clipped intersections; callers in this
+// package stay well within range (`draw_line` takes i32; `render_map2d` stays <= ~2^40).
 fn clip_line_i64(x0: i64, y0: i64, x1: i64, y1: i64, max_x: i64, max_y: i64) -> ClippedLine {
     // Fast path: both endpoints already inside bounds; skip floating-point math.
     if x0 >= 0i64 && x0 <= max_x && y0 >= 0i64 && y0 <= max_y
@@ -181,6 +184,7 @@ fn clip_line_i64(x0: i64, y0: i64, x1: i64, y1: i64, max_x: i64, max_y: i64) -> 
 }
 
 // Internal i64 line rasterizer using Liang-Barsky clipping + integer Bresenham.
+// Precondition: |x0|, |y0|, |x1|, |y1| <= 2^52 (see `clip_line_i64`).
 fn draw_line_i64(mut fb: [u8], w: u32, h: u32, x0: i64, y0: i64, x1: i64, y1: i64, r: u8, g: u8, b: u8, a: u8) {
     if w == 0u32 || h == 0u32 || !fb_has_size(fb.len(), w, h) {
         return

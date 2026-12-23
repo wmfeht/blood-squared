@@ -165,3 +165,58 @@ test "draw_line clips extreme i32 endpoints without overflow or hang" {
     }
     assert(px_eq(fb, 10u32, 4u32, 3u32, 0u8, 0u8, 0u8, 255u8))
 }
+
+test "draw_line handles shallow/steep slopes, degenerate points, 1x1 fb, and 2^40 coords" {
+    // Shallow slope: (0,0) -> (6,2)
+    let fb = make_fb(8u32, 8u32)
+    clear(mut fb, 8u32, 8u32, 0u8, 0u8, 0u8, 255u8)
+    draw_line(mut fb, 8u32, 8u32, 0i32, 0i32, 6i32, 2i32, 200u8, 100u8, 50u8, 255u8)
+    // Verify endpoints, monotonicity, and expected Bresenham pixels: (0,0),(1,0),(2,1),(3,1),(4,1),(5,2),(6,2).
+    assert(px_eq(fb, 8u32, 0u32, 0u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 0u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 2u32, 1u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 3u32, 1u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 4u32, 1u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 5u32, 2u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 6u32, 2u32, 200u8, 100u8, 50u8, 255u8))
+    assert(px_eq(fb, 8u32, 0u32, 1u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 8u32, 6u32, 1u32, 0u8, 0u8, 0u8, 255u8))
+
+    // Steep slope: (0,0) -> (2,6)
+    clear(mut fb, 8u32, 8u32, 0u8, 0u8, 0u8, 255u8)
+    draw_line(mut fb, 8u32, 8u32, 0i32, 0i32, 2i32, 6i32, 50u8, 150u8, 250u8, 255u8)
+    assert(px_eq(fb, 8u32, 0u32, 0u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 0u32, 1u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 2u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 3u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 4u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 2u32, 5u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 2u32, 6u32, 50u8, 150u8, 250u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 0u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 8u32, 1u32, 6u32, 0u8, 0u8, 0u8, 255u8))
+
+    // Degenerate single-pixel line inside and outside bounds.
+    clear(mut fb, 8u32, 8u32, 0u8, 0u8, 0u8, 255u8)
+    draw_line(mut fb, 8u32, 8u32, 3i32, 5i32, 3i32, 5i32, 12u8, 34u8, 56u8, 255u8)
+    draw_line(mut fb, 8u32, 8u32, -2i32, 5i32, -2i32, 5i32, 99u8, 99u8, 99u8, 255u8)
+    assert(px_eq(fb, 8u32, 3u32, 5u32, 12u8, 34u8, 56u8, 255u8))
+    assert(px_eq(fb, 8u32, 2u32, 5u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 8u32, 4u32, 5u32, 0u8, 0u8, 0u8, 255u8))
+    assert(px_eq(fb, 8u32, 3u32, 4u32, 0u8, 0u8, 0u8, 255u8))
+
+    // 1x1 framebuffer with in-bounds and extreme offscreen line crossing (0,0).
+    let fb1 = make_fb(1u32, 1u32)
+    clear(mut fb1, 1u32, 1u32, 0u8, 0u8, 0u8, 255u8)
+    draw_line(mut fb1, 1u32, 1u32, -1000i32, -1000i32, 1000i32, 1000i32, 77u8, 88u8, 99u8, 255u8)
+    assert(px_eq(fb1, 1u32, 0u32, 0u32, 77u8, 88u8, 99u8, 255u8))
+
+    // draw_line_i64 at map2d-scale coordinates (~2^40).
+    let fb_hi = make_fb(10u32, 10u32)
+    clear(mut fb_hi, 10u32, 10u32, 0u8, 0u8, 0u8, 255u8)
+    let big: i64 = 1099511627776i64 // 2^40
+    draw_line_i64(mut fb_hi, 10u32, 10u32, 0i64 - big, 0i64 - big, big, big, 255u8, 128u8, 64u8, 255u8)
+    assert(px_eq(fb_hi, 10u32, 0u32, 0u32, 255u8, 128u8, 64u8, 255u8))
+    assert(px_eq(fb_hi, 10u32, 5u32, 5u32, 255u8, 128u8, 64u8, 255u8))
+    assert(px_eq(fb_hi, 10u32, 9u32, 9u32, 255u8, 128u8, 64u8, 255u8))
+    assert(px_eq(fb_hi, 10u32, 9u32, 0u32, 0u8, 0u8, 0u8, 255u8))
+}
