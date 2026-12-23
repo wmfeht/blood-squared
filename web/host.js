@@ -197,6 +197,11 @@ function clampI32(value) {
   return Math.max(I32_MIN, Math.min(I32_MAX, Math.round(value))) | 0;
 }
 
+function clampCamCoord(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(I32_MIN, Math.min(I32_MAX, value));
+}
+
 function clearCanvasPlaceholder() {
   ctx.fillStyle = "#090809";
   ctx.fillRect(0, 0, FB_WIDTH, FB_HEIGHT);
@@ -303,7 +308,7 @@ function updateMapUI() {
 
   if (state.mode === "map") {
     dom.stageReadout.textContent = state.mapLoaded
-      ? `${state.mapName} · cam (${state.camX}, ${state.camY}) · q8=${state.zoomQ8}`
+      ? `${state.mapName} · cam (${clampI32(state.camX)}, ${clampI32(state.camY)}) · q8=${state.zoomQ8}`
       : `${FB_WIDTH}×${FB_HEIGHT}`;
   }
 
@@ -396,6 +401,7 @@ async function idbPutFiles(entries) {
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed."));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB write aborted."));
     });
   } catch (err) {
     state.dbAvailable = false;
@@ -416,6 +422,7 @@ async function idbGetAllFiles() {
       const req = tx.objectStore(DB_STORE).getAll();
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error || new Error("IndexedDB read failed."));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB read aborted."));
     });
   } catch (err) {
     state.dbAvailable = false;
@@ -437,6 +444,7 @@ async function idbClearFiles() {
       tx.objectStore(DB_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB clear failed."));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB clear aborted."));
     });
   } catch (err) {
     console.warn("IndexedDB clear failed:", err);
@@ -538,9 +546,15 @@ function openSession() {
     fbPtr = allocBytes(FB_BYTES);
     statsPtr = allocBytes(STATS_BYTES);
   } catch (err) {
-    if (statsPtr !== 0) freeBytes(statsPtr, STATS_BYTES);
-    if (fbPtr !== 0) freeBytes(fbPtr, FB_BYTES);
-    state.exports.b2_close(handle);
+    if (!(err instanceof WebAssembly.RuntimeError) && !state.dead) {
+      try {
+        if (statsPtr !== 0) freeBytes(statsPtr, STATS_BYTES);
+        if (fbPtr !== 0) freeBytes(fbPtr, FB_BYTES);
+        if (!state.dead) state.exports.b2_close(handle);
+      } catch (cleanupErr) {
+        console.warn("Error cleaning up failed WASM session:", cleanupErr);
+      }
+    }
     throw err;
   }
   state.handle = handle;
@@ -859,8 +873,10 @@ async function ingestEntries(entries, { persist = true } = {}) {
     }
   }
 
+  let artLoaded = 0;
   for (const entry of artEntries) {
     if (loadArtBytes(entry.name, new Uint8Array(entry.data))) {
+      artLoaded += 1;
       loadedEntries.push(entry);
     }
   }
@@ -872,7 +888,7 @@ async function ingestEntries(entries, { persist = true } = {}) {
   if (rffOk) {
     const targetMap = state.mapLoaded ? state.mapName : dom.mapName.value.trim() || DEFAULT_MAP;
     loadMap(targetMap);
-  } else if (artEntries.length > 0 && !state.mapLoaded) {
+  } else if (artLoaded > 0 && !state.mapLoaded) {
     // If user dropped ART files first without RFF, switch straight to Tile Viewer.
     setMode("tiles");
   }
@@ -928,15 +944,17 @@ async function clearCachedAssets() {
 
   if (state.exports && !state.dead) {
     closeSession();
-    try {
-      openSession();
-      setWasmStatus("ready", "WASM ready");
-    } catch (err) {
-      if (err instanceof WebAssembly.RuntimeError) {
-        markInstanceDead(err);
-      } else {
-        setWasmStatus("error", "WASM reset failed");
-        showError("Failed to reset WASM session", err instanceof Error ? err.message : String(err));
+    if (!state.dead) {
+      try {
+        openSession();
+        setWasmStatus("ready", "WASM ready");
+      } catch (err) {
+        if (err instanceof WebAssembly.RuntimeError) {
+          markInstanceDead(err);
+        } else {
+          setWasmStatus("error", "WASM reset failed");
+          showError("Failed to reset WASM session", err instanceof Error ? err.message : String(err));
+        }
       }
     }
   }
@@ -1011,8 +1029,8 @@ function applyHeldMovement(dtSec) {
   const worldUnitsPerPx = ZOOM_DIVISOR / Math.max(1, state.zoomQ8);
   const step = PAN_SPEED_PX_PER_SEC * dtSec * worldUnitsPerPx;
   const len = Math.hypot(dx, dy);
-  state.camX = clampI32(state.camX + (dx / len) * step);
-  state.camY = clampI32(state.camY + (dy / len) * step);
+  state.camX = clampCamCoord(state.camX + (dx / len) * step);
+  state.camY = clampCamCoord(state.camY + (dy / len) * step);
   return true;
 }
 
@@ -1078,8 +1096,8 @@ function zoomAroundCanvasPoint(factor, canvasX, canvasY) {
 
   const dx = canvasX - FB_WIDTH / 2;
   const dy = canvasY - FB_HEIGHT / 2;
-  state.camX = clampI32(state.camX + dx * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
-  state.camY = clampI32(state.camY + dy * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
+  state.camX = clampCamCoord(state.camX + dx * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
+  state.camY = clampCamCoord(state.camY + dy * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
   state.zoomQ8 = newZoom;
   updateMapUI();
   markDirty();
@@ -1200,8 +1218,8 @@ function bindEvents() {
     state.dragLastY = e.clientY;
 
     const worldPerPx = ZOOM_DIVISOR / Math.max(1, state.zoomQ8);
-    state.camX = clampI32(state.camX - dxPx * worldPerPx);
-    state.camY = clampI32(state.camY - dyPx * worldPerPx);
+    state.camX = clampCamCoord(state.camX - dxPx * worldPerPx);
+    state.camY = clampCamCoord(state.camY - dyPx * worldPerPx);
     updateMapUI();
     markDirty();
   });
