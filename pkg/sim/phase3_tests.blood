@@ -1,19 +1,32 @@
 namespace sim
 
-fn read_i32_le(buf: [u8], at: u64) -> i32 {
-    let b0 = buf[at].to_u32()
-    let b1 = buf[at + 1u64].to_u32() << 8u32
-    let b2 = buf[at + 2u64].to_u32() << 16u32
-    let b3 = buf[at + 3u64].to_u32() << 24u32
-    (b0 | b1 | b2 | b3).to_i32()
+fn read_u16_le(buf: [u8], at: u64) -> u16 {
+    buf[at].to_u16() | (buf[at + 1u64].to_u16() << 8u16)
 }
 
-test "HudSnapshot 80B wire ext and 64B compat writer" {
+fn read_u32_le(buf: [u8], at: u64) -> u32 {
+    buf[at].to_u32()
+        | (buf[at + 1u64].to_u32() << 8u32)
+        | (buf[at + 2u64].to_u32() << 16u32)
+        | (buf[at + 3u64].to_u32() << 24u32)
+}
+
+fn read_i32_le(buf: [u8], at: u64) -> i32 {
+    read_u32_le(buf, at).to_i32()
+}
+
+fn read_f32_le(buf: [u8], at: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(buf, at))
+}
+
+test "HudSnapshot 176B wire layout" {
     assert std.mem.size_of<QavQuad>() == QAV_QUAD_BYTES
     assert std.mem.size_of<AudioEvent>() == AUDIO_EVENT_BYTES
-    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_EXT_BYTES
+    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES
+    assert HUD_SNAPSHOT_BYTES == 176u64
     assert STAT_EXPLOSION == 2u8
     assert STAT_TRAPS == 11u8
+    assert STAT_AMBIENCE == 12u8
     assert DMG_FALL == 0u8
     assert DMG_BURN == 1u8
     assert DMG_BULLET == 2u8
@@ -33,25 +46,67 @@ test "HudSnapshot 80B wire ext and 64B compat writer" {
     w.player.pickup_effect = 30i32
     w.player.blind_effect = 77i32
     w.player.pal_id = PAL_WATER
+    w.player.choke_effect = 19i32
+    w.player.death_roll_rad = 0.125f32
+    w.player.ammo[AMMO_BULLETS] = 250i32
+    w.player.ammo[AMMO_REMOTE] = 7i32
+    w.player.throw_power = 32768i32
+    w.player.pack_item_id = 3i32
+    w.player.pack_item_time = 150i32
+    w.player.pack_amounts = [100u8, 0u8, 50u8, 80u8, 25u8]
+    w.player.pack_active_mask = 8u8
+    w.player.weapon_ammo = 3i8
+    w.player.two_guns_timer = 120i32
+    w.player.dead = true
+    w.player.level_exited = true
+    w.player.secret_exit = true
+    w.player.msg_item_kind = 107i32
+    w.kills_found = 5u16
+    w.kills_total = 18u16
+    w.secrets_found = 2u16
+    w.secrets_total = 11u16
+    w.super_secrets = 1u16
+    w.level_ticks = 900u32
     let hud = build_hud_snapshot(w)
 
-    let buf64: Vec<u8> = Vec.new()
-    for _i in 0u64..80u64 {
-        buf64.push(0xAAu8)
+    let buf: Vec<u8> = Vec.new()
+    for _i in 0u64..HUD_SNAPSHOT_BYTES {
+        buf.push(0xAAu8)
     }
-    write_hud_snapshot(hud, mut buf64.slice_mut(0u64, 80u64), 0u64)
-    assert buf64[64] == 0xAAu8
-    assert buf64[79] == 0xAAu8
+    hud.write_to_bytes(mut buf.slice_mut(0u64, HUD_SNAPSHOT_BYTES), 0u64)
+    let v = buf.view_of()
+    assert read_i32_le(v, 64u64) == 123i32
+    assert read_i32_le(v, 68u64) == 30i32
+    assert read_i32_le(v, 72u64) == 77i32
+    assert read_i32_le(v, 76u64) == PAL_WATER
+    assert read_i32_le(v, 80u64) == 19i32
+    assert read_f32_le(v, 84u64) == 0.125f32
+    assert read_i32_le(v, 88u64 + AMMO_BULLETS * 4u64) == 250i32
+    assert read_i32_le(v, 88u64 + AMMO_REMOTE * 4u64) == 7i32
+    assert read_i32_le(v, 136u64) == 32768i32
+    assert read_i32_le(v, 140u64) == 3i32
+    assert read_i32_le(v, 144u64) == 150i32
+    assert v[148] == 100u8
+    assert v[149] == 0u8
+    assert v[150] == 50u8
+    assert v[151] == 80u8
+    assert v[152] == 25u8
+    assert v[153] == 8u8
+    assert v[154] == 3u8
+    assert v[155] == 0u8
+    assert read_u16_le(v, 156u64) == 5u16
+    assert read_u16_le(v, 158u64) == 18u16
+    assert read_u16_le(v, 160u64) == 2u16
+    assert read_u16_le(v, 162u64) == 11u16
+    assert read_u16_le(v, 164u64) == 1u16
+    assert read_u16_le(v, 166u64) == (HUD_FLAG_DEAD | HUD_FLAG_LEVEL_EXITED | HUD_FLAG_SECRET_EXIT | HUD_FLAG_AKIMBO_ACTIVE)
+    assert read_u32_le(v, 168u64) == 900u32
+    assert read_i32_le(v, 172u64) == 107i32
 
-    let buf80: Vec<u8> = Vec.new()
-    for _i in 0u64..80u64 {
-        buf80.push(0u8)
-    }
-    write_hud_snapshot_ext(hud, mut buf80.slice_mut(0u64, 80u64), 0u64)
-    assert read_i32_le(buf80.view_of(), 64u64) == 123i32
-    assert read_i32_le(buf80.view_of(), 68u64) == 30i32
-    assert read_i32_le(buf80.view_of(), 72u64) == 77i32
-    assert read_i32_le(buf80.view_of(), 76u64) == PAL_WATER
+    w.player.weapon_ammo = AMMO_NONE
+    let hud_none = build_hud_snapshot(w)
+    hud_none.write_to_bytes(mut buf.slice_mut(0u64, HUD_SNAPSHOT_BYTES), 0u64)
+    assert buf[154] == 0xFFu8
 }
 
 test "SimAssets loads all 131 retail SEQ lumps" {

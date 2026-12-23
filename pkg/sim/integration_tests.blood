@@ -282,7 +282,7 @@ test "real E1M1 kWallGib hitscan & flare, key locks, and spr=537 exit" {
         assert assets.has_qav(QAV_FLARE_FIRE)
         assert assets.has_qav(QAV_SHOT_FIRE_BOTH)
         assert assets.has_qav(QAV_SHOT_LOAD)
-        w.player.has_weapon = [false, true, true, true]
+        w.player.has_weapon = [false, true, true, true, false, false, false, false, false, false, false, false, false, false]
         w.player.ammo[AMMO_FLARES] = 5i32
         w.player.ammo[AMMO_SHELLS] = 5i32
         w.pending_audio.clear()

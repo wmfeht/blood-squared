@@ -436,6 +436,20 @@ pub struct EventQueue {
     pub delayed: Vec<DelayedEvent>,
 }
 
+@derive(Copy, Eq)
+pub struct AmbientChannel {
+    pub sfx_id: i32,
+    pub vol: i32,
+}
+
+@derive(Copy, Eq)
+pub struct SectorFxEntry {
+    pub shade_delta: i8,
+    pub fx_flags: u8,
+    pub pan_x: u8,
+    pub pan_y: u8,
+}
+
 pub struct PlayerState {
     pub sprite_id: SpriteId,
     pub x: i32,
@@ -454,10 +468,11 @@ pub struct PlayerState {
     pub armor_fire: i32,
     pub armor_spirit: i32,
     pub keys_mask: u32,
-    pub has_weapon: [bool; 4],
+    pub has_weapon: [bool; 14],
     pub cur_weapon: u8,
     pub next_weapon: u8,
     pub weapon_state: i8,
+    pub weapon_ammo: i8,
     pub weapon_qav: i16,
     pub weapon_timer: i32,
     pub qav_callback: i32,
@@ -469,13 +484,23 @@ pub struct PlayerState {
     pub pain_effect: i32,
     pub pickup_effect: i32,
     pub blind_effect: i32,
+    pub choke_effect: i32,
     pub pal_id: i32,
     pub two_guns_timer: i32,
     pub beast_vision_timer: i32,
+    pub death_time: i32,
+    pub death_roll_rad: f32,
+    pub throw_power: i32,
+    pub pack_item_id: i32,
+    pub pack_item_time: i32,
+    pub pack_amounts: [u8; 5],
+    pub pack_active_mask: u8,
     pub msg_id: u32,
     pub msg_timer: u16,
+    pub msg_item_kind: i32,
     pub dead: bool,
     pub level_exited: bool,
+    pub secret_exit: bool,
 }
 
 pub struct Rng { pub state: u32 }
@@ -518,56 +543,6 @@ pub fn Rng.chance(mut r: Rng, prob_q16: i32) -> bool {
     r.random(65536i32) < prob_q16
 }
 
-pub struct SimAssets {
-    pub qavs: Vec<Option<formats.Qav>>,
-    pub seq_assets: SeqAssets,
-}
-
-pub fn SimAssets.empty() -> SimAssets {
-    let qavs: Vec<Option<formats.Qav>> = Vec.with_capacity(64u64)
-    for _i in 0u64..64u64 {
-        qavs.push(.None)
-    }
-    SimAssets {
-        qavs: move qavs,
-        seq_assets: SeqAssets.empty(),
-    }
-}
-
-pub fn SimAssets.from_rff(rff: formats.Rff) -> SimAssets fails { formats.FormatError } {
-    let a = SimAssets.empty()
-    let ids: [i32; 17] = [
-        0i32, 1i32, 2i32, 3i32,
-        41i32, 42i32, 43i32, 44i32,
-        50i32, 51i32, 52i32, 53i32, 54i32, 55i32, 56i32, 57i32, 58i32,
-    ]
-    for id in ids {
-        let bytes = rff.read_by_id(id, "QAV")?
-        let q = formats.Qav.parse(bytes.view_of())?
-        a.qavs[id.to_u64()] = .Some(move q)
-    }
-    a.seq_assets = SeqAssets.from_rff(rff)?
-    a
-}
-
-pub fn SimAssets.has_qav(assets: SimAssets, qav_id: i16) -> bool {
-    if qav_id < 0i16 {
-        return false
-    }
-    let idx = qav_id.to_u64()
-    if idx >= assets.qavs.len() {
-        return false
-    }
-    match assets.qavs[idx] {
-        .Some(_) => true,
-        .None => false,
-    }
-}
-
-pub fn SimAssets.seq_count(assets: SimAssets) -> u64 {
-    assets.seq_assets.seqs.len()
-}
-
 pub struct World {
     pub tick: u32,
     pub clock_120: u32,
@@ -588,6 +563,19 @@ pub struct World {
     pub cascade_overflows: u32,
     pub level_exit: bool,
     pub secret_count: u16,
+    pub kills_found: u16,
+    pub kills_total: u16,
+    pub secrets_found: u16,
+    pub secrets_total: u16,
+    pub super_secrets: u16,
+    pub level_ticks: u32,
+    pub ambient_channels: Vec<AmbientChannel>,
+    pub sector_fx: Vec<SectorFxEntry>,
+    pub base_floor_xpan: Vec<u8>,
+    pub base_floor_ypan: Vec<u8>,
+    pub base_ceil_xpan: Vec<u8>,
+    pub base_ceil_ypan: Vec<u8>,
+    pub fx_head: u32,
 }
 
 pub fn player_eye_above(posture: u8) -> i32 {
@@ -713,6 +701,10 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
         } else {
             0i32
         }
+    } else if p.cur_weapon == WPN_SPRAY {
+        p.ammo[AMMO_SPRAY] / 10i32
+    } else if p.weapon_ammo >= 0i8 && p.weapon_ammo.to_u64() < 12u64 {
+        p.ammo[p.weapon_ammo.to_u64()]
     } else {
         -1i32
     }
@@ -720,8 +712,23 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
         p.ammo[AMMO_SHELLS]
     } else if p.cur_weapon == WPN_FLARE {
         p.ammo[AMMO_FLARES]
+    } else if p.weapon_ammo >= 0i8 && p.weapon_ammo.to_u64() < 12u64 {
+        p.ammo[p.weapon_ammo.to_u64()]
     } else {
         0i32
+    }
+    let flags: u16 = 0u16
+    if p.dead {
+        flags = flags | HUD_FLAG_DEAD
+    }
+    if p.level_exited {
+        flags = flags | HUD_FLAG_LEVEL_EXITED
+    }
+    if p.secret_exit {
+        flags = flags | HUD_FLAG_SECRET_EXIT
+    }
+    if p.two_guns_timer > 0i32 {
+        flags = flags | HUD_FLAG_AKIMBO_ACTIVE
     }
     HudSnapshot {
         health: raw_hp,
@@ -742,6 +749,24 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
         pickup_effect: p.pickup_effect,
         blind_effect: p.blind_effect,
         pal_id: p.pal_id,
+        choke_effect: p.choke_effect,
+        death_roll_rad: p.death_roll_rad,
+        ammo: p.ammo,
+        throw_power: p.throw_power,
+        pack_item_id: p.pack_item_id,
+        pack_item_time: p.pack_item_time,
+        pack_amounts: p.pack_amounts,
+        pack_active_mask: p.pack_active_mask,
+        weapon_ammo: p.weapon_ammo,
+        _pad: 0u8,
+        kills_found: world.kills_found,
+        kills_total: world.kills_total,
+        secrets_found: world.secrets_found,
+        secrets_total: world.secrets_total,
+        super_secrets: world.super_secrets,
+        flags: flags,
+        level_ticks: world.level_ticks,
+        msg_item_kind: p.msg_item_kind,
     }
 }
 

@@ -397,8 +397,8 @@ test "b2 phase 2 sim exports error handling" {
     let h = b2_open(64u32, 48u32)
     assert(h != 0u64)
 
-    let hud = make_zero_bytes(80u64)
-    let short_hud = make_zero_bytes(79u64)
+    let hud = make_zero_bytes(sim.HUD_SNAPSHOT_BYTES)
+    let short_hud = make_zero_bytes(sim.HUD_SNAPSHOT_BYTES - 1u64)
     let audio = make_zero_bytes(28u64 * 8u64)
     let qav = make_zero_bytes(256u64)
     let short_qav = make_zero_bytes(255u64)
@@ -436,7 +436,7 @@ test "b2 phase 2 sim exports real E1M1 lifecycle, weapons, sprites, dirty overfl
         assert(b2_load_map(h, e1m1.view_of()) == 155i32)
         assert(b2_sim_reset(h) == B2_OK)
 
-        let hud = make_zero_bytes(80u64)
+        let hud = make_zero_bytes(sim.HUD_SNAPSHOT_BYTES)
         let qav = make_zero_bytes(256u64)
         let audio = make_zero_bytes(28u64 * 16u64)
 
@@ -553,7 +553,7 @@ test "b2 phase 3 sound exports error handling and real SOUNDS.RFF" {
 
         // Loading SOUNDS.RFF mid-session must not clear world/scene.
         assert(b2_load_sounds_rff(h, sounds_bytes.view_of()) == 1747i32)
-        let hud = make_zero_bytes(80u64)
+        let hud = make_zero_bytes(sim.HUD_SNAPSHOT_BYTES)
         assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) >= 0i32)
         assert(read_i32_le_buf(hud.view_of(), 76u64) == sim.PAL_BLOOD)
 

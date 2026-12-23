@@ -13,7 +13,7 @@ export const TRANS_BYTES = 65536;
 export const SCENE_VERTEX_BYTES = 36;
 export const DRAW_RANGE_BYTES = 16;
 export const ROR_LINK_BYTES = 40;
-export const HUD_SNAPSHOT_BYTES = 80;
+export const HUD_SNAPSHOT_BYTES = 176;
 export const AUDIO_EVENT_BYTES = 28;
 export const AUDIO_MAX_BATCH = 32;
 export const QAV_QUAD_BYTES = 32;
@@ -266,6 +266,14 @@ export function decodeRorLinks(buffer, ptr, count) {
 
 export function decodeHudSnapshot(buffer, ptr) {
   const view = new DataView(buffer, ptr, HUD_SNAPSHOT_BYTES);
+  const ammo = new Int32Array(12);
+  for (let i = 0; i < 12; i++) {
+    ammo[i] = view.getInt32(88 + i * 4, true);
+  }
+  const packAmounts = new Uint8Array(5);
+  for (let i = 0; i < 5; i++) {
+    packAmounts[i] = view.getUint8(148 + i);
+  }
   return {
     health: view.getInt32(0, true),
     armorBasic: view.getInt32(4, true),
@@ -289,6 +297,23 @@ export function decodeHudSnapshot(buffer, ptr) {
     pickupEffect: view.getInt32(68, true),
     blindEffect: view.getInt32(72, true),
     palId: view.getInt32(76, true),
+    chokeEffect: view.getInt32(80, true),
+    deathRollRad: view.getFloat32(84, true),
+    ammo,
+    throwPower: view.getInt32(136, true),
+    packItemId: view.getInt32(140, true),
+    packItemTime: view.getInt32(144, true),
+    packAmounts,
+    packActiveMask: view.getUint8(153),
+    weaponAmmo: view.getInt8(154),
+    killsFound: view.getUint16(156, true),
+    killsTotal: view.getUint16(158, true),
+    secretsFound: view.getUint16(160, true),
+    secretsTotal: view.getUint16(162, true),
+    superSecrets: view.getUint16(164, true),
+    flags: view.getUint16(166, true),
+    levelTicks: view.getUint32(168, true),
+    msgItemKind: view.getInt32(172, true),
   };
 }
 

@@ -31,7 +31,7 @@ const B2_ERR_NO_MAP = -7;
 const B2_ERR_BUFFER_TOO_SMALL = -8;
 const B2_ERR_INVALID_ARG = -9;
 const B2_ERR_OVERFLOW = -10;
-const HUD_SNAPSHOT_BYTES = 80;
+const HUD_SNAPSHOT_BYTES = 176;
 const AUDIO_EVENT_BYTES = 28;
 const QAV_QUAD_BYTES = 32;
 const QAV_OUT_BYTES = QAV_QUAD_BYTES * 8;
@@ -423,6 +423,14 @@ function main() {
 
       const readHud = () => {
         const hv = new DataView(exports.memory.buffer, hudPtr, HUD_SNAPSHOT_BYTES);
+        const ammo = [];
+        for (let i = 0; i < 12; i++) {
+          ammo.push(hv.getInt32(88 + i * 4, true));
+        }
+        const packAmounts = [];
+        for (let i = 0; i < 5; i++) {
+          packAmounts.push(hv.getUint8(148 + i));
+        }
         const h = {
           health: hv.getInt32(0, true),
           armorBody: hv.getInt32(8, true),
@@ -443,14 +451,35 @@ function main() {
           pickupEffect: hv.getInt32(68, true),
           blindEffect: hv.getInt32(72, true),
           palId: hv.getInt32(76, true),
+          chokeEffect: hv.getInt32(80, true),
+          deathRollRad: hv.getFloat32(84, true),
+          ammo,
+          throwPower: hv.getInt32(136, true),
+          packItemId: hv.getInt32(140, true),
+          packItemTime: hv.getInt32(144, true),
+          packAmounts,
+          packActiveMask: hv.getUint8(153),
+          weaponAmmo: hv.getInt8(154),
+          _pad: hv.getUint8(155),
+          killsFound: hv.getUint16(156, true),
+          killsTotal: hv.getUint16(158, true),
+          secretsFound: hv.getUint16(160, true),
+          secretsTotal: hv.getUint16(162, true),
+          superSecrets: hv.getUint16(164, true),
+          flags: hv.getUint16(166, true),
+          levelTicks: hv.getUint32(168, true),
+          msgItemKind: hv.getInt32(172, true),
         };
-        for (const f of [h.eyeX, h.eyeY, h.eyeZ, h.yawRad, h.pitchRad]) {
+        for (const f of [h.eyeX, h.eyeY, h.eyeZ, h.yawRad, h.pitchRad, h.deathRollRad]) {
           assert.ok(Number.isFinite(f), `Non-finite HudSnapshot float: ${JSON.stringify(h)}`);
         }
-        for (const n of [h.painEffect, h.pickupEffect, h.blindEffect, h.palId]) {
+        for (const n of [h.painEffect, h.pickupEffect, h.blindEffect, h.palId, h.chokeEffect, h.throwPower, h.packItemId, h.packItemTime, h.msgItemKind]) {
           assert.ok(Number.isFinite(n), `Non-finite HudSnapshot ext int: ${JSON.stringify(h)}`);
         }
         assert.ok(h.palId >= 0 && h.palId <= 4, `Invalid palId=${h.palId}`);
+        assert.equal(h._pad, 0, `Expected explicit _pad byte 155 == 0, got ${h._pad}`);
+        assert.ok(h.packItemId >= -1 && h.packItemId <= 4, `Invalid packItemId=${h.packItemId}`);
+        assert.ok(h.weaponAmmo >= -1 && h.weaponAmmo < 12, `Invalid weaponAmmo=${h.weaponAmmo}`);
         return h;
       };
       const drainAudio = () => {

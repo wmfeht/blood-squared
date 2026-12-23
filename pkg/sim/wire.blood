@@ -45,6 +45,24 @@ pub struct HudSnapshot {
     pub pickup_effect: i32,
     pub blind_effect: i32,
     pub pal_id: i32,
+    pub choke_effect: i32,
+    pub death_roll_rad: f32,
+    pub ammo: [i32; 12],
+    pub throw_power: i32,
+    pub pack_item_id: i32,
+    pub pack_item_time: i32,
+    pub pack_amounts: [u8; 5],
+    pub pack_active_mask: u8,
+    pub weapon_ammo: i8,
+    pub _pad: u8,
+    pub kills_found: u16,
+    pub kills_total: u16,
+    pub secrets_found: u16,
+    pub secrets_total: u16,
+    pub super_secrets: u16,
+    pub flags: u16,
+    pub level_ticks: u32,
+    pub msg_item_kind: i32,
 }
 
 @overflow(wrap)
@@ -94,8 +112,7 @@ pub fn AudioEvent.write_to_bytes(e: AudioEvent, mut out: [u8], at: u64) {
     write_i32_le(mut out, at + 24u64, e.pitch_q16)
 }
 
-// 64-byte compat writer kept for existing pkg/sim tests; HudSnapshot.write_to_bytes writes 80 bytes.
-pub fn write_hud_snapshot(h: HudSnapshot, mut out: [u8], at: u64) {
+pub fn HudSnapshot.write_to_bytes(h: HudSnapshot, mut out: [u8], at: u64) {
     write_i32_le(mut out, at, h.health)
     write_i32_le(mut out, at + 4u64, h.armor_basic)
     write_i32_le(mut out, at + 8u64, h.armor_body)
@@ -112,16 +129,30 @@ pub fn write_hud_snapshot(h: HudSnapshot, mut out: [u8], at: u64) {
     write_f32_le(mut out, at + 52u64, h.eye_pos[2])
     write_f32_le(mut out, at + 56u64, h.yaw_rad)
     write_f32_le(mut out, at + 60u64, h.pitch_rad)
-}
-
-pub fn write_hud_snapshot_ext(h: HudSnapshot, mut out: [u8], at: u64) {
-    write_hud_snapshot(h, mut out, at)
     write_i32_le(mut out, at + 64u64, h.pain_effect)
     write_i32_le(mut out, at + 68u64, h.pickup_effect)
     write_i32_le(mut out, at + 72u64, h.blind_effect)
     write_i32_le(mut out, at + 76u64, h.pal_id)
-}
-
-pub fn HudSnapshot.write_to_bytes(h: HudSnapshot, mut out: [u8], at: u64) {
-    write_hud_snapshot_ext(h, mut out, at)
+    write_i32_le(mut out, at + 80u64, h.choke_effect)
+    write_f32_le(mut out, at + 84u64, h.death_roll_rad)
+    for i in 0u64..12u64 {
+        write_i32_le(mut out, at + 88u64 + i * 4u64, h.ammo[i])
+    }
+    write_i32_le(mut out, at + 136u64, h.throw_power)
+    write_i32_le(mut out, at + 140u64, h.pack_item_id)
+    write_i32_le(mut out, at + 144u64, h.pack_item_time)
+    for i in 0u64..5u64 {
+        out[at + 148u64 + i] = h.pack_amounts[i]
+    }
+    out[at + 153u64] = h.pack_active_mask
+    out[at + 154u64] = h.weapon_ammo.to_u8()
+    out[at + 155u64] = h._pad
+    write_u16_le(mut out, at + 156u64, h.kills_found)
+    write_u16_le(mut out, at + 158u64, h.kills_total)
+    write_u16_le(mut out, at + 160u64, h.secrets_found)
+    write_u16_le(mut out, at + 162u64, h.secrets_total)
+    write_u16_le(mut out, at + 164u64, h.super_secrets)
+    write_u16_le(mut out, at + 166u64, h.flags)
+    write_u32_le(mut out, at + 168u64, h.level_ticks)
+    write_i32_le(mut out, at + 172u64, h.msg_item_kind)
 }
