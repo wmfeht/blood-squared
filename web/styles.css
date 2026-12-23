@@ -339,6 +339,10 @@ body {
   color: var(--text);
 }
 
+.play-hud-bar[hidden] {
+  display: none;
+}
+
 /* Drop Overlay */
 .drop-overlay {
   position: absolute;
@@ -849,10 +853,6 @@ body {
   width: 100%;
   font-size: 12px;
   padding: 5px 8px;
-}
-
-.play-hud-bar[hidden] {
-  display: none;
 }
 
 /* Responsive */

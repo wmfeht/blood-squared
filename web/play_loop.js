@@ -80,24 +80,24 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     }
   }
 
+  function failSession(title, message) {
+    stop();
+    renderHud(false);
+    onError?.(title, message);
+    return false;
+  }
+
   function startSession() {
     if (!wasm.isReady()) return false;
     const rc = wasm.simReset();
     if (rc === undefined || rc < 0) {
-      active = false;
-      onError?.("Could not start Play E1M1", `b2_sim_reset returned error code ${rc}.`);
-      return false;
+      return failSession("Could not start Play E1M1", `b2_sim_reset returned error code ${rc}.`);
     }
     const glr = getRenderer();
     if (glr) {
       const rr = glr.refreshSceneBuffers(wasm);
       if (rr < 0) {
-        active = false;
-        lastHud = null;
-        lastQavQuads = [];
-        renderHud(false);
-        onError?.("Could not start Play E1M1", `refreshSceneBuffers failed with code ${rr}.`);
-        return false;
+        return failSession("Could not start Play E1M1", `refreshSceneBuffers failed with code ${rr}.`);
       }
     }
     audio?.stopAllVoices();
@@ -109,12 +109,7 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     input.clearAll();
     const initial = wasm.simTick({ inputBits: 0, moveFwd: 0, moveSide: 0, yawDelta: 0, pitchDelta: 0 });
     if (!initial || initial.error < 0 || !initial.hud) {
-      active = false;
-      lastHud = null;
-      lastQavQuads = [];
-      renderHud(false);
-      onError?.("Could not start Play E1M1", `b2_sim_tick returned error code ${initial?.error ?? -1}.`);
-      return false;
+      return failSession("Could not start Play E1M1", `b2_sim_tick returned error code ${initial?.error ?? -1}.`);
     }
     lastHud = initial.hud;
     clock120 = 4;
@@ -161,8 +156,7 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
 
       const res = wasm.simTick(simIn);
       if (!res || res.error < 0) {
-        active = false;
-        onError?.("Simulation stopped", `b2_sim_tick returned error code ${res?.error ?? -1}.`);
+        failSession("Simulation stopped", `b2_sim_tick returned error code ${res?.error ?? -1}.`);
         return;
       }
       lastHud = res.hud;

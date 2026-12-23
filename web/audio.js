@@ -41,7 +41,11 @@ export function createAudioEngine(wasm) {
     if (disposed || ctx) return ctx;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
-    ctx = new AudioCtx();
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      ctx = null;
+    }
     return ctx;
   }
 
@@ -262,7 +266,7 @@ export function createAudioEngine(wasm) {
     if (prev) URL.revokeObjectURL(prev);
     const blob = new Blob([dataBuffer], { type: "audio/ogg" });
     musicTracks.set(upper, URL.createObjectURL(blob));
-    if (!selectedTrack || upper === "BLOOD02.OGG") {
+    if (!selectedTrack || selectedTrack === upper || upper === "BLOOD02.OGG") {
       selectTrack(upper);
     }
   }

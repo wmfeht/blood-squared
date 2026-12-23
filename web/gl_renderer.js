@@ -398,12 +398,13 @@ export function createGlRenderer(canvas) {
   function drawScreenTint(tint) {
     if (!tint) return;
     const pain = Math.max(0, Math.min(tint.pain || 0, 85));
-    const pickup = tint.pickup || 0;
-    const blind = tint.blind || 0;
-    const choke = tint.choke || 0;
-    const r = pickup + pain * 2 - blind - (choke >> 6);
-    const g = pickup - pain * 3 - blind - (choke >> 5);
-    const b = -pickup - pain * 3 - blind - (choke >> 6);
+    const pickup = Math.max(0, tint.pickup || 0);
+    const blind = Math.max(0, tint.blind || 0);
+    const choke = Math.max(0, tint.choke || 0);
+    const clampDelta = (v) => Math.max(-255, Math.min(255, v));
+    const r = clampDelta(pickup + pain * 2 - blind - (choke >> 6));
+    const g = clampDelta(pickup - pain * 3 - blind - (choke >> 5));
+    const b = clampDelta(-pickup - pain * 3 - blind - (choke >> 6));
     const addR = Math.max(0, r) / 255;
     const addG = Math.max(0, g) / 255;
     const addB = Math.max(0, b) / 255;

@@ -71,7 +71,7 @@ export function buildBloodHudQuads(hud, atlas, { clock120 = 0, isRunning = false
     },
   ];
 
-  // Blink big red health digits when HP < 16 (and alive), matching view.cpp:1895.
+  // hud.health is displayed HP (p.hp >> 4, 0..200); blink on low HP (1..15).
   if (hud.health >= 16 || hud.health <= 0 || (clock120 & 16) !== 0) {
     pushStatNumber(quads, atlas, hud.health, 3, TILE_DIGITS_HP, 86, 183, 0, 0);
   }
