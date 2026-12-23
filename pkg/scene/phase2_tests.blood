@@ -254,3 +254,46 @@ test "paired masked portal emits one quad per side while single-sided masked emi
     emit_sector_walls(m, ts, 0u64, mut op, mut tr, mut sk)
     assert tr.len() == 12u64
 }
+
+test "sprites inherit floor or parallax ceiling shade and clamp to -128..127" {
+    let ts = make_art_tileset([32i16], [32i16], [0u32])?
+    let s0 = default_sector(0i16, 4i16, -16384i32, 0i32)
+    s0.floor_shade = 24i8
+    s0.ceiling_shade = 10i8
+    let s1 = default_sector(4i16, 4i16, -16384i32, 0i32)
+    let m = build_two_sector_portal_map(s0, s1)
+    let stacks: Vec<u16> = Vec.new()
+    stacks.push(0u16)
+    stacks.push(0u16)
+
+    let sp = default_sprite(512i32, 512i32, 0i32, 0u16, 0i16, 0i16)
+    sp.shade = 0i8
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(sp)
+    let verts: Vec<SceneVertex> = Vec.new()
+    let _c0 = build_sprite_quads_slice(m, ts, sps.view_of(), stacks.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert approx_eq(verts[0].shade, 24.0f32, 1e-4f32)
+
+    m.sectors[0].ceiling_stat = CSTAT_SEC_PARALLAX
+    sps[0].shade = -2i8
+    verts.clear()
+    let _c1 = build_sprite_quads_slice(m, ts, sps.view_of(), stacks.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert approx_eq(verts[0].shade, 8.0f32, 1e-4f32)
+
+    m.sectors[0].floor_stat = 32768u16
+    verts.clear()
+    let _c2 = build_sprite_quads_slice(m, ts, sps.view_of(), stacks.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert approx_eq(verts[0].shade, 22.0f32, 1e-4f32)
+
+    m.sectors[0].floor_shade = 100i8
+    sps[0].shade = 60i8
+    verts.clear()
+    let _c3 = build_sprite_quads_slice(m, ts, sps.view_of(), stacks.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert approx_eq(verts[0].shade, 127.0f32, 1e-4f32)
+
+    m.sectors[0].floor_shade = -100i8
+    sps[0].shade = -60i8
+    verts.clear()
+    let _c4 = build_sprite_quads_slice(m, ts, sps.view_of(), stacks.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert approx_eq(verts[0].shade, -128.0f32, 1e-4f32)
+}

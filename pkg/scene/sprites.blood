@@ -46,6 +46,22 @@ fn push_quad_verts(
     q0
 }
 
+fn effective_sprite_shade(sp_shade: i8, sec: formats.Sector) -> i8 {
+    let sec_shade = if (sec.ceiling_stat & CSTAT_SEC_PARALLAX) != 0u16 && (sec.floor_stat & 32768u16) == 0u16 {
+        sec.ceiling_shade.to_i32()
+    } else {
+        sec.floor_shade.to_i32()
+    }
+    let sum = sp_shade.to_i32() + sec_shade
+    if sum < -128i32 {
+        -128i8
+    } else if sum > 127i32 {
+        127i8
+    } else {
+        sum.to_i8()
+    }
+}
+
 fn push_trans_quad(
     mut verts: Vec<SceneVertex>,
     mut keys: Vec<SpriteSortKey>,
@@ -144,6 +160,8 @@ fn emit_sprite_quad(
     let h_z = h_xy * 16.0f32
 
     let sec = map.sectors[sp.sectnum.to_u64()]
+    // Matches NBlood view.cpp:2865-2883: sprites inherit floor shade, or ceiling shade under parallax sky.
+    let spr_shade = effective_sprite_shade(sp.shade, sec)
     let tmode = trans_mode_sprite(sp.cstat)
     let u0 = if xflip { 1.0f32 } else { 0.0f32 }
     let u1 = if xflip { 0.0f32 } else { 1.0f32 }
@@ -167,10 +185,10 @@ fn emit_sprite_quad(
         let cx = sp.x.to_f32() + rx * dx_xy
         let cy = sp.y.to_f32() + ry * dx_xy
         let cz = sp.z.to_f32() - dz_build
-        let bl = new_vertex(build_to_gl(cx - rx * hw - fx * hh, cy - ry * hw - fy * hh, cz), u0, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-        let br = new_vertex(build_to_gl(cx + rx * hw - fx * hh, cy + ry * hw - fy * hh, cz), u1, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-        let tr = new_vertex(build_to_gl(cx + rx * hw + fx * hh, cy + ry * hw + fy * hh, cz), u1, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-        let tl = new_vertex(build_to_gl(cx - rx * hw + fx * hh, cy - ry * hw + fy * hh, cz), u0, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+        let bl = new_vertex(build_to_gl(cx - rx * hw - fx * hh, cy - ry * hw - fy * hh, cz), u0, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+        let br = new_vertex(build_to_gl(cx + rx * hw - fx * hh, cy + ry * hw - fy * hh, cz), u1, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+        let tr = new_vertex(build_to_gl(cx + rx * hw + fx * hh, cy + ry * hw + fy * hh, cz), u1, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+        let tl = new_vertex(build_to_gl(cx - rx * hw + fx * hh, cy - ry * hw + fy * hh, cz), u0, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
         let two_sided = (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16
         if tmode != 0u32 {
             push_trans_quad(mut trans_verts, mut trans_keys, dist2, bl, br, tr, tl, two_sided)
@@ -213,10 +231,10 @@ fn emit_sprite_quad(
     let cx = sp.x.to_f32() + rx * dx_xy
     let cy = sp.y.to_f32() + ry * dx_xy
 
-    let bl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_bot), u0, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-    let br = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_bot), u1, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-    let tr = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_top), u1, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
-    let tl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_top), u0, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+    let bl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_bot), u0, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+    let br = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_bot), u1, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+    let tr = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_top), u1, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+    let tl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_top), u0, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
 
     let two_sided = if facing { true } else { (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16 }
     if tmode != 0u32 {
