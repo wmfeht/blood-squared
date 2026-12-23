@@ -1,0 +1,9 @@
+Package {
+    name: "wasm"
+    caps: []
+    deps: [
+        Dep { name: "formats", caps: [] },
+        Dep { name: "render2d", caps: [] },
+    ]
+    ffi: Ffi { symbols: ["b2_*"] }
+}

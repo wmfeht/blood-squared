@@ -1,0 +1,402 @@
+namespace wasm
+
+// Error codes returned by exported b2_* entry points.
+// Non-negative values indicate success (counts where applicable).
+pub const B2_OK: i32 = 0i32
+pub const B2_ERR_BAD_HANDLE: i32 = -1i32
+pub const B2_ERR_PARSE: i32 = -2i32
+pub const B2_ERR_PALETTE: i32 = -3i32
+pub const B2_ERR_NO_RFF: i32 = -4i32
+pub const B2_ERR_NOT_FOUND: i32 = -5i32
+pub const B2_ERR_BAD_NAME: i32 = -6i32
+pub const B2_ERR_NO_MAP: i32 = -7i32
+pub const B2_ERR_BUFFER_TOO_SMALL: i32 = -8i32
+pub const B2_ERR_INVALID_ARG: i32 = -9i32
+
+// Maximum framebuffer pixel count allowed in b2_open (64 MiB RGBA).
+const MAX_FB_PIXELS: u64 = 16777216u64
+const I32_MAX_U64: u64 = 2147483647u64
+
+struct Session {
+    width: u32,
+    height: u32,
+    rff: Option<formats.Rff>,
+    pal: Option<formats.Palette>,
+    tiles: formats.TileSet,
+    map: Option<formats.BloodMap>,
+    walls2d: Vec<render2d.Wall2D>,
+}
+
+fn ascii_upper(b: u8) -> u8 {
+    if b >= 97u8 && b <= 122u8 {
+        b - 32u8
+    } else {
+        b
+    }
+}
+
+fn strip_map_ext(name: [u8]) -> [u8] {
+    let n = name.len()
+    if n >= 4u64
+        && name[n - 4u64] == 46u8
+        && ascii_upper(name[n - 3u64]) == 77u8
+        && ascii_upper(name[n - 2u64]) == 65u8
+        && ascii_upper(name[n - 1u64]) == 80u8
+    {
+        name[0u64..(n - 4u64)]
+    } else {
+        name
+    }
+}
+
+fn has_valid_map_name_bytes(name: [u8]) -> bool {
+    if name.len() == 0u64 {
+        return false
+    }
+    loop (i: u64 = 0u64) {
+        if i >= name.len() {
+            break true
+        }
+        let b = name[i]
+        // Require printable/non-NUL 7-bit ASCII bytes so lookup never traps on malformed input.
+        if b == 0u8 || b >= 128u8 {
+            break false
+        }
+        continue(i + 1u64)
+    }
+}
+
+fn fb_byte_len_ok(fb_len: u64, w: u32, h: u32) -> bool {
+    let pixels = w.to_u64() * h.to_u64()
+    pixels <= fb_len / 4u64
+}
+
+fn build_walls2d(map: formats.BloodMap) -> Vec<render2d.Wall2D> {
+    let out: Vec<render2d.Wall2D> = Vec.with_capacity(map.walls.len())
+    let wall_len = map.walls.len()
+    let sector_len = map.sectors.len()
+    for si in 0u64..sector_len {
+        let sec = map.sectors[si]
+        if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+            continue
+        }
+        let start_wi = sec.wall_ptr.to_u64()
+        let count_wi = sec.wall_num.to_u64()
+        if start_wi >= wall_len {
+            continue
+        }
+        let max_count = wall_len - start_wi
+        let safe_count = if count_wi > max_count { max_count } else { count_wi }
+        let end_wi = start_wi + safe_count
+        for wi in start_wi..end_wi {
+            let w = map.walls[wi]
+            if w.point2 < 0i16 {
+                continue
+            }
+            let p2_idx = w.point2.to_u64()
+            if p2_idx >= wall_len {
+                continue
+            }
+            let p2 = map.walls[p2_idx]
+            let is_portal = w.next_sector >= 0i16
+            out.push(render2d.Wall2D.new(w.x, w.y, p2.x, p2.y, is_portal))
+        }
+    }
+    out
+}
+
+fn load_rff_into(mut s: Session, data: [u8]) -> i32 {
+    let rff = formats.Rff.parse(data) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    let pal = formats.Palette.load_from_rff(rff) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return B2_ERR_PALETTE,
+    }
+    let count = rff.lump_count()
+    if count > I32_MAX_U64 {
+        return B2_ERR_PARSE
+    }
+    s.rff = .Some(move rff)
+    s.pal = .Some(move pal)
+    s.map = .None
+    s.walls2d.clear()
+    count.to_i32()
+}
+
+fn load_art_into(mut s: Session, data: [u8]) -> i32 {
+    let loaded = s.tiles.load_art(data) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    if loaded.to_u64() > I32_MAX_U64 {
+        return B2_ERR_PARSE
+    }
+    loaded.to_i32()
+}
+
+fn load_map_into(mut s: Session, map_name: str) -> i32 {
+    let rff = match s.rff {
+        .Some(r) => r,
+        .None => return B2_ERR_NO_RFF,
+    }
+    let raw = rff.read_by_name(map_name, "MAP") catch {
+        formats.FormatError.NotFound => return B2_ERR_NOT_FOUND,
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    let map = formats.BloodMap.parse(raw.view_of()) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    let sec_count = map.sector_count()
+    if sec_count > I32_MAX_U64 {
+        return B2_ERR_PARSE
+    }
+    let walls2d = build_walls2d(map)
+    s.map = .Some(move map)
+    s.walls2d = move walls2d
+    sec_count.to_i32()
+}
+
+fn render_tile_from(s: Session, tile_idx: u32, scale: u32, mut fb_out: [u8]) -> i32 {
+    if !fb_byte_len_ok(fb_out.len(), s.width, s.height) {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let pal = match s.pal {
+        .Some(p) => p,
+        .None => return B2_ERR_PALETTE,
+    }
+    let (tw, th) = s.tiles.tile_dims(tile_idx)
+    let pixels = s.tiles.tile_pixels(tile_idx)
+    render2d.render_tile_centered(mut fb_out, s.width, s.height, tw, th, pixels, pal.as_bytes(), scale)
+    B2_OK
+}
+
+fn render_map2d_from(
+    s: Session,
+    cam_x: i32,
+    cam_y: i32,
+    zoom_q8: i32,
+    mut fb_out: [u8],
+) -> i32 {
+    if !fb_byte_len_ok(fb_out.len(), s.width, s.height) {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let map = match s.map {
+        .Some(m) => m,
+        .None => return B2_ERR_NO_MAP,
+    }
+    render2d.render_map2d(
+        mut fb_out,
+        s.width,
+        s.height,
+        s.walls2d.view_of(),
+        map.header.start_x,
+        map.header.start_y,
+        map.header.start_ang.to_i32(),
+        cam_x,
+        cam_y,
+        zoom_q8,
+    )
+    B2_OK
+}
+
+/// Opens a new rendering/asset session for a width x height RGBA32 framebuffer.
+/// Returns a non-zero opaque handle on success, or 0 on invalid dimensions or allocation failure.
+@export("b2_open")
+pub fn b2_open(width: u32, height: u32) -> u64 {
+    if width == 0u32 || height == 0u32 {
+        return 0u64
+    }
+    let pixels = width.to_u64() * height.to_u64()
+    if pixels > MAX_FB_PIXELS {
+        return 0u64
+    }
+    let session = Session {
+        width: width,
+        height: height,
+        rff: .None,
+        pal: .None,
+        tiles: formats.TileSet.new(),
+        map: .None,
+        walls2d: Vec.new(),
+    }
+    match std.hot.try_box_new<Session>(move session) {
+        .Ok(h) => h,
+        .Err(_s) => 0u64,
+    }
+}
+
+/// Releases the session associated with `handle`. Safe to call with 0 or a stale handle.
+@export("b2_close")
+pub fn b2_close(handle: u64) {
+    let _ = std.hot.try_box_drop<Session>(handle)
+}
+
+/// Parses a BLOOD.RFF archive and loads its embedded BLOOD.PAL palette.
+/// Clears any previously loaded map and cached 2D walls on success.
+/// Returns lump count (>= 0) or a negative B2_ERR_* code.
+@export("b2_load_rff")
+pub fn b2_load_rff(handle: u64, data: [u8]) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_rff_into(mut s, data) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+/// Registers Build ART v1 tiles from a TILES*.ART buffer into the session's TileSet.
+/// Returns number of tiles loaded (>= 0) or a negative B2_ERR_* code.
+@export("b2_load_art")
+pub fn b2_load_art(handle: u64, data: [u8]) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_art_into(mut s, data) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+fn load_map_bytes_into(mut s: Session, name: [u8]) -> i32 {
+    let trimmed = strip_map_ext(name)
+    if !has_valid_map_name_bytes(trimmed) {
+        return B2_ERR_BAD_NAME
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(trimmed)
+    let map_name = buf.to_str_ascii() catch {
+        std.Malformed { .. } => return B2_ERR_BAD_NAME,
+    }
+    load_map_into(mut s, map_name)
+}
+
+/// Extracts and parses a .MAP lump by name (optional ".MAP" suffix stripped) from the loaded RFF.
+/// Precomputes cached 2D wall segments for fast top-down rendering.
+/// Returns sector count (>= 0) or a negative B2_ERR_* code.
+@export("b2_load_map")
+pub fn b2_load_map(handle: u64, name: [u8]) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_map_bytes_into(mut s, name) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+/// Returns total tile table span (highest loaded tile index + 1), or 0 for an invalid handle.
+@export("b2_tile_count")
+pub fn b2_tile_count(handle: u64) -> u32 {
+    match std.hot.try_with_box<Session, u32>(handle, { s => s.tiles.tile_count() }) {
+        .Some(n) => n,
+        .None => 0u32,
+    }
+}
+
+/// Returns packed (width << 16) | height for `tile_idx`, or 0 if empty, missing, or invalid handle.
+@export("b2_tile_dims")
+pub fn b2_tile_dims(handle: u64, tile_idx: u32) -> u32 {
+    match std.hot.try_with_box<Session, u32>(handle, { s =>
+        let (w, h) = s.tiles.tile_dims(tile_idx)
+        if w == 0u32 || h == 0u32 || w > 65535u32 || h > 65535u32 {
+            0u32
+        } else {
+            (w << 16u32) | h
+        }
+    }) {
+        .Some(d) => d,
+        .None => 0u32,
+    }
+}
+
+/// Writes [num_sectors, num_walls, num_sprites, start_x, start_y, start_z, start_ang] into `out`.
+/// Returns 7 on success or a negative B2_ERR_* code.
+@export("b2_map_stats")
+pub fn b2_map_stats(handle: u64, mut out: [i32]) -> i32 {
+    if out.len() < 7u64 {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let stats_res = std.hot.try_with_box<Session, Result<[i32; 7], i32>>(handle, { s =>
+        match s.map {
+            .Some(m) => Result<[i32; 7], i32>.Ok([
+                m.sector_count().to_i32(),
+                m.wall_count().to_i32(),
+                m.sprite_count().to_i32(),
+                m.header.start_x,
+                m.header.start_y,
+                m.header.start_z,
+                m.header.start_ang.to_i32(),
+            ]),
+            .None => Result<[i32; 7], i32>.Err(B2_ERR_NO_MAP),
+        }
+    })
+    match stats_res {
+        .None => B2_ERR_BAD_HANDLE,
+        .Some(.Err(code)) => code,
+        .Some(.Ok(vals)) => {
+            out[0u64] = vals[0u64]
+            out[1u64] = vals[1u64]
+            out[2u64] = vals[2u64]
+            out[3u64] = vals[3u64]
+            out[4u64] = vals[4u64]
+            out[5u64] = vals[5u64]
+            out[6u64] = vals[6u64]
+            7i32
+        },
+    }
+}
+
+/// Renders tile `tile_idx` centered with integer `scale` into the width * height * 4 RGBA buffer.
+/// Returns 0 on success or a negative B2_ERR_* code.
+@export("b2_render_tile")
+pub fn b2_render_tile(handle: u64, tile_idx: u32, scale: u32, mut fb_out: [u8]) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = render_tile_from(session, tile_idx, scale, mut fb_out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+/// Renders the loaded map top-down centered at (cam_x, cam_y) with zoom `zoom_q8` into `fb_out`.
+/// Returns 0 on success or a negative B2_ERR_* code.
+@export("b2_render_map2d")
+pub fn b2_render_map2d(
+    handle: u64,
+    cam_x: i32,
+    cam_y: i32,
+    zoom_q8: i32,
+    mut fb_out: [u8],
+) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = render_map2d_from(session, cam_x, cam_y, zoom_q8, mut fb_out)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
