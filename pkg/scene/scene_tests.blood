@@ -1,0 +1,505 @@
+namespace scene
+
+fn push_i16_le(mut buf: Vec<u8>, v: i16) {
+    let u = v.to_u16()
+    buf.push((u & 255u16).to_u8())
+    buf.push(((u >> 8u16) & 255u16).to_u8())
+}
+
+fn push_i32_le(mut buf: Vec<u8>, v: i32) {
+    let u = v.to_u32()
+    buf.push((u & 255u32).to_u8())
+    buf.push(((u >> 8u32) & 255u32).to_u8())
+    buf.push(((u >> 16u32) & 255u32).to_u8())
+    buf.push(((u >> 24u32) & 255u32).to_u8())
+}
+
+fn push_u32_le(mut buf: Vec<u8>, u: u32) {
+    buf.push((u & 255u32).to_u8())
+    buf.push(((u >> 8u32) & 255u32).to_u8())
+    buf.push(((u >> 16u32) & 255u32).to_u8())
+    buf.push(((u >> 24u32) & 255u32).to_u8())
+}
+
+fn make_art_tileset(widths: [i16], heights: [i16], anims: [u32]) -> formats.TileSet fails { formats.FormatError } {
+    let n = widths.len()
+    let buf: Vec<u8> = Vec.new()
+    push_i32_le(mut buf, 1i32)
+    push_i32_le(mut buf, n.to_i32())
+    push_i32_le(mut buf, 0i32)
+    push_i32_le(mut buf, (n.to_i32()) - 1i32)
+    for w in widths {
+        push_i16_le(mut buf, w)
+    }
+    for h in heights {
+        push_i16_le(mut buf, h)
+    }
+    for a in anims {
+        push_u32_le(mut buf, a)
+    }
+    for i in 0u64..n {
+        let px = widths[i].to_u64() * heights[i].to_u64()
+        for _p in 0u64..px {
+            buf.push(1u8)
+        }
+    }
+    let ts = formats.TileSet.new()
+    let _loaded = ts.load_art(buf.view_of())?
+    ts
+}
+
+fn default_sector(wall_ptr: i16, wall_num: i16, ceil_z: i32, floor_z: i32) -> formats.Sector {
+    formats.Sector {
+        wall_ptr: wall_ptr,
+        wall_num: wall_num,
+        ceiling_z: ceil_z,
+        floor_z: floor_z,
+        ceiling_stat: 0u16,
+        floor_stat: 0u16,
+        ceiling_picnum: 0i16,
+        ceiling_heinum: 0i16,
+        ceiling_shade: 0i8,
+        ceiling_pal: 0u8,
+        ceiling_xpanning: 0u8,
+        ceiling_ypanning: 0u8,
+        floor_picnum: 0i16,
+        floor_heinum: 0i16,
+        floor_shade: 0i8,
+        floor_pal: 0u8,
+        floor_xpanning: 0u8,
+        floor_ypanning: 0u8,
+        visibility: 0u8,
+        fogpal: 0u8,
+        lotag: 0i16,
+        hitag: 0i16,
+        extra: -1i16,
+    }
+}
+
+fn default_wall(x: i32, y: i32, point2: i16, next_wall: i16, next_sector: i16, cstat: u16) -> formats.Wall {
+    formats.Wall {
+        x: x,
+        y: y,
+        point2: point2,
+        next_wall: next_wall,
+        next_sector: next_sector,
+        cstat: cstat,
+        picnum: 0i16,
+        overpicnum: 0i16,
+        shade: 0i8,
+        pal: 0u8,
+        xrepeat: 8u8,
+        yrepeat: 8u8,
+        xpanning: 0u8,
+        ypanning: 0u8,
+        lotag: 0i16,
+        hitag: 0i16,
+        extra: -1i16,
+    }
+}
+
+fn default_sprite(x: i32, y: i32, z: i32, cstat: u16, picnum: i16, sectnum: i16) -> formats.Sprite {
+    formats.Sprite {
+        x: x,
+        y: y,
+        z: z,
+        cstat: cstat,
+        picnum: picnum,
+        shade: 0i8,
+        pal: 0u8,
+        clipdist: 32u8,
+        blend: 0u8,
+        xrepeat: 64u8,
+        yrepeat: 64u8,
+        xoffset: 0i8,
+        yoffset: 0i8,
+        sectnum: sectnum,
+        statnum: 0i16,
+        ang: 0i16,
+        owner: -1i16,
+        xvel: 0i16,
+        yvel: 0i16,
+        zvel: 0i16,
+        lotag: 0i16,
+        hitag: 0i16,
+        extra: -1i16,
+    }
+}
+
+fn make_map(
+    move sectors: Vec<formats.Sector>,
+    move walls: Vec<formats.Wall>,
+    move sprites: Vec<formats.Sprite>,
+) -> formats.BloodMap {
+    let ns = sectors.len().to_u16()
+    let nw = walls.len().to_u16()
+    let nsp = sprites.len().to_u16()
+    formats.BloodMap {
+        header: formats.MapHeader {
+            version: 0x0700u16,
+            encrypted: false,
+            start_x: 0i32,
+            start_y: 0i32,
+            start_z: 0i32,
+            start_ang: 0i16,
+            start_sector: 0i16,
+            sky_log_num_tiles: 0i16,
+            visibility: 800i32,
+            song_id: 0u32,
+            parallax_type: 0u8,
+            map_rev: 1u32,
+            num_sectors: ns,
+            num_walls: nw,
+            num_sprites: nsp,
+            x_sprite_size: 56u32,
+            x_wall_size: 24u32,
+            x_sector_size: 60u32,
+        },
+        sky_offsets: Vec.new(),
+        sectors: move sectors,
+        walls: move walls,
+        sprites: move sprites,
+        x_sectors: Vec.new(),
+        x_walls: Vec.new(),
+        x_sprites: Vec.new(),
+    }
+}
+
+fn tri_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let e1x = b[0] - a[0]
+    let e1y = b[1] - a[1]
+    let e1z = b[2] - a[2]
+    let e2x = c[0] - a[0]
+    let e2y = c[1] - a[1]
+    let e2z = c[2] - a[2]
+    [
+        e1y * e2z - e1z * e2y,
+        e1z * e2x - e1x * e2z,
+        e1x * e2y - e1y * e2x,
+    ]
+}
+
+fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "repr(C) struct sizes and LE serialization match contract" {
+    assert std.mem.size_of<SceneVertex>() == 36u64
+    assert std.mem.size_of<DrawRange>() == 16u64
+    assert std.mem.size_of<RorLinkRecord>() == 40u64
+
+    let vbuf: Vec<u8> = Vec.with_capacity(36u64)
+    for _i in 0u64..36u64 {
+        vbuf.push(0u8)
+    }
+    let v = SceneVertex {
+        pos: [1.5f32, -2.0f32, 3.25f32],
+        uv: [0.5f32, 1.25f32],
+        tile_id: 0x1234u32,
+        flags: pack_flags(6u8, 2u32),
+        shade: -12.0f32,
+        vis: 80.0f32,
+    }
+    write_scene_vertex_bytes(v, mut vbuf.view_of_mut(), 0u64)
+    let r = std.bytes.Reader.new(vbuf.view_of())
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), 1.5f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), -2.0f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), 3.25f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), 0.5f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), 1.25f32, 1e-6f32)
+    assert (r.u32_le() ?? 0u32) == 0x1234u32
+    assert (r.u32_le() ?? 0u32) == (6u32 | (2u32 << 4u32))
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), -12.0f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(r.u32_le() ?? 0u32), 80.0f32, 1e-6f32)
+
+    let dbuf: Vec<u8> = Vec.with_capacity(16u64)
+    for _i in 0u64..16u64 {
+        dbuf.push(0u8)
+    }
+    write_draw_range_bytes(DrawRange { stack_id: 2u32, pass: 3u32, start_vert: 10u32, count_vert: 24u32 }, mut dbuf.view_of_mut(), 0u64)
+    let dr = std.bytes.Reader.new(dbuf.view_of())
+    assert (dr.u32_le() ?? 0u32) == 2u32
+    assert (dr.u32_le() ?? 0u32) == 3u32
+    assert (dr.u32_le() ?? 0u32) == 10u32
+    assert (dr.u32_le() ?? 0u32) == 24u32
+
+    let rbuf: Vec<u8> = Vec.with_capacity(40u64)
+    for _i in 0u64..40u64 {
+        rbuf.push(0u8)
+    }
+    write_ror_link_bytes(RorLinkRecord {
+        offset_gl: [8.0f32, 4.0f32, 8.0f32],
+        link_id: 1u32,
+        src_stack: 0u32,
+        dst_stack: 1u32,
+        direction: 0u32,
+        cap_start: 6u32,
+        cap_count: 12u32,
+        clip_y: 8.0f32,
+    }, mut rbuf.view_of_mut(), 0u64)
+    let rr = std.bytes.Reader.new(rbuf.view_of())
+    assert approx_eq(std.f32.from_bits(rr.u32_le() ?? 0u32), 8.0f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(rr.u32_le() ?? 0u32), 4.0f32, 1e-6f32)
+    assert approx_eq(std.f32.from_bits(rr.u32_le() ?? 0u32), 8.0f32, 1e-6f32)
+    assert (rr.u32_le() ?? 0u32) == 1u32
+    assert (rr.u32_le() ?? 0u32) == 0u32
+    assert (rr.u32_le() ?? 0u32) == 1u32
+    assert (rr.u32_le() ?? 0u32) == 0u32
+    assert (rr.u32_le() ?? 0u32) == 6u32
+    assert (rr.u32_le() ?? 0u32) == 12u32
+    assert approx_eq(std.f32.from_bits(rr.u32_le() ?? 0u32), 8.0f32, 1e-6f32)
+}
+
+test "square room has inward wall normals, +Y floor, -Y ceiling, and exact 1024x16384 UVs" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    let m = make_map(move sectors, move walls, Vec.new())
+    let sc = build_scene(m, ts)
+    assert sc.opaque.len() == 36u64
+
+    let center_gl = build_to_gl(512.0f32, 512.0f32, -8192.0f32)
+    let fn0 = tri_normal(sc.opaque[0].pos, sc.opaque[1].pos, sc.opaque[2].pos)
+    let fn1 = tri_normal(sc.opaque[3].pos, sc.opaque[4].pos, sc.opaque[5].pos)
+    assert fn0[1] > 0.0f32
+    assert fn1[1] > 0.0f32
+
+    let cn0 = tri_normal(sc.opaque[6].pos, sc.opaque[7].pos, sc.opaque[8].pos)
+    let cn1 = tri_normal(sc.opaque[9].pos, sc.opaque[10].pos, sc.opaque[11].pos)
+    assert cn0[1] < 0.0f32
+    assert cn1[1] < 0.0f32
+
+    for wi in 0u64..4u64 {
+        let base = 12u64 + wi * 6u64
+        let a = sc.opaque[base].pos
+        let b = sc.opaque[base + 1u64].pos
+        let c = sc.opaque[base + 2u64].pos
+        let n = tri_normal(a, b, c)
+        let to_cx = center_gl[0] - a[0]
+        let to_cy = center_gl[1] - a[1]
+        let to_cz = center_gl[2] - a[2]
+        let dot = n[0] * to_cx + n[1] * to_cy + n[2] * to_cz
+        assert dot > 0.0f32
+    }
+
+    let p0_bot = sc.opaque[12]
+    let p1_bot = sc.opaque[13]
+    let p1_top = sc.opaque[14]
+    let p0_top = sc.opaque[17]
+    assert approx_eq(p0_top.uv[0], 0.0f32, 1e-5f32)
+    assert approx_eq(p0_top.uv[1], 0.0f32, 1e-5f32)
+    assert approx_eq(p1_bot.uv[0], 1.0f32, 1e-5f32)
+    assert approx_eq(p1_bot.uv[1], 1.0f32, 1e-5f32)
+    assert approx_eq(p0_bot.uv[0], 0.0f32, 1e-5f32)
+    assert approx_eq(p0_bot.uv[1], 1.0f32, 1e-5f32)
+    assert approx_eq(p1_top.uv[0], 1.0f32, 1e-5f32)
+    assert approx_eq(p1_top.uv[1], 0.0f32, 1e-5f32)
+}
+
+test "45 degree slope formula matches NBlood engine.cpp" {
+    let sectors: Vec<formats.Sector> = Vec.new()
+    let s = default_sector(0i16, 4i16, -8192i32, 0i32)
+    s.ceiling_stat = CSTAT_SEC_SLOPED
+    s.floor_stat = CSTAT_SEC_SLOPED
+    s.ceiling_heinum = 4096i16
+    s.floor_heinum = 4096i16
+    sectors.push(s)
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1000i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1000i32, 1000i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1000i32, 0i16, -1i16, -1i16, 0u16))
+    let m = make_map(move sectors, move walls, Vec.new())
+
+    assert get_floor_z_of_slope(m, 0u64, 500i32, 0i32) == 0i32
+    assert get_floor_z_of_slope(m, 0u64, 500i32, 100i32) == 1600i32
+    assert get_ceil_z_of_slope(m, 0u64, 500i32, 100i32) == -8192i32 + 1600i32
+}
+
+test "wall XFLIP, BOTTOM_SWAP, MASKED translucent, and 1WAY semantics" {
+    let ts = make_art_tileset([64i16, 32i16, 64i16], [64i16, 32i16, 64i16], [0u32, 0u32, 0u32])?
+
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    sectors.push(default_sector(4i16, 4i16, -12288i32, -4096i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    let w0 = default_wall(0i32, 0i32, 1i16, 4i16, 1i16, CSTAT_WALL_XFLIP | CSTAT_WALL_BOTTOM_SWAP | CSTAT_WALL_MASKED | CSTAT_WALL_TRANSLUCENT)
+    w0.picnum = 0i16
+    w0.overpicnum = 2i16
+    w0.xrepeat = 8u8
+    w0.yrepeat = 8u8
+    w0.xpanning = 10u8
+    walls.push(w0)
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    let w4 = default_wall(1024i32, 0i32, 5i16, 0i16, 0i16, CSTAT_WALL_1WAY)
+    w4.picnum = 1i16
+    w4.overpicnum = 2i16
+    w4.shade = 9i8
+    w4.pal = 5u8
+    w4.xpanning = 16u8
+    walls.push(w4)
+    walls.push(default_wall(0i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, -512i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, -512i32, 4i16, -1i16, -1i16, 0u16))
+
+    let m = make_map(move sectors, move walls, Vec.new())
+    let sc = build_scene(m, ts)
+
+    let sec0_op: Vec<SceneVertex> = Vec.new()
+    let sec0_tr: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut sec0_op, mut sec0_tr)
+    assert sec0_op.len() == 30u64
+    assert sec0_tr.len() == 12u64
+    assert sec0_tr[0].tile_id == 2u32
+    assert ((sec0_tr[0].flags >> 4u32) & 3u32) == 2u32
+
+    assert approx_eq(sec0_op[0].uv[0], 74.0f32 / 64.0f32, 1e-5f32)
+    assert approx_eq(sec0_op[1].uv[0], 10.0f32 / 64.0f32, 1e-5f32)
+
+    let lw = sec0_op[6]
+    assert lw.tile_id == 1u32
+    assert approx_eq(lw.shade, 9.0f32, 1e-5f32)
+    assert (lw.flags & 15u32) == 5u32
+    assert approx_eq(lw.uv[0], 80.0f32 / 32.0f32, 1e-5f32)
+    assert approx_eq(sec0_op[7].uv[0], 16.0f32 / 32.0f32, 1e-5f32)
+
+    let sec1_op: Vec<SceneVertex> = Vec.new()
+    let sec1_tr: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 1u64, mut sec1_op, mut sec1_tr)
+    assert sec1_tr.len() == 0u64
+    assert sec1_op.len() == 24u64
+    assert sec1_op[0].tile_id == 2u32
+    assert sc.trans.len() == 12u64
+}
+
+test "multi-loop hole and disjoint island triangulation preserves exact area" {
+    let outer: Vec<Pt2i> = Vec.new()
+    outer.push(Pt2i { x: 0i32, y: 0i32 })
+    outer.push(Pt2i { x: 1000i32, y: 0i32 })
+    outer.push(Pt2i { x: 1000i32, y: 1000i32 })
+    outer.push(Pt2i { x: 0i32, y: 1000i32 })
+
+    let hole1: Vec<Pt2i> = Vec.new()
+    hole1.push(Pt2i { x: 100i32, y: 100i32 })
+    hole1.push(Pt2i { x: 100i32, y: 400i32 })
+    hole1.push(Pt2i { x: 400i32, y: 400i32 })
+    hole1.push(Pt2i { x: 400i32, y: 100i32 })
+
+    let hole2: Vec<Pt2i> = Vec.new()
+    hole2.push(Pt2i { x: 600i32, y: 600i32 })
+    hole2.push(Pt2i { x: 600i32, y: 800i32 })
+    hole2.push(Pt2i { x: 800i32, y: 800i32 })
+    hole2.push(Pt2i { x: 800i32, y: 600i32 })
+
+    let island: Vec<Pt2i> = Vec.new()
+    island.push(Pt2i { x: 1500i32, y: 0i32 })
+    island.push(Pt2i { x: 1700i32, y: 0i32 })
+    island.push(Pt2i { x: 1700i32, y: 200i32 })
+    island.push(Pt2i { x: 1500i32, y: 200i32 })
+
+    let expected_2x = 1000.0f64 * 1000.0f64 * 2.0f64
+        - 300.0f64 * 300.0f64 * 2.0f64
+        - 200.0f64 * 200.0f64 * 2.0f64
+        + 200.0f64 * 200.0f64 * 2.0f64
+
+    let loops: Vec<Vec<Pt2i>> = Vec.new()
+    loops.push(move outer)
+    loops.push(move hole1)
+    loops.push(move hole2)
+    loops.push(move island)
+
+    let tris = triangulate_loops(loops)
+    let got_2x: f64 = 0.0f64
+    for t in tris {
+        let c = cross2d(t.a, t.b, t.c)
+        assert c > 0.0f64
+        got_2x = got_2x + c
+    }
+    assert std.f64.abs(got_2x - expected_2x) <= 1.0f64
+}
+
+test "sprite yofs shifts UP, odd-width x_ofs flips sign, facing scales 0.8x, floor ignores yflip" {
+    let picanm_y5: u32 = 5u32 << 16u32
+    let ts = make_art_tileset([33i16, 32i16], [32i16, 32i16], [picanm_y5, 0u32])?
+
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    sprites.push(default_sprite(500i32, 500i32, 0i32, CSTAT_SPR_YCENTER, 0i16, 0i16))
+    sprites.push(default_sprite(500i32, 500i32, 0i32, CSTAT_SPR_YCENTER | CSTAT_SPR_XFLIP, 0i16, 0i16))
+    sprites.push(default_sprite(500i32, 500i32, 0i32, CSTAT_SPR_ALIGN_FLOOR | CSTAT_SPR_YFLIP, 1i16, 0i16))
+    sprites.push(default_sprite(500i32, 500i32, 0i32, CSTAT_SPR_INVISIBLE, 1i16, 0i16))
+    let sp_marker = default_sprite(500i32, 500i32, 0i32, 0u16, 1i16, 0i16)
+    sp_marker.lotag = 11i16
+    sprites.push(sp_marker)
+
+    let m = make_map(move sectors, move walls, move sprites)
+    let sc = build_scene(m, ts)
+    let verts: Vec<SceneVertex> = Vec.new()
+    let counts = sc.build_sprites(m, ts, 0.0f32, 0.0f32, 0.0f32, 0.0f32, -1i32, mut verts)
+    assert counts.opaque_verts == 36u32
+    assert counts.trans_verts == 0u32
+
+    let s0_bl = verts[0]
+    let s0_br = verts[1]
+    let s0_tr = verts[2]
+    let s0_cy = (s0_bl.pos[1] + s0_tr.pos[1]) * 0.5f32
+    assert approx_eq(s0_cy, 1.25f32, 1e-4f32)
+
+    let s0_w = s0_br.pos[0] - s0_bl.pos[0]
+    assert approx_eq(s0_w, (33.0f32 * 64.0f32 * 0.25f32 * 0.8f32) * XY_SCALE, 1e-4f32)
+
+    let s0_cx = (s0_bl.pos[0] + s0_br.pos[0]) * 0.5f32
+    let s1_cx = (verts[12].pos[0] + verts[13].pos[0]) * 0.5f32
+    assert s0_cx < 500.0f32 * XY_SCALE
+    assert s1_cx > 500.0f32 * XY_SCALE
+    assert approx_eq((s1_cx - s0_cx), (12.8f32 * XY_SCALE), 1e-4f32)
+
+    assert approx_eq(verts[24].uv[1], 1.0f32, 1e-5f32)
+    assert approx_eq(verts[26].uv[1], 0.0f32, 1e-5f32)
+}
+
+test "mark_sector_dirty, rebuild_dirty, and take_dirty_ranges update geometry in place" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    let m = make_map(move sectors, move walls, Vec.new())
+    let sc = build_scene(m, ts)
+    assert approx_eq(sc.opaque[0].pos[1], 0.0f32, 1e-5f32)
+
+    m.sectors[0].floor_z = -2048i32
+    sc.mark_sector_dirty(0u32)
+    let rebuilt = sc.rebuild_dirty(m, ts)
+    assert rebuilt == 1u32
+    let dirty = sc.take_dirty_ranges()
+    assert dirty.len() == 1u64
+    assert dirty[0].0 == PASS_OPAQUE
+    assert dirty[0].1 == 0u32
+    assert dirty[0].2 == 36u32
+    assert approx_eq(sc.opaque[0].pos[1], 2.0f32, 1e-5f32)
+
+    let empty_after = sc.take_dirty_ranges()
+    assert empty_after.len() == 0u64
+}

@@ -1,0 +1,287 @@
+namespace scene
+
+@derive(Copy)
+struct SpriteSortKey {
+    quad_idx: u64,
+    dist2: f32,
+}
+
+fn is_non_renderable_marker(lotag: i16) -> bool {
+    if lotag >= 1i16 && lotag <= 19i16 {
+        return true
+    }
+    if lotag >= 700i16 && lotag <= 711i16 {
+        return true
+    }
+    false
+}
+
+fn build_ang_rad(ang: i16) -> f32 {
+    (ang.to_f32() * std.f32.TAU) / 2048.0f32
+}
+
+fn push_quad_verts(
+    mut verts: Vec<SceneVertex>,
+    bl: SceneVertex,
+    br: SceneVertex,
+    tr: SceneVertex,
+    tl: SceneVertex,
+    two_sided: bool,
+) -> u64 {
+    let q0 = verts.len()
+    verts.push(bl)
+    verts.push(br)
+    verts.push(tr)
+    verts.push(bl)
+    verts.push(tr)
+    verts.push(tl)
+    if two_sided {
+        verts.push(bl)
+        verts.push(tr)
+        verts.push(br)
+        verts.push(bl)
+        verts.push(tl)
+        verts.push(tr)
+    }
+    q0
+}
+
+fn push_trans_quad(
+    mut verts: Vec<SceneVertex>,
+    mut keys: Vec<SpriteSortKey>,
+    dist2: f32,
+    bl: SceneVertex,
+    br: SceneVertex,
+    tr: SceneVertex,
+    tl: SceneVertex,
+    two_sided: bool,
+) {
+    let q0 = push_quad_verts(mut verts, bl, br, tr, tl, two_sided)
+    keys.push(SpriteSortKey { quad_idx: q0, dist2: dist2 })
+    if two_sided {
+        keys.push(SpriteSortKey { quad_idx: q0 + 6u64, dist2: dist2 })
+    }
+}
+
+fn sort_keys_back_to_front(mut keys: Vec<SpriteSortKey>) {
+    let n = keys.len()
+    for i in 0u64..n {
+        let best = i
+        for j in (i + 1u64)..n {
+            if keys[j].dist2 > keys[best].dist2 {
+                best = j
+            }
+        }
+        if best != i {
+            let tmp = keys[i]
+            keys[i] = keys[best]
+            keys[best] = tmp
+        }
+    }
+}
+
+fn emit_sprite_quad(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sp: formats.Sprite,
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    mut opaque_verts: Vec<SceneVertex>,
+    mut trans_verts: Vec<SceneVertex>,
+    mut trans_keys: Vec<SpriteSortKey>,
+) {
+    if (sp.cstat & CSTAT_SPR_INVISIBLE) != 0u16 {
+        return
+    }
+    if sp.xrepeat == 0u8 || sp.yrepeat == 0u8 {
+        return
+    }
+    if is_non_renderable_marker(sp.lotag) {
+        return
+    }
+    if sp.sectnum < 0i16 || sp.sectnum.to_u64() >= map.sectors.len() {
+        return
+    }
+    if sp.picnum < 0i16 {
+        return
+    }
+    let tile_idx = sp.picnum.to_u32()
+    if tile_idx >= ts.tile_count() {
+        return
+    }
+    let dims = ts.tile_dims(tile_idx)
+    if dims.0 == 0u32 || dims.1 == 0u32 {
+        return
+    }
+
+    let tw = dims.0.to_f32()
+    let th = dims.1.to_f32()
+    let picanm = decode_picanm(ts.tile_picanm(tile_idx))
+
+    let xflip = (sp.cstat & CSTAT_SPR_XFLIP) != 0u16
+    let yflip = (sp.cstat & CSTAT_SPR_YFLIP) != 0u16
+    let ycenter = (sp.cstat & CSTAT_SPR_YCENTER) != 0u16
+    let align = sp.cstat & CSTAT_SPR_ALIGN_MASK
+
+    let xr = sp.xrepeat.to_f32()
+    let yr = sp.yrepeat.to_f32()
+
+    let odd_w = if (dims.0 & 1u32) != 0u32 { 0.5f32 } else { 0.0f32 }
+    let odd_h = if ycenter && (dims.1 & 1u32) != 0u32 { 0.5f32 } else { 0.0f32 }
+    let xflip_sign = if xflip { 1.0f32 } else { -1.0f32 }
+
+    let x_ofs = (picanm.x_ofs.to_i32() + sp.xoffset.to_i32()).to_f32() + odd_w * xflip_sign
+    let y_ofs = (picanm.y_ofs.to_i32() + sp.yoffset.to_i32()).to_f32() + odd_h
+
+    // Mirrors NBlood polymost.cpp:7801-7802; positive picanm.yofs shifts sprites UP (-Build Z / +GL Y).
+    let dx_xy = 0.2f32 * xr * x_ofs
+    let dz_build = 4.0f32 * yr * y_ofs
+
+    let w_xy = (tw * xr) * 0.25f32
+    let h_xy = (th * yr) * 0.25f32
+    let h_z = h_xy * 16.0f32
+
+    let sec = map.sectors[sp.sectnum.to_u64()]
+    let tmode = trans_mode_sprite(sp.cstat)
+    let u0 = if xflip { 1.0f32 } else { 0.0f32 }
+    let u1 = if xflip { 0.0f32 } else { 1.0f32 }
+    let v_top = if align != CSTAT_SPR_ALIGN_FLOOR && yflip { 1.0f32 } else { 0.0f32 }
+    let v_bot = if align != CSTAT_SPR_ALIGN_FLOOR && yflip { 0.0f32 } else { 1.0f32 }
+
+    let base_gl = build_to_gl(sp.x.to_f32(), sp.y.to_f32(), sp.z.to_f32())
+    let ddx = base_gl[0] - cam_x
+    let ddy = base_gl[1] - cam_y
+    let ddz = base_gl[2] - cam_z
+    let dist2 = ddx * ddx + ddy * ddy + ddz * ddz
+
+    if align == CSTAT_SPR_ALIGN_FLOOR {
+        let sc = std.f32.sin_cos(build_ang_rad(sp.ang))
+        let rx = sc.0
+        let ry = -sc.1
+        let fx = sc.1
+        let fy = sc.0
+        let hw = w_xy * 0.5f32
+        let hh = h_xy * 0.5f32
+        let cx = sp.x.to_f32() + rx * dx_xy
+        let cy = sp.y.to_f32() + ry * dx_xy
+        let cz = sp.z.to_f32() - dz_build
+        let bl = new_vertex(build_to_gl(cx - rx * hw - fx * hh, cy - ry * hw - fy * hh, cz), u0, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+        let br = new_vertex(build_to_gl(cx + rx * hw - fx * hh, cy + ry * hw - fy * hh, cz), u1, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+        let tr = new_vertex(build_to_gl(cx + rx * hw + fx * hh, cy + ry * hw + fy * hh, cz), u1, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+        let tl = new_vertex(build_to_gl(cx - rx * hw + fx * hh, cy - ry * hw + fy * hh, cz), u0, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+        let two_sided = (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16
+        if tmode != 0u32 {
+            push_trans_quad(mut trans_verts, mut trans_keys, dist2, bl, br, tr, tl, two_sided)
+        } else {
+            let _q = push_quad_verts(mut opaque_verts, bl, br, tr, tl, two_sided)
+        }
+        return
+    }
+
+    let z_top: f32 = if ycenter {
+        sp.z.to_f32() - dz_build - h_z * 0.5f32
+    } else {
+        sp.z.to_f32() - dz_build - h_z
+    }
+    let z_bot: f32 = if ycenter {
+        sp.z.to_f32() - dz_build + h_z * 0.5f32
+    } else {
+        sp.z.to_f32() - dz_build
+    }
+
+    let facing = align == CSTAT_SPR_ALIGN_FACING
+    let hw_xy = if facing {
+        // Matches NBlood polymost.cpp:7779 (256/320 = 0.8x horizontal scale on facing billboards).
+        w_xy * 0.8f32 * 0.5f32
+    } else {
+        w_xy * 0.5f32
+    }
+
+    let rx: f32 = if facing {
+        std.f32.cos(cam_yaw)
+    } else {
+        std.f32.sin(build_ang_rad(sp.ang))
+    }
+    let ry: f32 = if facing {
+        std.f32.sin(cam_yaw)
+    } else {
+        -std.f32.cos(build_ang_rad(sp.ang))
+    }
+
+    let cx = sp.x.to_f32() + rx * dx_xy
+    let cy = sp.y.to_f32() + ry * dx_xy
+
+    let bl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_bot), u0, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+    let br = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_bot), u1, v_bot, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+    let tr = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_top), u1, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+    let tl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_top), u0, v_top, sp.picnum, sp.pal, tmode, sp.shade, sec.visibility)
+
+    let two_sided = if facing { true } else { (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16 }
+    if tmode != 0u32 {
+        push_trans_quad(mut trans_verts, mut trans_keys, dist2, bl, br, tr, tl, two_sided)
+    } else {
+        let _q = push_quad_verts(mut opaque_verts, bl, br, tr, tl, two_sided)
+    }
+}
+
+pub fn build_sprite_quads(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sector_stack: [u16],
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_filter: i32,
+    mut out_verts: Vec<SceneVertex>,
+) -> SpriteCounts {
+    let opaque_verts_buf: Vec<SceneVertex> = Vec.new()
+    let trans_verts_buf: Vec<SceneVertex> = Vec.new()
+    let trans_keys: Vec<SpriteSortKey> = Vec.new()
+
+    for sp in map.sprites {
+        if stack_filter >= 0i32 {
+            if sp.sectnum < 0i16 || sp.sectnum.to_u64() >= sector_stack.len() {
+                continue
+            }
+            if sector_stack[sp.sectnum.to_u64()].to_i32() != stack_filter {
+                continue
+            }
+        }
+        emit_sprite_quad(
+            map,
+            ts,
+            sp,
+            cam_x,
+            cam_y,
+            cam_z,
+            cam_yaw,
+            mut opaque_verts_buf,
+            mut trans_verts_buf,
+            mut trans_keys,
+        )
+    }
+
+    sort_keys_back_to_front(mut trans_keys)
+
+    out_verts.clear()
+    for v in opaque_verts_buf {
+        out_verts.push(v)
+    }
+    let opaque_verts = out_verts.len().to_u32()
+
+    for k in trans_keys {
+        let base = k.quad_idx
+        for off in 0u64..6u64 {
+            out_verts.push(trans_verts_buf[base + off])
+        }
+    }
+    let trans_verts = out_verts.len().to_u32() - opaque_verts
+
+    SpriteCounts {
+        opaque_verts: opaque_verts,
+        trans_verts: trans_verts,
+    }
+}

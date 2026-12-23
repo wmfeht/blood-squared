@@ -1,0 +1,172 @@
+namespace scene
+
+pub fn plane_uv(
+    map: formats.BloodMap,
+    sec: formats.Sector,
+    stat: u16,
+    heinum: i16,
+    xpanning: u8,
+    ypanning: u8,
+    bx: i32,
+    by: i32,
+    tile_w: f32,
+    tile_h: f32,
+) -> (f32, f32) {
+    let orient = stat
+    let fx = bx.to_f64()
+    let fy = by.to_f64()
+
+    if (orient & CSTAT_SEC_REL_ALIGN) != 0u16 && sec.wall_ptr >= 0i16 {
+        let w0_idx = sec.wall_ptr.to_u64()
+        if w0_idx < map.walls.len() {
+            let w0 = map.walls[w0_idx]
+            if w0.point2 >= 0i16 && w0.point2.to_u64() < map.walls.len() {
+                let w1 = map.walls[w0.point2.to_u64()]
+                let dx = (w1.x - w0.x).to_f64()
+                let dy = (w1.y - w0.y).to_f64()
+                let len = std.f64.sqrt(dx * dx + dy * dy)
+                if len > 0.0f64 {
+                    let ux = dx / len
+                    let uy = dy / len
+                    let rel_x = fx - w0.x.to_f64()
+                    let rel_y = fy - w0.y.to_f64()
+                    fx = rel_x * ux + rel_y * uy
+                    fy = rel_y * ux - rel_x * uy
+                    if (orient & CSTAT_SEC_SWAPXY) == 0u16 {
+                        orient = orient ^ CSTAT_SEC_YFLIP
+                    } else {
+                        orient = orient ^ CSTAT_SEC_XFLIP
+                    }
+                }
+            }
+        }
+    }
+
+    let s = if (orient & CSTAT_SEC_EXPAND) != 0u16 { 1.0f64 / 8.0f64 } else { 1.0f64 / 16.0f64 }
+    let u = (fx * s) / tile_w.to_f64()
+    let v = (-fy * s) / tile_h.to_f64()
+
+    if (orient & CSTAT_SEC_SWAPXY) != 0u16 {
+        let tmp = u
+        u = v
+        v = tmp
+    }
+    if (orient & CSTAT_SEC_XFLIP) != 0u16 {
+        u = -u
+    }
+    if (orient & CSTAT_SEC_YFLIP) != 0u16 {
+        v = -v
+    }
+
+    let pan_u = xpanning.to_f64() / 256.0f64
+    let pan_v = ypanning.to_f64() / 256.0f64
+
+    let sloped_rel = (stat & (CSTAT_SEC_SLOPED | CSTAT_SEC_REL_ALIGN)) == (CSTAT_SEC_SLOPED | CSTAT_SEC_REL_ALIGN)
+    if sloped_rel {
+        let slope_r = heinum.to_f64() / 4096.0f64
+        let slope_factor = std.f64.sqrt(slope_r * slope_r + 1.0f64)
+        if (stat & CSTAT_SEC_SWAPXY) == 0u16 {
+            pan_v = pan_v / slope_factor
+            u = u + pan_u
+            v = (v + pan_v) * slope_factor
+        } else {
+            pan_u = pan_u / slope_factor
+            u = (u + pan_u) * slope_factor
+            v = v + pan_v
+        }
+    } else {
+        u = u + pan_u
+        v = v + pan_v
+    }
+
+    (u.to_f32(), v.to_f32())
+}
+
+fn push_plane_tri(
+    map: formats.BloodMap,
+    sec_idx: u64,
+    sec: formats.Sector,
+    tri: Tri2i,
+    is_floor: bool,
+    stat: u16,
+    picnum: i16,
+    heinum: i16,
+    shade: i8,
+    pal: u8,
+    xpan: u8,
+    ypan: u8,
+    dims: (f32, f32),
+    mut out: Vec<SceneVertex>,
+) {
+    // Floor reverses Build CW winding so GL normals point +Y; ceiling keeps CW for -Y.
+    let p0 = tri.a
+    let p1 = if is_floor { tri.c } else { tri.b }
+    let p2 = if is_floor { tri.b } else { tri.c }
+
+    let z0 = if is_floor { get_floor_z_of_slope(map, sec_idx, p0.x, p0.y) } else { get_ceil_z_of_slope(map, sec_idx, p0.x, p0.y) }
+    let z1 = if is_floor { get_floor_z_of_slope(map, sec_idx, p1.x, p1.y) } else { get_ceil_z_of_slope(map, sec_idx, p1.x, p1.y) }
+    let z2 = if is_floor { get_floor_z_of_slope(map, sec_idx, p2.x, p2.y) } else { get_ceil_z_of_slope(map, sec_idx, p2.x, p2.y) }
+
+    let uv0 = plane_uv(map, sec, stat, heinum, xpan, ypan, p0.x, p0.y, dims.0, dims.1)
+    let uv1 = plane_uv(map, sec, stat, heinum, xpan, ypan, p1.x, p1.y, dims.0, dims.1)
+    let uv2 = plane_uv(map, sec, stat, heinum, xpan, ypan, p2.x, p2.y, dims.0, dims.1)
+
+    out.push(new_vertex(build_to_gl(p0.x.to_f32(), p0.y.to_f32(), z0.to_f32()), uv0.0, uv0.1, picnum, pal, 0u32, shade, sec.visibility))
+    out.push(new_vertex(build_to_gl(p1.x.to_f32(), p1.y.to_f32(), z1.to_f32()), uv1.0, uv1.1, picnum, pal, 0u32, shade, sec.visibility))
+    out.push(new_vertex(build_to_gl(p2.x.to_f32(), p2.y.to_f32(), z2.to_f32()), uv2.0, uv2.1, picnum, pal, 0u32, shade, sec.visibility))
+}
+
+pub fn emit_sector_floor(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sec_idx: u64,
+    tris: [Tri2i],
+    is_up_stack_sec: bool,
+    mut opaque_out: Vec<SceneVertex>,
+    mut ror_cap_out: Vec<SceneVertex>,
+    mut sky_out: Vec<SceneVertex>,
+) {
+    if sec_idx >= map.sectors.len() || tris.len() == 0u64 {
+        return
+    }
+    let sec = map.sectors[sec_idx]
+    let floor_dims = tile_dims_safe(ts, sec.floor_picnum)
+    let floor_sky = (sec.floor_stat & CSTAT_SEC_PARALLAX) != 0u16
+    for tri in tris {
+        if floor_sky {
+            push_plane_tri(map, sec_idx, sec, tri, true, sec.floor_stat, sec.floor_picnum, sec.floor_heinum, sec.floor_shade, sec.floor_pal, sec.floor_xpanning, sec.floor_ypanning, floor_dims, mut sky_out)
+        } else if is_up_stack_sec {
+            push_plane_tri(map, sec_idx, sec, tri, true, sec.floor_stat, sec.floor_picnum, sec.floor_heinum, sec.floor_shade, sec.floor_pal, sec.floor_xpanning, sec.floor_ypanning, floor_dims, mut ror_cap_out)
+        } else {
+            push_plane_tri(map, sec_idx, sec, tri, true, sec.floor_stat, sec.floor_picnum, sec.floor_heinum, sec.floor_shade, sec.floor_pal, sec.floor_xpanning, sec.floor_ypanning, floor_dims, mut opaque_out)
+        }
+    }
+}
+
+pub fn emit_sector_ceil(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sec_idx: u64,
+    tris: [Tri2i],
+    is_low_stack_sec: bool,
+    mut opaque_out: Vec<SceneVertex>,
+    mut ror_cap_out: Vec<SceneVertex>,
+    mut sky_out: Vec<SceneVertex>,
+) {
+    if sec_idx >= map.sectors.len() || tris.len() == 0u64 {
+        return
+    }
+    let sec = map.sectors[sec_idx]
+    let ceil_dims = tile_dims_safe(ts, sec.ceiling_picnum)
+    let ceil_sky = (sec.ceiling_stat & CSTAT_SEC_PARALLAX) != 0u16
+    for tri in tris {
+        if ceil_sky {
+            push_plane_tri(map, sec_idx, sec, tri, false, sec.ceiling_stat, sec.ceiling_picnum, sec.ceiling_heinum, sec.ceiling_shade, sec.ceiling_pal, sec.ceiling_xpanning, sec.ceiling_ypanning, ceil_dims, mut sky_out)
+        } else if is_low_stack_sec {
+            push_plane_tri(map, sec_idx, sec, tri, false, sec.ceiling_stat, sec.ceiling_picnum, sec.ceiling_heinum, sec.ceiling_shade, sec.ceiling_pal, sec.ceiling_xpanning, sec.ceiling_ypanning, ceil_dims, mut ror_cap_out)
+        } else {
+            push_plane_tri(map, sec_idx, sec, tri, false, sec.ceiling_stat, sec.ceiling_picnum, sec.ceiling_heinum, sec.ceiling_shade, sec.ceiling_pal, sec.ceiling_xpanning, sec.ceiling_ypanning, ceil_dims, mut opaque_out)
+        }
+    }
+}
+

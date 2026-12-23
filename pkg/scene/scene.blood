@@ -1,0 +1,402 @@
+namespace scene
+
+pub struct Scene {
+    pub opaque: Vec<SceneVertex>,
+    pub trans: Vec<SceneVertex>,
+    pub ror_cap: Vec<SceneVertex>,
+    pub sky: Vec<SceneVertex>,
+    pub draw_ranges: Vec<DrawRange>,
+    pub ror_links: Vec<RorLinkRecord>,
+    pub sector_stack: Vec<u16>,
+    pub sky_info: SkyInfo,
+    pub sector_chunks: Vec<SectorChunk>,
+    pub stack_count: u32,
+    is_up_stack_sec: Vec<bool>,
+    is_low_stack_sec: Vec<bool>,
+    ror_pairs: Vec<RorPair>,
+    dirty_flags: Vec<bool>,
+    dirty_ranges: Vec<(u32, u32, u32)>,
+}
+
+fn build_sky_info(map: formats.BloodMap) -> SkyInfo {
+    let base_tile: i32 = 0i32
+    let found = for s in map.sectors {
+        if (s.ceiling_stat & CSTAT_SEC_PARALLAX) != 0u16 {
+            base_tile = s.ceiling_picnum.to_i32()
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        for s in map.sectors {
+            if (s.floor_stat & CSTAT_SEC_PARALLAX) != 0u16 {
+                base_tile = s.floor_picnum.to_i32()
+                break
+            }
+        }
+    }
+    let offsets: Vec<u16> = Vec.with_capacity(map.sky_offsets.len())
+    for o in map.sky_offsets {
+        offsets.push(o)
+    }
+    SkyInfo {
+        parallax_type: map.header.parallax_type,
+        sky_log_num_tiles: map.header.sky_log_num_tiles,
+        horiz_frac: 65536i32,
+        base_sky_tile: base_tile,
+        sky_offsets: move offsets,
+    }
+}
+
+fn append_draw_range(mut ranges: Vec<DrawRange>, stack_id: u32, pass: u32, start: u32, end: u32) {
+    if end > start {
+        ranges.push(DrawRange {
+            stack_id: stack_id,
+            pass: pass,
+            start_vert: start,
+            count_vert: end - start,
+        })
+    }
+}
+
+fn rebuild_all_geometry(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sector_stack: [u16],
+    is_up_stack_sec: [bool],
+    is_low_stack_sec: [bool],
+    ror_pairs: [RorPair],
+    stack_count: u32,
+    mut opaque: Vec<SceneVertex>,
+    mut trans: Vec<SceneVertex>,
+    mut ror_cap: Vec<SceneVertex>,
+    mut sky: Vec<SceneVertex>,
+    mut draw_ranges: Vec<DrawRange>,
+    mut ror_links: Vec<RorLinkRecord>,
+    mut sector_chunks: Vec<SectorChunk>,
+) {
+    opaque.clear()
+    trans.clear()
+    ror_cap.clear()
+    sky.clear()
+    draw_ranges.clear()
+    ror_links.clear()
+
+    let ns = map.sectors.len()
+    sector_chunks.clear()
+    for si in 0u64..ns {
+        sector_chunks.push(empty_chunk(sector_stack[si]))
+    }
+
+    let up_cap_spans: Vec<SectorPassSpan> = Vec.with_capacity(ns)
+    let low_cap_spans: Vec<SectorPassSpan> = Vec.with_capacity(ns)
+    for _i in 0u64..ns {
+        up_cap_spans.push(empty_span())
+        low_cap_spans.push(empty_span())
+    }
+
+    for st in 0u32..stack_count {
+        let op_st = opaque.len().to_u32()
+        let tr_st = trans.len().to_u32()
+        let rc_st = ror_cap.len().to_u32()
+        let sk_st = sky.len().to_u32()
+
+        for si in 0u64..ns {
+            if sector_stack[si].to_u32() != st {
+                continue
+            }
+            let op0 = opaque.len().to_u32()
+            let tr0 = trans.len().to_u32()
+            let rc0 = ror_cap.len().to_u32()
+            let sk0 = sky.len().to_u32()
+
+            let tris = triangulate_sector(map, si)
+            let floor_rc0 = ror_cap.len().to_u32()
+            emit_sector_floor(map, ts, si, tris.view_of(), is_up_stack_sec[si], mut opaque, mut ror_cap, mut sky)
+            let floor_rc1 = ror_cap.len().to_u32()
+            if floor_rc1 > floor_rc0 {
+                up_cap_spans[si] = SectorPassSpan { start: floor_rc0, count: floor_rc1 - floor_rc0 }
+            }
+
+            let ceil_rc0 = ror_cap.len().to_u32()
+            emit_sector_ceil(map, ts, si, tris.view_of(), is_low_stack_sec[si], mut opaque, mut ror_cap, mut sky)
+            let ceil_rc1 = ror_cap.len().to_u32()
+            if ceil_rc1 > ceil_rc0 {
+                low_cap_spans[si] = SectorPassSpan { start: ceil_rc0, count: ceil_rc1 - ceil_rc0 }
+            }
+
+            emit_sector_walls(map, ts, si, mut opaque, mut trans)
+
+            sector_chunks[si] = SectorChunk {
+                stack_id: sector_stack[si],
+                opaque: SectorPassSpan { start: op0, count: opaque.len().to_u32() - op0 },
+                trans: SectorPassSpan { start: tr0, count: trans.len().to_u32() - tr0 },
+                ror_cap: SectorPassSpan { start: rc0, count: ror_cap.len().to_u32() - rc0 },
+                sky: SectorPassSpan { start: sk0, count: sky.len().to_u32() - sk0 },
+            }
+        }
+
+        append_draw_range(mut draw_ranges, st, PASS_OPAQUE, op_st, opaque.len().to_u32())
+        append_draw_range(mut draw_ranges, st, PASS_TRANS, tr_st, trans.len().to_u32())
+        append_draw_range(mut draw_ranges, st, PASS_ROR_CAP, rc_st, ror_cap.len().to_u32())
+        append_draw_range(mut draw_ranges, st, PASS_SKY, sk_st, sky.len().to_u32())
+    }
+
+    let next_link_id: u32 = 1u32
+    for p in ror_pairs {
+        if next_link_id > 254u32 {
+            break
+        }
+        let up_span = up_cap_spans[p.up_sec]
+        let low_span = low_cap_spans[p.low_sec]
+        let up_st = sector_stack[p.up_sec].to_u32()
+        let low_st = sector_stack[p.low_sec].to_u32()
+
+        ror_links.push(RorLinkRecord {
+            offset_gl: p.offset_gl,
+            link_id: next_link_id,
+            src_stack: up_st,
+            dst_stack: low_st,
+            direction: ROR_DIR_UP_TO_LOW,
+            cap_start: up_span.start,
+            cap_count: up_span.count,
+            clip_y: p.low_clip_y,
+        })
+        next_link_id = next_link_id + 1u32
+
+        ror_links.push(RorLinkRecord {
+            offset_gl: p.offset_gl,
+            link_id: next_link_id,
+            src_stack: low_st,
+            dst_stack: up_st,
+            direction: ROR_DIR_LOW_TO_UP,
+            cap_start: low_span.start,
+            cap_count: low_span.count,
+            clip_y: p.up_clip_y,
+        })
+        next_link_id = next_link_id + 1u32
+    }
+}
+
+pub fn build_scene(map: formats.BloodMap, ts: formats.TileSet) -> Scene {
+    let ror = build_ror_partition(map)
+    let sky_info = build_sky_info(map)
+
+    let opaque: Vec<SceneVertex> = Vec.new()
+    let trans: Vec<SceneVertex> = Vec.new()
+    let ror_cap: Vec<SceneVertex> = Vec.new()
+    let sky: Vec<SceneVertex> = Vec.new()
+    let draw_ranges: Vec<DrawRange> = Vec.new()
+    let ror_links: Vec<RorLinkRecord> = Vec.new()
+    let sector_chunks: Vec<SectorChunk> = Vec.new()
+
+    rebuild_all_geometry(
+        map,
+        ts,
+        ror.sector_stack.view_of(),
+        ror.is_up_stack_sec.view_of(),
+        ror.is_low_stack_sec.view_of(),
+        ror.pairs.view_of(),
+        ror.stack_count,
+        mut opaque,
+        mut trans,
+        mut ror_cap,
+        mut sky,
+        mut draw_ranges,
+        mut ror_links,
+        mut sector_chunks,
+    )
+
+    let dirty_flags: Vec<bool> = Vec.with_capacity(map.sectors.len())
+    for _i in 0u64..map.sectors.len() {
+        dirty_flags.push(false)
+    }
+
+    Scene {
+        opaque: move opaque,
+        trans: move trans,
+        ror_cap: move ror_cap,
+        sky: move sky,
+        draw_ranges: move draw_ranges,
+        ror_links: move ror_links,
+        sector_stack: move ror.sector_stack,
+        sky_info: move sky_info,
+        sector_chunks: move sector_chunks,
+        stack_count: ror.stack_count,
+        is_up_stack_sec: move ror.is_up_stack_sec,
+        is_low_stack_sec: move ror.is_low_stack_sec,
+        ror_pairs: move ror.pairs,
+        dirty_flags: move dirty_flags,
+        dirty_ranges: Vec.new(),
+    }
+}
+
+pub fn Scene.mark_sector_dirty(mut sc: Scene, sec_idx: u32) {
+    let i = sec_idx.to_u64()
+    if i < sc.dirty_flags.len() {
+        sc.dirty_flags[i] = true
+    }
+}
+
+fn overwrite_span(
+    mut dst: Vec<SceneVertex>,
+    span: SectorPassSpan,
+    src: [SceneVertex],
+    pass: u32,
+    mut dirty_ranges: Vec<(u32, u32, u32)>,
+) -> bool {
+    if src.len() != span.count.to_u64() {
+        return false
+    }
+    if span.count == 0u32 {
+        return true
+    }
+    let start = span.start.to_u64()
+    for i in 0u64..src.len() {
+        dst[start + i] = src[i]
+    }
+    dirty_ranges.push((pass, span.start, span.count))
+    true
+}
+
+pub fn Scene.rebuild_dirty(mut sc: Scene, map: formats.BloodMap, ts: formats.TileSet) -> u32 {
+    let ns = map.sectors.len()
+    if ns != sc.dirty_flags.len() || ns != sc.sector_chunks.len() {
+        return 0u32
+    }
+
+    let to_rebuild: Vec<bool> = Vec.with_capacity(ns)
+    let any_dirty = false
+    for i in 0u64..ns {
+        let d = sc.dirty_flags[i]
+        to_rebuild.push(d)
+        if d {
+            any_dirty = true
+        }
+        sc.dirty_flags[i] = false
+    }
+    if !any_dirty {
+        return 0u32
+    }
+
+    // Also refresh portal neighbors so shared upper/lower walls track moved planes.
+    for si in 0u64..ns {
+        if !to_rebuild[si] {
+            continue
+        }
+        let sec = map.sectors[si]
+        if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+            continue
+        }
+        let w_start = sec.wall_ptr.to_u64()
+        let w_end = w_start + sec.wall_num.to_u64()
+        if w_end > map.walls.len() {
+            continue
+        }
+        for wi in w_start..w_end {
+            let nsec = map.walls[wi].next_sector
+            if nsec >= 0i16 && nsec.to_u64() < ns {
+                to_rebuild[nsec.to_u64()] = true
+            }
+        }
+    }
+
+    let needs_full = false
+    let rebuilt_count: u32 = 0u32
+    let tmp_op: Vec<SceneVertex> = Vec.new()
+    let tmp_tr: Vec<SceneVertex> = Vec.new()
+    let tmp_rc: Vec<SceneVertex> = Vec.new()
+    let tmp_sk: Vec<SceneVertex> = Vec.new()
+
+    for si in 0u64..ns {
+        if !to_rebuild[si] {
+            continue
+        }
+        tmp_op.clear()
+        tmp_tr.clear()
+        tmp_rc.clear()
+        tmp_sk.clear()
+
+        let tris = triangulate_sector(map, si)
+        emit_sector_floor(map, ts, si, tris.view_of(), sc.is_up_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
+        emit_sector_ceil(map, ts, si, tris.view_of(), sc.is_low_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
+        emit_sector_walls(map, ts, si, mut tmp_op, mut tmp_tr)
+
+        let chunk = sc.sector_chunks[si]
+        let ok_op = overwrite_span(mut sc.opaque, chunk.opaque, tmp_op.view_of(), PASS_OPAQUE, mut sc.dirty_ranges)
+        let ok_tr = overwrite_span(mut sc.trans, chunk.trans, tmp_tr.view_of(), PASS_TRANS, mut sc.dirty_ranges)
+        let ok_rc = overwrite_span(mut sc.ror_cap, chunk.ror_cap, tmp_rc.view_of(), PASS_ROR_CAP, mut sc.dirty_ranges)
+        let ok_sk = overwrite_span(mut sc.sky, chunk.sky, tmp_sk.view_of(), PASS_SKY, mut sc.dirty_ranges)
+        if !(ok_op && ok_tr && ok_rc && ok_sk) {
+            needs_full = true
+            break
+        }
+        rebuilt_count = rebuilt_count + 1u32
+    }
+
+    if needs_full {
+        rebuild_all_geometry(
+            map,
+            ts,
+            sc.sector_stack.view_of(),
+            sc.is_up_stack_sec.view_of(),
+            sc.is_low_stack_sec.view_of(),
+            sc.ror_pairs.view_of(),
+            sc.stack_count,
+            mut sc.opaque,
+            mut sc.trans,
+            mut sc.ror_cap,
+            mut sc.sky,
+            mut sc.draw_ranges,
+            mut sc.ror_links,
+            mut sc.sector_chunks,
+        )
+        sc.dirty_ranges.clear()
+        if sc.opaque.len() > 0u64 {
+            sc.dirty_ranges.push((PASS_OPAQUE, 0u32, sc.opaque.len().to_u32()))
+        }
+        if sc.trans.len() > 0u64 {
+            sc.dirty_ranges.push((PASS_TRANS, 0u32, sc.trans.len().to_u32()))
+        }
+        if sc.ror_cap.len() > 0u64 {
+            sc.dirty_ranges.push((PASS_ROR_CAP, 0u32, sc.ror_cap.len().to_u32()))
+        }
+        if sc.sky.len() > 0u64 {
+            sc.dirty_ranges.push((PASS_SKY, 0u32, sc.sky.len().to_u32()))
+        }
+        return ns.to_u32()
+    }
+
+    rebuilt_count
+}
+
+pub fn Scene.take_dirty_ranges(mut sc: Scene) -> Vec<(u32, u32, u32)> {
+    let out: Vec<(u32, u32, u32)> = Vec.with_capacity(sc.dirty_ranges.len())
+    for item in sc.dirty_ranges {
+        out.push(item)
+    }
+    sc.dirty_ranges.clear()
+    out
+}
+
+pub fn Scene.camera_stack(sc: Scene, sect_id: i32) -> i32 {
+    if sect_id < 0i32 || sect_id.to_u64() >= sc.sector_stack.len() {
+        return -1i32
+    }
+    sc.sector_stack[sect_id.to_u64()].to_i32()
+}
+
+pub fn Scene.build_sprites(
+    sc: Scene,
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_id: i32,
+    mut out_verts: Vec<SceneVertex>,
+) -> SpriteCounts {
+    build_sprite_quads(map, ts, sc.sector_stack.view_of(), cam_x, cam_y, cam_z, cam_yaw, stack_id, mut out_verts)
+}

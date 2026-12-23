@@ -1,0 +1,285 @@
+namespace scene
+
+@derive(Copy, Eq)
+struct RorMarker {
+    sec_idx: u64,
+    x: i32,
+    y: i32,
+    snap_z: i32,
+    data1: i32,
+}
+
+@derive(Copy, Eq)
+pub struct RorPair {
+    pub up_sec: u64,
+    pub low_sec: u64,
+    pub offset_gl: [f32; 3],
+    pub up_clip_y: f32,
+    pub low_clip_y: f32,
+}
+
+pub struct RorPartition {
+    pub pairs: Vec<RorPair>,
+    pub sector_stack: Vec<u16>,
+    pub is_up_stack_sec: Vec<bool>,
+    pub is_low_stack_sec: Vec<bool>,
+    pub stack_count: u32,
+}
+
+fn bfs_assign_stack(
+    map: formats.BloodMap,
+    start_sec: u64,
+    stack_id: u16,
+    forbidden: [bool],
+    mut sector_stack: Vec<u16>,
+) -> u64 {
+    if start_sec >= map.sectors.len() || sector_stack[start_sec] != STACK_UNASSIGNED {
+        return 0u64
+    }
+    let queue: Vec<u64> = Vec.new()
+    sector_stack[start_sec] = stack_id
+    queue.push(start_sec)
+    let count: u64 = 1u64
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let s = queue[head]
+        head = head + 1u64
+        let sec = map.sectors[s]
+        if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+            continue
+        }
+        let w_start = sec.wall_ptr.to_u64()
+        let w_end = w_start + sec.wall_num.to_u64()
+        if w_end > map.walls.len() {
+            continue
+        }
+        for wi in w_start..w_end {
+            let ns = map.walls[wi].next_sector
+            if ns < 0i16 {
+                continue
+            }
+            let nsi = ns.to_u64()
+            if nsi >= map.sectors.len() {
+                continue
+            }
+            if sector_stack[nsi] != STACK_UNASSIGNED {
+                continue
+            }
+            if forbidden[nsi] {
+                continue
+            }
+            sector_stack[nsi] = stack_id
+            queue.push(nsi)
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+fn merge_stacks_if_connected(
+    map: formats.BloodMap,
+    pairs: [RorPair],
+    mut sector_stack: Vec<u16>,
+    num_stacks: u32,
+) -> u32 {
+    if num_stacks <= 1u32 || pairs.len() == 0u64 {
+        return num_stacks
+    }
+    let remap: Vec<u16> = Vec.with_capacity(num_stacks.to_u64())
+    for i in 0u32..num_stacks {
+        remap.push(i.to_u16())
+    }
+
+    for p in pairs {
+        let sa = sector_stack[p.up_sec]
+        let sb = sector_stack[p.low_sec]
+        if sa == STACK_UNASSIGNED || sb == STACK_UNASSIGNED || sa == sb {
+            continue
+        }
+        // Merge if a non-marker side portal directly links stack sa and stack sb.
+        let linked_by_side = false
+        for si in 0u64..map.sectors.len() {
+            let ss = sector_stack[si]
+            if ss != sa && ss != sb {
+                continue
+            }
+            let sec = map.sectors[si]
+            if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+                continue
+            }
+            let w_start = sec.wall_ptr.to_u64()
+            let w_end = w_start + sec.wall_num.to_u64()
+            if w_end > map.walls.len() {
+                continue
+            }
+            for wi in w_start..w_end {
+                let ns = map.walls[wi].next_sector
+                if ns < 0i16 {
+                    continue
+                }
+                let nsi = ns.to_u64()
+                if nsi >= map.sectors.len() {
+                    continue
+                }
+                let nss = sector_stack[nsi]
+                if (ss == sa && nss == sb) || (ss == sb && nss == sa) {
+                    linked_by_side = true
+                    break
+                }
+            }
+            if linked_by_side {
+                break
+            }
+        }
+        if linked_by_side {
+            let ra = remap[sa.to_u64()]
+            let rb = remap[sb.to_u64()]
+            let keep = if ra < rb { ra } else { rb }
+            let drop = if ra < rb { rb } else { ra }
+            for i in 0u64..remap.len() {
+                if remap[i] == drop {
+                    remap[i] = keep
+                }
+            }
+        }
+    }
+
+    let compact: Vec<u16> = Vec.with_capacity(num_stacks.to_u64())
+    for _i in 0u32..num_stacks {
+        compact.push(STACK_UNASSIGNED)
+    }
+    let out_count: u32 = 0u32
+    for si in 0u64..sector_stack.len() {
+        let old = sector_stack[si]
+        if old == STACK_UNASSIGNED {
+            continue
+        }
+        let root = remap[old.to_u64()].to_u64()
+        if compact[root] == STACK_UNASSIGNED {
+            compact[root] = out_count.to_u16()
+            out_count = out_count + 1u32
+        }
+        sector_stack[si] = compact[root]
+    }
+    out_count
+}
+
+pub fn build_ror_partition(map: formats.BloodMap) -> RorPartition {
+    let ns = map.sectors.len()
+    let is_up_stack_sec: Vec<bool> = Vec.with_capacity(ns)
+    let is_low_stack_sec: Vec<bool> = Vec.with_capacity(ns)
+    let sector_stack: Vec<u16> = Vec.with_capacity(ns)
+    for _i in 0u64..ns {
+        is_up_stack_sec.push(false)
+        is_low_stack_sec.push(false)
+        sector_stack.push(STACK_UNASSIGNED)
+    }
+
+    let ups: Vec<RorMarker> = Vec.new()
+    let lows: Vec<RorMarker> = Vec.new()
+
+    for sp in map.sprites {
+        if sp.lotag != MARKER_UP_STACK && sp.lotag != MARKER_LOW_STACK {
+            continue
+        }
+        if sp.sectnum < 0i16 {
+            continue
+        }
+        let si = sp.sectnum.to_u64()
+        if si >= ns {
+            continue
+        }
+        // pkg/formats/map.blood reserves x_sprites[0] as a sentinel; valid indices are > 0.
+        if sp.extra <= 0i16 {
+            continue
+        }
+        let xi = sp.extra.to_u64()
+        if xi >= map.x_sprites.len() {
+            continue
+        }
+        let data1 = map.x_sprites[xi].data1
+        if sp.lotag == MARKER_UP_STACK {
+            let sz = get_floor_z_of_slope(map, si, sp.x, sp.y)
+            ups.push(RorMarker { sec_idx: si, x: sp.x, y: sp.y, snap_z: sz, data1: data1 })
+            is_up_stack_sec[si] = true
+        } else {
+            let sz = get_ceil_z_of_slope(map, si, sp.x, sp.y)
+            lows.push(RorMarker { sec_idx: si, x: sp.x, y: sp.y, snap_z: sz, data1: data1 })
+            is_low_stack_sec[si] = true
+        }
+    }
+
+    let pairs: Vec<RorPair> = Vec.new()
+    let low_used: Vec<bool> = Vec.with_capacity(lows.len())
+    for _i in 0u64..lows.len() {
+        low_used.push(false)
+    }
+
+    for up in ups {
+        for li in 0u64..lows.len() {
+            if low_used[li] {
+                continue
+            }
+            let low = lows[li]
+            if low.data1 == up.data1 {
+                low_used[li] = true
+                let dx = (up.x - low.x).to_f32()
+                let dy = (up.y - low.y).to_f32()
+                let dz = (up.snap_z - low.snap_z).to_f32()
+                pairs.push(RorPair {
+                    up_sec: up.sec_idx,
+                    low_sec: low.sec_idx,
+                    offset_gl: build_to_gl(dx, dy, dz),
+                    up_clip_y: -up.snap_z.to_f32() * Z_SCALE,
+                    low_clip_y: -low.snap_z.to_f32() * Z_SCALE,
+                })
+                break
+            }
+        }
+    }
+
+    let next_stack: u32 = 0u32
+    for p in pairs {
+        if sector_stack[p.up_sec] == STACK_UNASSIGNED {
+            let added = bfs_assign_stack(map, p.up_sec, next_stack.to_u16(), is_low_stack_sec.view_of(), mut sector_stack)
+            if added > 0u64 {
+                next_stack = next_stack + 1u32
+            }
+        }
+        if sector_stack[p.low_sec] == STACK_UNASSIGNED {
+            let added = bfs_assign_stack(map, p.low_sec, next_stack.to_u16(), is_up_stack_sec.view_of(), mut sector_stack)
+            if added > 0u64 {
+                next_stack = next_stack + 1u32
+            }
+        }
+    }
+
+    let no_forbidden: Vec<bool> = Vec.with_capacity(ns)
+    for _i in 0u64..ns {
+        no_forbidden.push(false)
+    }
+    let has_base = false
+    for si in 0u64..ns {
+        if sector_stack[si] == STACK_UNASSIGNED {
+            let base_id = next_stack.to_u16()
+            let _c = bfs_assign_stack(map, si, base_id, no_forbidden.view_of(), mut sector_stack)
+            has_base = true
+        }
+    }
+    if has_base {
+        next_stack = next_stack + 1u32
+    }
+    if next_stack == 0u32 && ns > 0u64 {
+        next_stack = 1u32
+    }
+
+    let final_stack_count = merge_stacks_if_connected(map, pairs.view_of(), mut sector_stack, next_stack)
+
+    RorPartition {
+        pairs: move pairs,
+        sector_stack: move sector_stack,
+        is_up_stack_sec: move is_up_stack_sec,
+        is_low_stack_sec: move is_low_stack_sec,
+        stack_count: final_stack_count,
+    }
+}
