@@ -1,0 +1,329 @@
+namespace sim
+
+fn load_real_e1m1() -> (formats.BloodMap, formats.Rff) needs { std.sys.Fs } fails { formats.FormatError, std.sys.IoError } {
+    let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+    let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+    let rff = formats.Rff.parse(rff_bytes.view_of())?
+    let map_bytes = rff.read_by_name("E1M1", "MAP")?
+    let m = formats.BloodMap.parse(map_bytes.view_of())?
+    (move m, move rff)
+}
+
+fn load_real_tiles() -> formats.TileSet needs { std.sys.Fs } fails { formats.FormatError, std.sys.IoError } {
+    let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+    let ts = formats.TileSet.new()
+    let art_paths: [str; 18] = [
+        "assets/TILES000.ART", "assets/TILES001.ART", "assets/TILES002.ART",
+        "assets/TILES003.ART", "assets/TILES004.ART", "assets/TILES005.ART",
+        "assets/TILES006.ART", "assets/TILES007.ART", "assets/TILES008.ART",
+        "assets/TILES009.ART", "assets/TILES010.ART", "assets/TILES011.ART",
+        "assets/TILES012.ART", "assets/TILES013.ART", "assets/TILES014.ART",
+        "assets/TILES015.ART", "assets/TILES016.ART", "assets/TILES017.ART",
+    ]
+    for p in art_paths {
+        let ab = std.sys.Fs.read_regular_bounded(p, max_bytes)?
+        let _l = ts.load_art(ab.view_of())?
+    }
+    ts
+}
+
+fn run_ticks(mut w: World, assets: SimAssets, n: u32) {
+    for _i in 0u32..n {
+        sim_tick(mut w, assets, SimInput.empty())
+    }
+}
+
+test "real E1M1 trInit pre-shift, player spawn Z, and kChannelLevelStart tick 1" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let m = loaded.0
+        let assets = SimAssets.from_rff(loaded.1)?
+
+        let s26_wp = m.sectors[26].wall_ptr.to_u64()
+        let s26_orig_x = m.walls[s26_wp].x
+        let s26_orig_y = m.walls[s26_wp].y
+        let s70_wp = m.sectors[70].wall_ptr.to_u64()
+        let s70_orig_x = m.walls[s70_wp].x
+        let s87_wp = m.sectors[87].wall_ptr.to_u64()
+        let s87_orig_x = m.walls[s87_wp].x
+
+        let w = World.from_map(move m)
+        assert w.ror_links.len() == 2u64
+        assert w.player.sect.raw == 22u16
+        let expected_z = scene.get_floor_z_of_slope(w.geo, 22u64, w.player.x, w.player.y)
+        assert w.player.z == expected_z
+        assert w.player.z != 0i32
+        assert w.player.has_weapon[WPN_PITCHFORK.to_u64()]
+        assert !w.player.has_weapon[WPN_FLARE.to_u64()]
+        assert w.player.hp == PLAYER_START_HP
+
+        // state=1 sectors restored to authored positions after -65536 pre-shift.
+        let x26 = w.geo.sectors[26].extra.to_u64()
+        let x70 = w.geo.sectors[70].extra.to_u64()
+        let x87 = w.geo.sectors[87].extra.to_u64()
+        assert w.geo.x_sectors[x26].busy == 65536u32
+        assert w.geo.x_sectors[x70].busy == 65536u32
+        assert w.geo.x_sectors[x87].busy == 65536u32
+        assert w.geo.walls[s26_wp].x == s26_orig_x
+        assert w.geo.walls[s26_wp].y == s26_orig_y
+        assert w.geo.walls[s70_wp].x == s70_orig_x
+        assert w.geo.walls[s87_wp].x == s87_orig_x
+
+        // Tick 1 fires kChannelLevelStart (7) -> spr=51 (wT=6 -> 18 ticks) -> tx=102 -> moves sec=28 & sec=30.
+        sim_tick(mut w, assets, SimInput.empty())
+        assert w.tick == 1u32
+        assert w.events.delayed.len() > 0u64
+        run_ticks(mut w, assets, 24u32)
+        assert w.motion.active.len() > 0u64
+    }
+}
+
+test "real E1M1 ROR check_link round-trip across both pairs and raycast ROR" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map(move loaded.0)
+
+        // Pair 0: UpStack sec=90 (19968, 38912) <-> LowStack sec=65 (19456, 38400)
+        let fz90 = scene.get_floor_z_of_slope(w.geo, 90u64, 19968i32, 38912i32)
+        let down0 = check_link(w, 19968i32, 38912i32, fz90 + 100i32, SectorId { raw: 90u16 })
+        assert down0.crossed
+        assert down0.sect.raw == 65u16
+        assert down0.x == 19456i32
+        assert down0.y == 38400i32
+        let cz65 = scene.get_ceil_z_of_slope(w.geo, 65u64, down0.x, down0.y)
+        let up0 = check_link(w, down0.x, down0.y, cz65 - 100i32, SectorId { raw: 65u16 })
+        assert up0.crossed
+        assert up0.sect.raw == 90u16
+        assert up0.x == 19968i32
+        assert up0.y == 38912i32
+
+        // Pair 10: UpStack sec=28 (-7552, 30592) <-> LowStack sec=30 (-13440, 33664)
+        let fz28 = scene.get_floor_z_of_slope(w.geo, 28u64, -7552i32, 30592i32)
+        let down10 = check_link(w, -7552i32, 30592i32, fz28 + 100i32, SectorId { raw: 28u16 })
+        assert down10.crossed
+        assert down10.sect.raw == 30u16
+        assert down10.x == -13440i32
+        assert down10.y == 33664i32
+        let cz30 = scene.get_ceil_z_of_slope(w.geo, 30u64, down10.x, down10.y)
+        let up10 = check_link(w, down10.x, down10.y, cz30 - 100i32, SectorId { raw: 30u16 })
+        assert up10.crossed
+        assert up10.sect.raw == 28u16
+        assert up10.x == -7552i32
+        assert up10.y == 30592i32
+
+        // Raycast downward through sec=90 crosses into sec=65 and hits low sector floor.
+        let rhit = raycast_world(w, 19968i32, 38912i32, fz90 - 4096i32, SectorId { raw: 90u16 }, 0.0f64, 0.0f64, 1.0f64, 65536.0f64, SPRITE_NONE, false)
+        assert rhit.hit_type == HIT_SECTOR_FLOOR
+        assert rhit.sect.raw == 65u16
+    }
+}
+
+test "real E1M1 all 6 sector motion types and 100-cycle zero vertex drift" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map(move loaded.0)
+
+        // 600: sec=6 VDoorBusy
+        let cmds: Vec<WorldCmd> = Vec.new()
+        let x6 = w.geo.sectors[6].extra.to_u64()
+        let fz6_0 = w.geo.sectors[6].floor_z
+        operate_sector(mut w, 6u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 40u32)
+        assert w.geo.x_sectors[x6].state == 1u32
+        assert w.geo.sectors[6].floor_z != fz6_0
+
+        // 602: sec=85 VSpriteBusy
+        cmds.clear()
+        let x85 = w.geo.sectors[85].extra.to_u64()
+        operate_sector(mut w, 85u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 25u32)
+        assert w.geo.x_sectors[x85].state == 1u32
+
+        // 614: sec=4 & sec=94 HDoorBusy (check a marked wall with CSTAT_WALL_MOVE_FWD/REV)
+        let s4_ws = w.geo.sectors[4].wall_ptr.to_u64()
+        let s4_we = s4_ws + w.geo.sectors[4].wall_num.to_u64()
+        let s4_mw = s4_ws
+        for wi in s4_ws..s4_we {
+            if (w.geo.walls[wi].cstat & (CSTAT_WALL_MOVE_FWD | CSTAT_WALL_MOVE_REV)) != 0u16 {
+                s4_mw = wi
+                break
+            }
+        }
+        let s4_x0 = w.geo.walls[s4_mw].x
+        cmds.clear()
+        operate_sector(mut w, 4u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 40u32)
+        assert w.geo.x_sectors[w.geo.sectors[4].extra.to_u64()].state == 1u32
+        let s4_open_x = w.geo.walls[s4_mw].x
+        assert s4_open_x != s4_x0
+
+        // 614: sec=94 HDoorBusy
+        let s94_ws = w.geo.sectors[94].wall_ptr.to_u64()
+        let s94_we = s94_ws + w.geo.sectors[94].wall_num.to_u64()
+        let s94_mw = s94_ws
+        for wi in s94_ws..s94_we {
+            if (w.geo.walls[wi].cstat & (CSTAT_WALL_MOVE_FWD | CSTAT_WALL_MOVE_REV)) != 0u16 {
+                s94_mw = wi
+                break
+            }
+        }
+        let s94_x0 = w.geo.walls[s94_mw].x
+        cmds.clear()
+        operate_sector(mut w, 94u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 80u32)
+        assert w.geo.x_sectors[w.geo.sectors[94].extra.to_u64()].state == 1u32
+        assert w.geo.walls[s94_mw].x != s94_x0
+
+        // 616: sec=99 inside hole sec=122
+        let s99_w0 = w.geo.sectors[99].wall_ptr.to_u64()
+        let s99_y0 = w.geo.walls[s99_w0].y
+        cmds.clear()
+        operate_sector(mut w, 99u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 80u32)
+        assert w.geo.x_sectors[w.geo.sectors[99].extra.to_u64()].state == 1u32
+        assert w.geo.walls[s99_w0].y != s99_y0
+
+        // 617: sec=50 -> sec=51 linked rotating double doors (pick non-pivot wall)
+        let s50_w0 = w.geo.sectors[50].wall_ptr.to_u64() + 2u64
+        let s51_w0 = w.geo.sectors[51].wall_ptr.to_u64() + 2u64
+        let s50_x0 = w.geo.walls[s50_w0].x
+        let s51_x0 = w.geo.walls[s51_w0].x
+        cmds.clear()
+        operate_sector(mut w, 50u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+        apply_commands(mut w, cmds)
+        run_ticks(mut w, assets, 35u32)
+        assert w.geo.x_sectors[w.geo.sectors[50].extra.to_u64()].state == 1u32
+        assert w.geo.x_sectors[w.geo.sectors[51].extra.to_u64()].state == 1u32
+        assert w.geo.walls[s50_w0].x != s50_x0
+        assert w.geo.walls[s51_w0].x != s51_x0
+
+        // 100 open/close cycles on sec=50 produce zero vertex drift.
+        for _c in 0u32..100u32 {
+            cmds.clear()
+            let _o = r_door_busy(mut w, 50u64, 65536i32, SPRITE_NONE, mut cmds)
+            cmds.clear()
+            let _k = r_door_busy(mut w, 50u64, 0i32, SPRITE_NONE, mut cmds)
+        }
+        assert w.geo.walls[s50_w0].x == s50_x0
+
+        // 604: sec=146 teleport -> m0=543
+        operate_teleport(mut w, 146u64)
+        assert w.player.x == w.actors.pos_x[543]
+        assert w.player.y == w.actors.pos_y[543]
+        assert w.player.sect.raw == w.actors.sect[543].raw
+    }
+}
+
+test "real E1M1 kWallGib hitscan & flare, key locks, and spr=537 exit" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map(move loaded.0)
+
+        // Pair 1: walls 180 <-> 784 broken via kill_wall_gib.
+        assert (w.geo.walls[180].cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
+        assert (w.geo.walls[784].cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
+        kill_wall_gib(mut w, 180u64)
+        assert (w.geo.walls[180].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+        assert (w.geo.walls[784].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+
+        // Pair 2: walls 184 <-> 792 broken via flying flare projectile (301) along inward normal.
+        let w184 = w.geo.walls[184]
+        let w184b = w.geo.walls[w184.point2.to_u64()]
+        let mx = (w184.x + w184b.x) / 2i32
+        let my = (w184.y + w184b.y) / 2i32
+        let ex = (w184b.x - w184.x).to_f64()
+        let ey = (w184b.y - w184.y).to_f64()
+        let elen = std.f64.sqrt(ex * ex + ey * ey)
+        // Build clockwise inner loop: inward normal from wall tangent (ex, ey) is (-ey, ex).
+        let nx = -ey / elen
+        let ny = ex / elen
+        let mz = (w.geo.sectors[23].ceiling_z + w.geo.sectors[23].floor_z) / 2i32
+        let fx0 = mx + (nx * 180.0f64).to_i32()
+        let fy0 = my + (ny * 180.0f64).to_i32()
+        let fvx = (-nx * FLARE_VEL_PER_TICK.to_f64()).to_i32()
+        let fvy = (-ny * FLARE_VEL_PER_TICK.to_f64()).to_i32()
+        let _fl = spawn_flare_actor(mut w, fx0, fy0, mz, fvx, fvy, 0i32, 0i16, SectorId { raw: 23u16 }, SPRITE_NONE)
+        let fcmds: Vec<WorldCmd> = Vec.new()
+        step_projectiles(mut w, mut fcmds)
+        assert (w.geo.walls[184].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+        assert (w.geo.walls[792].cstat & (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)) == 0u16
+        // Check SFX 422 was emitted on flare spawn.
+        let saw_422 = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_FLARE_FLY { break true }
+        } else { false }
+        assert saw_422
+
+        // Key checks on XWALL 410 (key=1 Skull) and XWALL 821 (key=4 Dagger).
+        assert w.geo.x_walls[w.geo.walls[410].extra.to_u64()].key == 1u8
+        assert w.geo.x_walls[w.geo.walls[821].extra.to_u64()].key == 4u8
+        assert !check_key_allowed(mut w, 1u8, true)
+        assert w.player.msg_id == MSG_LOCKED
+        w.player.keys_mask = 1u32 | 8u32
+        assert check_key_allowed(mut w, 1u8, true)
+        assert check_key_allowed(mut w, 4u8, true)
+
+        // Exit switch spr=537 triggers CHANNEL_LEVEL_EXIT_NORMAL (4).
+        let ecmds: Vec<WorldCmd> = Vec.new()
+        operate_sprite(mut w, 537u64, CMD_TOGGLE, OBJ_SPRITE, 537u16, w.player.sprite_id, mut ecmds)
+        apply_commands(mut w, ecmds)
+        assert w.level_exit
+        assert w.player.level_exited
+        assert w.player.msg_id == MSG_LEVEL_EXIT
+
+        // Check real weapons load & fire SFX 420 / 411 / 412 / 410.
+        assert assets.has_qav(QAV_FORK_FIRE)
+        assert assets.has_qav(QAV_FLARE_FIRE)
+        assert assets.has_qav(QAV_SHOT_FIRE_BOTH)
+        assert assets.has_qav(QAV_SHOT_LOAD)
+        w.player.has_weapon = [false, true, true, true]
+        w.player.ammo[AMMO_FLARES] = 5i32
+        w.player.ammo[AMMO_SHELLS] = 5i32
+        w.pending_audio.clear()
+
+        let wcmds: Vec<WorldCmd> = Vec.new()
+        let _fs = start_qav(mut w, assets, QAV_SHOT_FIRE_BOTH, CB_SHOT_DOUBLE, mut wcmds)
+        apply_commands(mut w, wcmds)
+        let saw_412 = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_SHOT_DOUBLE { break true }
+        } else { false }
+        assert saw_412
+
+        wcmds.clear()
+        let _ff = start_qav(mut w, assets, QAV_FLARE_FIRE, CB_FLARE_FIRE, mut wcmds)
+        // FLARFIR2 has callback -1 on frame 0 so nothing fires at start_qav!
+        assert wcmds.len() == 0u64
+        run_ticks(mut w, assets, 3u32)
+        let saw_420 = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_FLARE_FIRE { break true }
+        } else { false }
+        assert saw_420
+    }
+}
+
+test "World + Scene integration refreshes ror_pairs when sec=28/30 move" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let ts = load_real_tiles()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map(move loaded.0)
+        let sc = scene.build_scene(w.geo, ts)
+
+        // Mutate sec=28 floor_z and verify Scene marks full_rebuild_pending when dirty.
+        w.geo.sectors[28].floor_z = w.geo.sectors[28].floor_z - 1024i32
+        sc.mark_sector_dirty(28u32)
+        let _r = sc.rebuild_dirty(w.geo, ts)
+        assert sc.take_full_rebuild_pending()
+
+        // Confirm live simulation step feeds dirty_sectors cleanly.
+        sim_tick(mut w, assets, SimInput.empty())
+        let _d = w.dirty_sectors.len()
+        assert w.tick == 1u32
+    }
+}

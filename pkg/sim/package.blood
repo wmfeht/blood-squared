@@ -1,0 +1,9 @@
+Package {
+    name: "sim"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "formats", caps: [] },
+        Dep { name: "scene", caps: [] },
+    ]
+}

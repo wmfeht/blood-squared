@@ -1,0 +1,150 @@
+namespace sim
+
+test "wall slide uses 3 iterations and keeps player inside sector" {
+    let w = make_box_world(-16384i32, 0i32)
+    // Push diagonally into east wall (x = 2048, radius = 192 -> max x ~ 1856).
+    let cm = clip_move(w, 1800i32, 512i32, 0i32, 200i32, 150i32, SectorId { raw: 0u16 }, PLAYER_RADIUS, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert cm.hit_type == HIT_WALL
+    assert cm.x <= 1857i32
+    assert cm.y > 512i32
+
+    // Missile max_iters = 1 hits without multi-iteration sliding.
+    let cm_m = clip_move(w, 1850i32, 512i32, 0i32, 200i32, 100i32, SectorId { raw: 0u16 }, 32i32, 0i32, 512i32, 1u32, SPRITE_NONE)
+    assert cm_m.hit_type == HIT_WALL
+}
+
+test "acute corner snag guard prevents oscillation or tunneling" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 3i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2000i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2000i32, 1200i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    let cm = clip_move(w, 1500i32, 400i32, 0i32, 1000i32, -200i32, SectorId { raw: 0u16 }, 192i32, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert cm.hit_type == HIT_WALL
+    assert cm.x <= 1810i32
+    assert cm.y >= 190i32
+}
+
+test "step_up allows <= 4096 and blocks > 4096" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
+    secs.push(make_empty_sector(4i16, 4i16, -32768i32, -4096i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, 7i16, 1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    walls.push(make_empty_wall(1024i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 4i16, 1i16, 0i16, 0u16))
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+    let ok = clip_move(w, 900i32, 512i32, 0i32, 200i32, 0i32, SectorId { raw: 0u16 }, 192i32, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert ok.hit_type == HIT_NONE
+
+    w.geo.sectors[1].floor_z = -4097i32
+    let blocked = clip_move(w, 900i32, 512i32, 0i32, 200i32, 0i32, SectorId { raw: 0u16 }, 192i32, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert blocked.hit_type == HIT_WALL
+}
+
+test "pushmove squeeze triggers crush damage and VDoorBusy bounces both directions" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    let s0 = make_empty_sector(0i16, 4i16, -16384i32, 0i32)
+    s0.lotag = SECTOR_Z_MOTION
+    s0.extra = 1i16
+    secs.push(s0)
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let d1 = formats.empty_xsector()
+    d1.off_ceil_z = -16384i32
+    d1.on_ceil_z = 0i32
+    d1.off_floor_z = 0i32
+    d1.on_floor_z = 0i32
+    d1.busy_time_a = 10u16
+    d1.busy_time_b = 10u16
+    d1.busy_wave_a = 1u8
+    d1.busy_wave_b = 1u8
+    d1.crush = true
+    d1.interruptable = true
+    xs.push(d1)
+
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    // Direction 1: a2 > busy (closing towards on_ceil_z = 0).
+    let cmds1: Vec<WorldCmd> = Vec.new()
+    w.geo.x_sectors[1].busy = 10000u32
+    let _s1 = v_door_busy(mut w, 0u64, 30000i32, SPRITE_NONE, mut cmds1)
+    assert cmds1.len() >= 1u64
+    assert w.geo.x_sectors[1].busy.to_i32() < 30000i32
+
+    // Direction 2: a2 < busy (reverse closing: off_ceil_z > on_ceil_z).
+    w.geo.x_sectors[1].off_ceil_z = 0i32
+    w.geo.x_sectors[1].on_ceil_z = -16384i32
+    w.geo.x_sectors[1].busy = 55000u32
+    let cmds2: Vec<WorldCmd> = Vec.new()
+    let _s2 = v_door_busy(mut w, 0u64, 35000i32, SPRITE_NONE, mut cmds2)
+    assert cmds2.len() >= 1u64
+    assert w.geo.x_sectors[1].busy.to_i32() > 35000i32
+
+    // pushmove squeeze check directly when ceiling drops below player height.
+    w.geo.sectors[0].ceiling_z = -1000i32
+    let sq = pushmove_check(w, w.player.x, w.player.y, w.player.z, w.player.sect, PLAYER_RADIUS, PLAYER_HEIGHT_STAND)
+    assert !sq.ok
+}
+
+test "get_wave_value endpoints and rotate_point 100 cycles zero drift" {
+    assert get_wave_value(0i32, 0u8) == 0i32
+    assert get_wave_value(65536i32, 0u8) == 65536i32
+    assert get_wave_value(32768i32, 1u8) == 32768i32
+    assert get_wave_value(0i32, 2u8) == 0i32
+    assert get_wave_value(65536i32, 2u8) == 65536i32
+    assert get_wave_value(0i32, 3u8) == 0i32
+    assert get_wave_value(65536i32, 3u8) == 65536i32
+
+    // Computing from base point each cycle guarantees zero drift after 100 cycles.
+    let bx = 1234i32
+    let by = -567i32
+    let ox = 100i32
+    let oy = 200i32
+    let lx = bx
+    let ly = by
+    for _c in 0u32..100u32 {
+        let p_open = rotate_point(bx, by, 512i32, ox, oy)
+        let _x = p_open.0
+        let p_close = rotate_point(bx, by, 0i32, ox, oy)
+        lx = p_close.0
+        ly = p_close.1
+    }
+    assert lx == bx
+    assert ly == by
+}

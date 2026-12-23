@@ -1,0 +1,980 @@
+namespace sim
+
+pub const BUSY_KIND_VDOOR: u8 = 0u8
+pub const BUSY_KIND_VSPRITE: u8 = 1u8
+pub const BUSY_KIND_HDOOR: u8 = 2u8
+pub const BUSY_KIND_RDOOR: u8 = 3u8
+
+pub fn clip_range_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+pub fn clip_low_i32(v: i32, lo: i32) -> i32 {
+    if v < lo { lo } else { v }
+}
+
+pub fn abs_i32(v: i32) -> i32 {
+    if v < 0i32 { -v } else { v }
+}
+
+pub fn cos_build(ang: i32) -> i32 {
+    let a = ang & 2047i32
+    if a == 0i32 {
+        return 1073741824i32
+    }
+    if a == 512i32 || a == 1536i32 {
+        return 0i32
+    }
+    if a == 1024i32 {
+        return -1073741824i32
+    }
+    let rad = (a.to_f64() * 6.283185307179586f64) / 2048.0f64
+    let v = std.f64.cos(rad) * 1073741824.0f64
+    if v >= 0.0f64 {
+        std.f64.floor(v + 0.5f64).to_i32()
+    } else {
+        std.f64.ceil(v - 0.5f64).to_i32()
+    }
+}
+
+pub fn sin_build(ang: i32) -> i32 {
+    cos_build(ang - 512i32)
+}
+
+@overflow(wrap)
+pub fn dmulscale30r(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64() + c.to_i64() * d.to_i64() + 536870912i64
+    (prod >> 30i64).to_i32()
+}
+
+@overflow(wrap)
+pub fn mulscale16(a: i32, b: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64()
+    (prod >> 16i64).to_i32()
+}
+
+pub fn interpolate_i32(a: i32, b: i32, c: i32) -> i32 {
+    a + mulscale16(b - a, c)
+}
+
+/// Mirrors NBlood trig.cpp:47-53.
+pub fn rotate_point(x: i32, y: i32, ang: i32, ox: i32, oy: i32) -> (i32, i32) {
+    let dx = x - ox
+    let dy = y - oy
+    let c = cos_build(ang)
+    let s = sin_build(ang)
+    let nx = ox + dmulscale30r(dx, c, -dy, s)
+    let ny = oy + dmulscale30r(dx, s, dy, c)
+    (nx, ny)
+}
+
+/// Mirrors NBlood triggers.cpp:69-83.
+pub fn get_wave_value(phase: i32, wave_type: u8) -> i32 {
+    let p = clip_range_i32(phase, 0i32, 65536i32)
+    if wave_type == 0u8 {
+        0x8000i32 - (cos_build((p << 10i32) >> 16i32) >> 15i32)
+    } else if wave_type == 1u8 {
+        p
+    } else if wave_type == 2u8 {
+        0x10000i32 - (cos_build((p << 9i32) >> 16i32) >> 14i32)
+    } else if wave_type == 3u8 {
+        sin_build((p << 9i32) >> 16i32) >> 14i32
+    } else {
+        p
+    }
+}
+
+fn find_last_wall(walls: [formats.Wall], n_wall: i32) -> i32 {
+    if n_wall < 0i32 || n_wall.to_u64() >= walls.len() {
+        return -1i32
+    }
+    let start = n_wall
+    let cur = walls[n_wall.to_u64()].point2.to_i32()
+    let steps: u64 = 0u64
+    let limit = walls.len()
+    while cur >= 0i32 && cur.to_u64() < limit && steps < limit {
+        let nxt = walls[cur.to_u64()].point2.to_i32()
+        if nxt == start {
+            return cur
+        }
+        cur = nxt
+        steps = steps + 1u64
+    }
+    -1i32
+}
+
+fn push_unique_u16(mut group: Vec<u16>, val: u16) {
+    for g in group {
+        if g == val {
+            return
+        }
+    }
+    group.push(val)
+}
+
+/// Builds vertex groups using DragPoint's nextwall/point2/lastwall ring walk (triggers.cpp:817-854).
+pub fn build_vertex_groups(geo: formats.BloodMap) -> Vec<Vec<u16>> {
+    let nw = geo.walls.len()
+    let walls = geo.walls.view_of()
+    let groups: Vec<Vec<u16>> = Vec.with_capacity(nw)
+    for wi in 0u64..nw {
+        let g: Vec<u16> = Vec.new()
+        let start = wi.to_i32()
+        push_unique_u16(mut g, wi.to_u16())
+
+        let vb = start
+        let steps = nw
+        let closed = false
+        while steps > 0u64 {
+            let nextw = walls[vb.to_u64()].next_wall.to_i32()
+            if nextw >= 0i32 && nextw.to_u64() < nw {
+                let p2 = walls[nextw.to_u64()].point2.to_i32()
+                if p2 < 0i32 || p2.to_u64() >= nw {
+                    break
+                }
+                vb = p2
+                push_unique_u16(mut g, vb.to_u16())
+                if vb == start {
+                    closed = true
+                    break
+                }
+            } else {
+                break
+            }
+            steps = steps - 1u64
+        }
+
+        if !closed {
+            let vb2 = start
+            let steps2 = nw
+            while steps2 > 0u64 {
+                let lw = find_last_wall(walls, vb2)
+                if lw < 0i32 || lw.to_u64() >= nw {
+                    break
+                }
+                let nw2 = walls[lw.to_u64()].next_wall.to_i32()
+                if nw2 >= 0i32 && nw2.to_u64() < nw {
+                    vb2 = nw2
+                    push_unique_u16(mut g, vb2.to_u16())
+                    if vb2 == start {
+                        break
+                    }
+                } else {
+                    break
+                }
+                steps2 = steps2 - 1u64
+            }
+        }
+        groups.push(move g)
+    }
+    groups
+}
+
+pub fn build_wall_to_sec(geo: formats.BloodMap) -> Vec<u16> {
+    let nw = geo.walls.len()
+    let out: Vec<u16> = Vec.with_capacity(nw)
+    for _i in 0u64..nw {
+        out.push(0xFFFFu16)
+    }
+    for si in 0u64..geo.sectors.len() {
+        let sec = geo.sectors[si]
+        if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+            continue
+        }
+        let ws = sec.wall_ptr.to_u64()
+        let we = ws + sec.wall_num.to_u64()
+        if we > nw {
+            continue
+        }
+        for wi in ws..we {
+            out[wi] = si.to_u16()
+        }
+    }
+    out
+}
+
+fn mark_dirty_unique(mut dirty: Vec<u32>, sec_idx: u32) {
+    for d in dirty {
+        if d == sec_idx {
+            return
+        }
+    }
+    dirty.push(sec_idx)
+}
+
+pub fn mark_sector_and_neighbors_dirty(geo: formats.BloodMap, mut dirty: Vec<u32>, sec_idx: u64) {
+    if sec_idx >= geo.sectors.len() {
+        return
+    }
+    mark_dirty_unique(mut dirty, sec_idx.to_u32())
+    let sec = geo.sectors[sec_idx]
+    if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+        return
+    }
+    let ws = sec.wall_ptr.to_u64()
+    let we = ws + sec.wall_num.to_u64()
+    if we > geo.walls.len() {
+        return
+    }
+    for wi in ws..we {
+        let ns = geo.walls[wi].next_sector
+        if ns >= 0i16 && ns.to_u64() < geo.sectors.len() {
+            mark_dirty_unique(mut dirty, ns.to_u32())
+        }
+    }
+}
+
+fn drag_point(
+    mut geo: formats.BloodMap,
+    motion: SectorMotion,
+    mut dirty: Vec<u32>,
+    n_wall: u64,
+    x: i32,
+    y: i32,
+) {
+    if n_wall >= geo.walls.len() || n_wall >= motion.vertex_groups.len() {
+        return
+    }
+    let n = motion.vertex_groups[n_wall].len()
+    for gi in 0u64..n {
+        let wi = motion.vertex_groups[n_wall][gi].to_u64()
+        if wi < geo.walls.len() {
+            geo.walls[wi].x = x
+            geo.walls[wi].y = y
+            if wi < motion.wall_to_sec.len() {
+                let owner_sec = motion.wall_to_sec[wi]
+                if owner_sec != 0xFFFFu16 {
+                    mark_sector_and_neighbors_dirty(geo, mut dirty, owner_sec.to_u64())
+                }
+            }
+        }
+    }
+}
+
+fn snapshot_base_wall_sect(geo: formats.BloodMap, mut motion: SectorMotion, sec_idx: u64) {
+    let sec = geo.sectors[sec_idx]
+    if sec.wall_ptr < 0i16 || sec.wall_num <= 0i16 {
+        return
+    }
+    let ws = sec.wall_ptr.to_u64()
+    let we = ws + sec.wall_num.to_u64()
+    if we > geo.walls.len() {
+        return
+    }
+    for wi in ws..we {
+        motion.base_wall_x[wi] = geo.walls[wi].x
+        motion.base_wall_y[wi] = geo.walls[wi].y
+    }
+}
+
+fn snapshot_base_sprite_sect(actors: ActorStore, mut motion: SectorMotion, sec_idx: u64) {
+    let target = sec_idx.to_u16()
+    let n = actors.len()
+    for i in 0u64..n {
+        if !actors.alive[i] {
+            continue
+        }
+        if actors.sect[i].raw == target && i < motion.base_sprite_x.len() {
+            motion.base_sprite_x[i] = actors.pos_x[i]
+            motion.base_sprite_y[i] = actors.pos_y[i]
+            motion.base_sprite_z[i] = actors.pos_z[i]
+        }
+    }
+}
+
+pub fn translate_sector(
+    mut geo: formats.BloodMap,
+    mut actors: ActorStore,
+    motion: SectorMotion,
+    mut dirty: Vec<u32>,
+    sec_idx: u64,
+    a2: i32,
+    a3: i32,
+    a4: i32,
+    a5: i32,
+    a6: i32,
+    a7: i32,
+    a8: i32,
+    a9: i32,
+    a10: i32,
+    a11: i32,
+    b_all_walls: bool,
+    move_sprites: bool,
+) {
+    if sec_idx >= geo.sectors.len() {
+        return
+    }
+    let sec = geo.sectors[sec_idx]
+    let xsec_idx = sec.extra
+    let has_drag = if xsec_idx > 0i16 && xsec_idx.to_u64() < geo.x_sectors.len() {
+        geo.x_sectors[xsec_idx.to_u64()].drag
+    } else {
+        false
+    }
+
+    let v20 = interpolate_i32(a6, a9, a2)
+    let vc = interpolate_i32(a6, a9, a3)
+    let v28 = vc - v20
+    let v24 = interpolate_i32(a7, a10, a2)
+    let v8 = interpolate_i32(a7, a10, a3)
+    let v2c = v8 - v24
+    let v44 = interpolate_i32(a8, a11, a2)
+    let vbp = interpolate_i32(a8, a11, a3)
+    let v14 = vbp - v44
+
+    if sec.wall_ptr >= 0i16 && sec.wall_num > 0i16 {
+        let ws = sec.wall_ptr.to_u64()
+        let we = ws + sec.wall_num.to_u64()
+        if we <= geo.walls.len() {
+            if b_all_walls {
+                for wi in ws..we {
+                    let x = motion.base_wall_x[wi]
+                    let y = motion.base_wall_y[wi]
+                    if vbp != 0i32 {
+                        let r = rotate_point(x, y, vbp, a4, a5)
+                        x = r.0
+                        y = r.1
+                    }
+                    drag_point(mut geo, motion, mut dirty, wi, x + vc - a4, y + v8 - a5)
+                }
+            } else {
+                for wi in ws..we {
+                    let wcstat = geo.walls[wi].cstat
+                    let p2i = geo.walls[wi].point2
+                    if (wcstat & CSTAT_WALL_MOVE_FWD) != 0u16 {
+                        let x = motion.base_wall_x[wi]
+                        let y = motion.base_wall_y[wi]
+                        if vbp != 0i32 {
+                            let r = rotate_point(x, y, vbp, a4, a5)
+                            x = r.0
+                            y = r.1
+                        }
+                        drag_point(mut geo, motion, mut dirty, wi, x + vc - a4, y + v8 - a5)
+                        if p2i >= 0i16 && p2i.to_u64() < geo.walls.len() {
+                            let p2u = p2i.to_u64()
+                            if (geo.walls[p2u].cstat & 49152u16) == 0u16 {
+                                let px = motion.base_wall_x[p2u]
+                                let py = motion.base_wall_y[p2u]
+                                if vbp != 0i32 {
+                                    let r2 = rotate_point(px, py, vbp, a4, a5)
+                                    px = r2.0
+                                    py = r2.1
+                                }
+                                drag_point(mut geo, motion, mut dirty, p2u, px + vc - a4, py + v8 - a5)
+                            }
+                        }
+                    } else if (wcstat & CSTAT_WALL_MOVE_REV) != 0u16 {
+                        let x = motion.base_wall_x[wi]
+                        let y = motion.base_wall_y[wi]
+                        if vbp != 0i32 {
+                            let r = rotate_point(x, y, -vbp, a4, a5)
+                            x = r.0
+                            y = r.1
+                        }
+                        drag_point(mut geo, motion, mut dirty, wi, x - (vc - a4), y - (v8 - a5))
+                        if p2i >= 0i16 && p2i.to_u64() < geo.walls.len() {
+                            let p2u = p2i.to_u64()
+                            if (geo.walls[p2u].cstat & 49152u16) == 0u16 {
+                                let px = motion.base_wall_x[p2u]
+                                let py = motion.base_wall_y[p2u]
+                                if vbp != 0i32 {
+                                    let r2 = rotate_point(px, py, -vbp, a4, a5)
+                                    px = r2.0
+                                    py = r2.1
+                                }
+                                drag_point(mut geo, motion, mut dirty, p2u, px - (vc - a4), py - (v8 - a5))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !move_sprites {
+        return
+    }
+    let target_sec = sec_idx.to_u16()
+    let n_actors = actors.len()
+    for si in 0u64..n_actors {
+        if !actors.alive[si] || actors.sect[si].raw != target_sec {
+            continue
+        }
+        let st = actors.stat[si]
+        if st == STAT_MARKER || st == STAT_PATH_MARKER {
+            continue
+        }
+        let cstat = actors.cstat[si]
+        if si >= motion.base_sprite_x.len() {
+            continue
+        }
+        if (cstat & CSTAT_SPR_MOVE_FLOOR) != 0u16 {
+            let sx = motion.base_sprite_x[si]
+            let sy = motion.base_sprite_y[si]
+            if vbp != 0i32 {
+                let r = rotate_point(sx, sy, vbp, a4, a5)
+                sx = r.0
+                sy = r.1
+            }
+            actors.ang[si] = ((actors.ang[si].to_i32() + v14) & 2047i32).to_i16()
+            actors.pos_x[si] = sx + vc - a4
+            actors.pos_y[si] = sy + v8 - a5
+        } else if (cstat & CSTAT_SPR_MOVE_CEIL) != 0u16 {
+            let sx = motion.base_sprite_x[si]
+            let sy = motion.base_sprite_y[si]
+            if vbp != 0i32 {
+                // Vanilla NBlood quirk (triggers.cpp:876, 958): uses a4 instead of a5 for Y pivot.
+                let r = rotate_point(sx, sy, -vbp, a4, a4)
+                sx = r.0
+                sy = r.1
+            }
+            actors.ang[si] = ((actors.ang[si].to_i32() - v14) & 2047i32).to_i16()
+            actors.pos_x[si] = sx - (vc - a4)
+            actors.pos_y[si] = sy - (v8 - a5)
+        } else if has_drag && (cstat & CSTAT_SPR_ALIGN_MASK) == 0u16 {
+            let floor_z = scene.get_floor_z_of_slope(geo, sec_idx, actors.pos_x[si], actors.pos_y[si])
+            if floor_z <= actors.pos_z[si] {
+                if v14 != 0i32 {
+                    let r = rotate_point(actors.pos_x[si], actors.pos_y[si], v14, v20, v24)
+                    actors.pos_x[si] = r.0
+                    actors.pos_y[si] = r.1
+                }
+                actors.ang[si] = ((actors.ang[si].to_i32() + v14) & 2047i32).to_i16()
+                actors.pos_x[si] = actors.pos_x[si] + v28
+                actors.pos_y[si] = actors.pos_y[si] + v2c
+            }
+        }
+    }
+}
+
+pub fn z_translate_sector(
+    mut geo: formats.BloodMap,
+    mut actors: ActorStore,
+    mut motion: SectorMotion,
+    mut dirty: Vec<u32>,
+    sec_idx: u64,
+    xsec_idx: u64,
+    busy: i32,
+    wave_type: u8,
+) {
+    if sec_idx >= geo.sectors.len() || xsec_idx >= geo.x_sectors.len() {
+        return
+    }
+    let xs = geo.x_sectors[xsec_idx]
+    let dfl = xs.on_floor_z - xs.off_floor_z
+    let dcz = xs.on_ceil_z - xs.off_ceil_z
+    let wave_val = get_wave_value(busy, wave_type)
+    let target_sec = sec_idx.to_u16()
+    let n_actors = actors.len()
+
+    if dfl != 0i32 {
+        let old_z = geo.sectors[sec_idx].floor_z
+        let new_z = xs.off_floor_z + mulscale16(dfl, wave_val)
+        geo.sectors[sec_idx].floor_z = new_z
+        motion.base_floor_z[sec_idx] = new_z
+        let dz = new_z - old_z
+        if dz != 0i32 {
+            mark_sector_and_neighbors_dirty(geo, mut dirty, sec_idx)
+            for si in 0u64..n_actors {
+                if !actors.alive[si] || actors.sect[si].raw != target_sec {
+                    continue
+                }
+                let st = actors.stat[si]
+                if st == STAT_MARKER || st == STAT_PATH_MARKER {
+                    continue
+                }
+                let cstat = actors.cstat[si]
+                if (cstat & CSTAT_SPR_MOVE_FLOOR) != 0u16 {
+                    actors.pos_z[si] = actors.pos_z[si] + dz
+                } else if old_z <= actors.pos_z[si] && (cstat & CSTAT_SPR_ALIGN_MASK) == 0u16 {
+                    actors.pos_z[si] = actors.pos_z[si] + dz
+                }
+            }
+        }
+    }
+
+    if dcz != 0i32 {
+        let old_z = geo.sectors[sec_idx].ceiling_z
+        let new_z = xs.off_ceil_z + mulscale16(dcz, wave_val)
+        geo.sectors[sec_idx].ceiling_z = new_z
+        motion.base_ceil_z[sec_idx] = new_z
+        let dz = new_z - old_z
+        if dz != 0i32 {
+            mark_sector_and_neighbors_dirty(geo, mut dirty, sec_idx)
+            for si in 0u64..n_actors {
+                if !actors.alive[si] || actors.sect[si].raw != target_sec {
+                    continue
+                }
+                let st = actors.stat[si]
+                if st == STAT_MARKER || st == STAT_PATH_MARKER {
+                    continue
+                }
+                if (actors.cstat[si] & CSTAT_SPR_MOVE_CEIL) != 0u16 {
+                    actors.pos_z[si] = actors.pos_z[si] + dz
+                }
+            }
+        }
+    }
+}
+
+pub fn tr_init_sector_motion(mut geo: formats.BloodMap, mut actors: ActorStore) -> SectorMotion {
+    let nw = geo.walls.len()
+    let ns = geo.sectors.len()
+    let na = actors.len()
+
+    let base_wall_x: Vec<i32> = Vec.with_capacity(nw)
+    let base_wall_y: Vec<i32> = Vec.with_capacity(nw)
+    for wi in 0u64..nw {
+        base_wall_x.push(geo.walls[wi].x)
+        base_wall_y.push(geo.walls[wi].y)
+    }
+
+    let base_ceil_z: Vec<i32> = Vec.with_capacity(ns)
+    let base_floor_z: Vec<i32> = Vec.with_capacity(ns)
+    for si in 0u64..ns {
+        base_ceil_z.push(geo.sectors[si].ceiling_z)
+        base_floor_z.push(geo.sectors[si].floor_z)
+    }
+
+    let base_sprite_x: Vec<i32> = Vec.with_capacity(na)
+    let base_sprite_y: Vec<i32> = Vec.with_capacity(na)
+    let base_sprite_z: Vec<i32> = Vec.with_capacity(na)
+    for ai in 0u64..na {
+        base_sprite_x.push(actors.pos_x[ai])
+        base_sprite_y.push(actors.pos_y[ai])
+        base_sprite_z.push(actors.pos_z[ai])
+    }
+
+    let motion = SectorMotion {
+        base_wall_x: move base_wall_x,
+        base_wall_y: move base_wall_y,
+        base_ceil_z: move base_ceil_z,
+        base_floor_z: move base_floor_z,
+        base_sprite_x: move base_sprite_x,
+        base_sprite_y: move base_sprite_y,
+        base_sprite_z: move base_sprite_z,
+        vertex_groups: build_vertex_groups(geo),
+        wall_to_sec: build_wall_to_sec(geo),
+        active: Vec.new(),
+    }
+
+    for wi in 0u64..nw {
+        let xw = geo.walls[wi].extra
+        if xw > 0i16 && xw.to_u64() < geo.x_walls.len() {
+            if geo.x_walls[xw.to_u64()].state != 0u32 {
+                geo.x_walls[xw.to_u64()].busy = 65536u32
+            }
+        }
+    }
+
+    let init_dirty: Vec<u32> = Vec.new()
+    for si in 0u64..ns {
+        let xsec_i = geo.sectors[si].extra
+        if xsec_i <= 0i16 || xsec_i.to_u64() >= geo.x_sectors.len() {
+            continue
+        }
+        let xi = xsec_i.to_u64()
+        let xs = geo.x_sectors[xi]
+        if xs.state != 0u32 {
+            geo.x_sectors[xi].busy = 65536u32
+            xs = geo.x_sectors[xi]
+        }
+        let stype = geo.sectors[si].lotag
+        if stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE {
+            let m0 = xs.marker0.to_u64()
+            let m1 = xs.marker1.to_u64()
+            if m0 < na && m1 < na && xs.marker1 != 65535u16 {
+                let m0x = actors.pos_x[m0]
+                let m0y = actors.pos_y[m0]
+                let m0a = actors.ang[m0].to_i32()
+                let m1x = actors.pos_x[m1]
+                let m1y = actors.pos_y[m1]
+                let m1a = actors.ang[m1].to_i32()
+                let b_all = stype == SECTOR_SLIDE
+                translate_sector(mut geo, mut actors, motion, mut init_dirty, si, 0i32, -65536i32, m0x, m0y, m0x, m0y, m0a, m1x, m1y, m1a, b_all, true)
+                // Re-snapshot ONLY sector[si]'s own walls and sprites to avoid double-shifting shared neighbors.
+                snapshot_base_wall_sect(geo, mut motion, si)
+                snapshot_base_sprite_sect(actors, mut motion, si)
+                translate_sector(mut geo, mut actors, motion, mut init_dirty, si, 0i32, xs.busy.to_i32(), m0x, m0y, m0x, m0y, m0a, m1x, m1y, m1a, b_all, true)
+            }
+            z_translate_sector(mut geo, mut actors, mut motion, mut init_dirty, si, xi, xs.busy.to_i32(), 1u8)
+        } else if stype == SECTOR_ROTATE {
+            let m0 = xs.marker0.to_u64()
+            if m0 < na {
+                let m0x = actors.pos_x[m0]
+                let m0y = actors.pos_y[m0]
+                let m0a = actors.ang[m0].to_i32()
+                translate_sector(mut geo, mut actors, motion, mut init_dirty, si, 0i32, -65536i32, m0x, m0y, m0x, m0y, 0i32, m0x, m0y, m0a, true, true)
+                snapshot_base_wall_sect(geo, mut motion, si)
+                snapshot_base_sprite_sect(actors, mut motion, si)
+                translate_sector(mut geo, mut actors, motion, mut init_dirty, si, 0i32, xs.busy.to_i32(), m0x, m0y, m0x, m0y, 0i32, m0x, m0y, m0a, true, true)
+            }
+            z_translate_sector(mut geo, mut actors, mut motion, mut init_dirty, si, xi, xs.busy.to_i32(), 1u8)
+        } else if stype == SECTOR_Z_MOTION || stype == SECTOR_Z_MOTION_SPRITE {
+            z_translate_sector(mut geo, mut actors, mut motion, mut init_dirty, si, xi, xs.busy.to_i32(), 1u8)
+        }
+    }
+
+    motion
+}
+
+pub fn add_busy(mut motion: SectorMotion, sec: u16, kind: u8, busy: i32, delta_per_120hz: i32) {
+    if delta_per_120hz == 0i32 {
+        return
+    }
+    for i in 0u64..motion.active.len() {
+        if motion.active[i].sec == sec && motion.active[i].kind == kind {
+            motion.active[i].delta_busy_per_120hz = delta_per_120hz
+            motion.active[i].busy = busy
+            return
+        }
+    }
+    motion.active.push(BusyEntry {
+        sec: sec,
+        delta_busy_per_120hz: delta_per_120hz,
+        busy: busy,
+        kind: kind,
+    })
+}
+
+pub fn v_sprite_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> u8 {
+    if sec_idx >= world.geo.sectors.len() {
+        return 3u8
+    }
+    let xsec_i = world.geo.sectors[sec_idx].extra
+    if xsec_i <= 0i16 || xsec_i.to_u64() >= world.geo.x_sectors.len() {
+        return 3u8
+    }
+    let xi = xsec_i.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    let n_wave = if xs.busy.to_i32() < a2 { xs.busy_wave_a } else { xs.busy_wave_b }
+    let wval = get_wave_value(a2, n_wave)
+    let dz1 = xs.on_floor_z - xs.off_floor_z
+    let dz2 = xs.on_ceil_z - xs.off_ceil_z
+    let target = sec_idx.to_u16()
+    let n = world.actors.len()
+    for si in 0u64..n {
+        if !world.actors.alive[si] || world.actors.sect[si].raw != target {
+            continue
+        }
+        if si >= world.motion.base_sprite_z.len() {
+            continue
+        }
+        let cstat = world.actors.cstat[si]
+        if dz1 != 0i32 && (cstat & CSTAT_SPR_MOVE_FLOOR) != 0u16 {
+            world.actors.pos_z[si] = world.motion.base_sprite_z[si] + mulscale16(dz1, wval)
+        }
+        if dz2 != 0i32 && (cstat & CSTAT_SPR_MOVE_CEIL) != 0u16 {
+            world.actors.pos_z[si] = world.motion.base_sprite_z[si] + mulscale16(dz2, wval)
+        }
+    }
+    world.geo.x_sectors[xi].busy = a2.to_u32()
+    if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
+        cmds.push(WorldCmd.FireEvent {
+            src_type: OBJ_SECTOR,
+            src_idx: sec_idx.to_u16(),
+            tx_id: xs.tx_id.to_u16(),
+            cmd: CMD_LINK,
+            causer: causer,
+            delay_ticks: 0u16,
+        })
+    }
+    if (a2 & 0xffffi32) == 0i32 {
+        cmds.push(WorldCmd.SetSectorState {
+            sec: SectorId { raw: sec_idx.to_u16() },
+            state: (a2 >> 16i32).to_u8(),
+            causer: causer,
+        })
+        return 3u8
+    }
+    0u8
+}
+
+fn find_crushed_player(world: World, sec_idx: u64, next_busy: i32, wave_type: u8) -> bool {
+    if world.player.dead || world.player.sect.raw.to_u64() != sec_idx {
+        return false
+    }
+    let xsec_i = world.geo.sectors[sec_idx].extra
+    if xsec_i <= 0i16 || xsec_i.to_u64() >= world.geo.x_sectors.len() {
+        return false
+    }
+    let xs = world.geo.x_sectors[xsec_i.to_u64()]
+    let wval = get_wave_value(next_busy, wave_type)
+    let cz = if xs.on_ceil_z != xs.off_ceil_z {
+        xs.off_ceil_z + mulscale16(xs.on_ceil_z - xs.off_ceil_z, wval)
+    } else {
+        world.geo.sectors[sec_idx].ceiling_z
+    }
+    let fz = if xs.on_floor_z != xs.off_floor_z {
+        xs.off_floor_z + mulscale16(xs.on_floor_z - xs.off_floor_z, wval)
+    } else {
+        world.geo.sectors[sec_idx].floor_z
+    }
+    (fz - cz) < player_height(world.player.posture)
+}
+
+pub fn v_door_busy(mut world: World, sec_idx: u64, a2_in: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> u8 {
+    if sec_idx >= world.geo.sectors.len() {
+        return 3u8
+    }
+    let xsec_i = world.geo.sectors[sec_idx].extra
+    if xsec_i <= 0i16 || xsec_i.to_u64() >= world.geo.x_sectors.len() {
+        return 3u8
+    }
+    let xi = xsec_i.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    let a2 = clip_range_i32(a2_in, 0i32, 65536i32)
+    let old_busy = xs.busy.to_i32()
+    let n_wave = if old_busy < a2 { xs.busy_wave_a } else { xs.busy_wave_b }
+    let step_src = if a2 > old_busy {
+        65536i32 / clip_low_i32((120i32 * xs.busy_time_a.to_i32()) / 10i32, 1i32)
+    } else {
+        65536i32 / clip_low_i32((120i32 * xs.busy_time_b.to_i32()) / 10i32, 1i32)
+    }
+    let bounce_step = abs_i32(step_src / 2i32) * 4i32
+
+    let crushed_player = find_crushed_player(world, sec_idx, a2, n_wave)
+    if crushed_player && a2 > old_busy {
+        if xs.on_ceil_z > xs.off_ceil_z || xs.on_floor_z < xs.off_floor_z {
+            if xs.interruptable {
+                if xs.crush {
+                    if world.player.hp <= 0i32 {
+                        return 2u8
+                    }
+                    let dmg_base = if xs.data == 0u32 { 500i32 } else { xs.data.to_i32() }
+                    cmds.push(WorldCmd.DamagePlayer { dmg: dmg_base << 4i32, dmg_type: DMG_FALL, causer: SPRITE_NONE })
+                }
+                // Corrected sign vs NBlood triggers.cpp:1291: always bounce away from target.
+                a2 = clip_range_i32(a2 - bounce_step, 0i32, 65536i32)
+            } else if xs.crush && world.player.hp > 0i32 {
+                let dmg_base = if xs.data == 0u32 { 500i32 } else { xs.data.to_i32() }
+                cmds.push(WorldCmd.DamagePlayer { dmg: dmg_base << 4i32, dmg_type: DMG_FALL, causer: SPRITE_NONE })
+                a2 = clip_range_i32(a2 - bounce_step, 0i32, 65536i32)
+            }
+        }
+    } else if crushed_player && a2 < old_busy {
+        if xs.off_ceil_z > xs.on_ceil_z || xs.off_floor_z < xs.on_floor_z {
+            if xs.interruptable {
+                if xs.crush {
+                    if world.player.hp <= 0i32 {
+                        return 2u8
+                    }
+                    let dmg_base = if xs.data == 0u32 { 500i32 } else { xs.data.to_i32() }
+                    cmds.push(WorldCmd.DamagePlayer { dmg: dmg_base << 4i32, dmg_type: DMG_FALL, causer: SPRITE_NONE })
+                }
+                a2 = clip_range_i32(a2 + bounce_step, 0i32, 65536i32)
+            } else if xs.crush && world.player.hp > 0i32 {
+                let dmg_base = if xs.data == 0u32 { 500i32 } else { xs.data.to_i32() }
+                cmds.push(WorldCmd.DamagePlayer { dmg: dmg_base << 4i32, dmg_type: DMG_FALL, causer: SPRITE_NONE })
+                a2 = clip_range_i32(a2 + bounce_step, 0i32, 65536i32)
+            }
+        }
+    }
+
+    z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.geo.x_sectors[xi].busy = a2.to_u32()
+    if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
+        cmds.push(WorldCmd.FireEvent {
+            src_type: OBJ_SECTOR,
+            src_idx: sec_idx.to_u16(),
+            tx_id: xs.tx_id.to_u16(),
+            cmd: CMD_LINK,
+            causer: causer,
+            delay_ticks: 0u16,
+        })
+    }
+    if (a2 & 0xffffi32) == 0i32 {
+        cmds.push(WorldCmd.SetSectorState {
+            sec: SectorId { raw: sec_idx.to_u16() },
+            state: (a2 >> 16i32).to_u8(),
+            causer: causer,
+        })
+        return 3u8
+    }
+    0u8
+}
+
+pub fn h_door_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> u8 {
+    if sec_idx >= world.geo.sectors.len() {
+        return 3u8
+    }
+    let stype = world.geo.sectors[sec_idx].lotag
+    let xsec_i = world.geo.sectors[sec_idx].extra
+    if xsec_i <= 0i16 || xsec_i.to_u64() >= world.geo.x_sectors.len() {
+        return 3u8
+    }
+    let xi = xsec_i.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    let old_busy = xs.busy.to_i32()
+    let n_wave = if old_busy < a2 { xs.busy_wave_a } else { xs.busy_wave_b }
+    let m0 = xs.marker0.to_u64()
+    let m1 = xs.marker1.to_u64()
+    let na = world.actors.len()
+    if m0 < na && m1 < na && xs.marker1 != 65535u16 {
+        let m0x = world.actors.pos_x[m0]
+        let m0y = world.actors.pos_y[m0]
+        let m0a = world.actors.ang[m0].to_i32()
+        let m1x = world.actors.pos_x[m1]
+        let m1y = world.actors.pos_y[m1]
+        let m1a = world.actors.ang[m1].to_i32()
+        let w0 = get_wave_value(old_busy, n_wave)
+        let w1 = get_wave_value(a2, n_wave)
+        translate_sector(
+            mut world.geo,
+            mut world.actors,
+            world.motion,
+            mut world.dirty_sectors,
+            sec_idx,
+            w0,
+            w1,
+            m0x,
+            m0y,
+            m0x,
+            m0y,
+            m0a,
+            m1x,
+            m1y,
+            m1a,
+            stype == SECTOR_SLIDE,
+            true,
+        )
+    }
+    z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.geo.x_sectors[xi].busy = a2.to_u32()
+    if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
+        cmds.push(WorldCmd.FireEvent {
+            src_type: OBJ_SECTOR,
+            src_idx: sec_idx.to_u16(),
+            tx_id: xs.tx_id.to_u16(),
+            cmd: CMD_LINK,
+            causer: causer,
+            delay_ticks: 0u16,
+        })
+    }
+    if (a2 & 0xffffi32) == 0i32 {
+        cmds.push(WorldCmd.SetSectorState {
+            sec: SectorId { raw: sec_idx.to_u16() },
+            state: (a2 >> 16i32).to_u8(),
+            causer: causer,
+        })
+        return 3u8
+    }
+    0u8
+}
+
+pub fn r_door_busy(mut world: World, sec_idx: u64, a2: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> u8 {
+    if sec_idx >= world.geo.sectors.len() {
+        return 3u8
+    }
+    let xsec_i = world.geo.sectors[sec_idx].extra
+    if xsec_i <= 0i16 || xsec_i.to_u64() >= world.geo.x_sectors.len() {
+        return 3u8
+    }
+    let xi = xsec_i.to_u64()
+    let xs = world.geo.x_sectors[xi]
+    let old_busy = xs.busy.to_i32()
+    let n_wave = if old_busy < a2 { xs.busy_wave_a } else { xs.busy_wave_b }
+    let m0 = xs.marker0.to_u64()
+    if m0 < world.actors.len() {
+        let m0x = world.actors.pos_x[m0]
+        let m0y = world.actors.pos_y[m0]
+        // Do NOT mask m0.ang with & 2047: negative angles like -512 must unwrap cleanly.
+        let m0a = world.actors.ang[m0].to_i32()
+        let w0 = get_wave_value(old_busy, n_wave)
+        let w1 = get_wave_value(a2, n_wave)
+        translate_sector(
+            mut world.geo,
+            mut world.actors,
+            world.motion,
+            mut world.dirty_sectors,
+            sec_idx,
+            w0,
+            w1,
+            m0x,
+            m0y,
+            m0x,
+            m0y,
+            0i32,
+            m0x,
+            m0y,
+            m0a,
+            true,
+            true,
+        )
+    }
+    z_translate_sector(mut world.geo, mut world.actors, mut world.motion, mut world.dirty_sectors, sec_idx, xi, a2, n_wave)
+    world.geo.x_sectors[xi].busy = a2.to_u32()
+    if xs.command == CMD_LINK.to_u32() && xs.tx_id > 0u32 {
+        cmds.push(WorldCmd.FireEvent {
+            src_type: OBJ_SECTOR,
+            src_idx: sec_idx.to_u16(),
+            tx_id: xs.tx_id.to_u16(),
+            cmd: CMD_LINK,
+            causer: causer,
+            delay_ticks: 0u16,
+        })
+    }
+    if (a2 & 0xffffi32) == 0i32 {
+        cmds.push(WorldCmd.SetSectorState {
+            sec: SectorId { raw: sec_idx.to_u16() },
+            state: (a2 >> 16i32).to_u8(),
+            causer: causer,
+        })
+        return 3u8
+    }
+    0u8
+}
+
+pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let any_moved = false
+    let i = world.motion.active.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let entry = world.motion.active[i]
+        let old_busy = entry.busy
+        let next_busy = clip_range_i32(old_busy + entry.delta_busy_per_120hz * 4i32, 0i32, 65536i32)
+        world.motion.active[i].busy = next_busy
+        let sec_idx = entry.sec.to_u64()
+        let status: u8 = if entry.kind == BUSY_KIND_VSPRITE {
+            v_sprite_busy(mut world, sec_idx, next_busy, SPRITE_NONE, mut cmds)
+        } else if entry.kind == BUSY_KIND_VDOOR {
+            v_door_busy(mut world, sec_idx, next_busy, SPRITE_NONE, mut cmds)
+        } else if entry.kind == BUSY_KIND_HDOOR {
+            h_door_busy(mut world, sec_idx, next_busy, SPRITE_NONE, mut cmds)
+        } else {
+            r_door_busy(mut world, sec_idx, next_busy, SPRITE_NONE, mut cmds)
+        }
+        any_moved = true
+        if status == 1u8 {
+            world.motion.active[i].busy = old_busy
+        } else if status == 2u8 {
+            world.motion.active[i].busy = old_busy
+            world.motion.active[i].delta_busy_per_120hz = -world.motion.active[i].delta_busy_per_120hz
+        } else if status == 3u8 {
+            let last = world.motion.active.len() - 1u64
+            if i != last {
+                world.motion.active[i] = world.motion.active[last]
+            }
+            let _pop = world.motion.active.pop() ?? BusyEntry {
+                sec: 0u16, delta_busy_per_120hz: 0i32, busy: 0i32, kind: 0u8,
+            }
+        }
+    }
+
+    if any_moved && !world.player.dead {
+        let squeeze = pushmove_check(world, world.player.x, world.player.y, world.player.z, world.player.sect, PLAYER_RADIUS, player_height(world.player.posture))
+        if !squeeze.ok {
+            cmds.push(WorldCmd.DamagePlayer { dmg: CRUSH_DMG_PLAYER, dmg_type: DMG_FALL, causer: SPRITE_NONE })
+        } else {
+            world.player.x = squeeze.x
+            world.player.y = squeeze.y
+            world.player.sect = squeeze.sect
+        }
+    }
+}

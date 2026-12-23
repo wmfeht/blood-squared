@@ -1,0 +1,350 @@
+namespace sim
+
+fn extract_ror_links(geo: formats.BloodMap) -> Vec<RorPairSim> {
+    let ns = geo.sectors.len()
+    let up_secs: Vec<u16> = Vec.new()
+    let up_xs: Vec<i32> = Vec.new()
+    let up_ys: Vec<i32> = Vec.new()
+    let up_d1: Vec<i32> = Vec.new()
+    let low_secs: Vec<u16> = Vec.new()
+    let low_xs: Vec<i32> = Vec.new()
+    let low_ys: Vec<i32> = Vec.new()
+    let low_d1: Vec<i32> = Vec.new()
+
+    for sp in geo.sprites {
+        if sp.lotag != MARKER_UP_STACK && sp.lotag != MARKER_LOW_STACK {
+            continue
+        }
+        if sp.sectnum < 0i16 || sp.sectnum.to_u64() >= ns {
+            continue
+        }
+        if sp.extra <= 0i16 || sp.extra.to_u64() >= geo.x_sprites.len() {
+            continue
+        }
+        let d1 = geo.x_sprites[sp.extra.to_u64()].data1
+        if sp.lotag == MARKER_UP_STACK {
+            up_secs.push(sp.sectnum.to_u16())
+            up_xs.push(sp.x)
+            up_ys.push(sp.y)
+            up_d1.push(d1)
+        } else {
+            low_secs.push(sp.sectnum.to_u16())
+            low_xs.push(sp.x)
+            low_ys.push(sp.y)
+            low_d1.push(d1)
+        }
+    }
+
+    let links: Vec<RorPairSim> = Vec.new()
+    let used: Vec<bool> = Vec.with_capacity(low_secs.len())
+    for _i in 0u64..low_secs.len() {
+        used.push(false)
+    }
+    for ui in 0u64..up_secs.len() {
+        for li in 0u64..low_secs.len() {
+            if used[li] {
+                continue
+            }
+            if low_d1[li] == up_d1[ui] {
+                used[li] = true
+                links.push(RorPairSim {
+                    data1: up_d1[ui],
+                    up_sec: up_secs[ui],
+                    low_sec: low_secs[li],
+                    up_x: up_xs[ui],
+                    up_y: up_ys[ui],
+                    low_x: low_xs[li],
+                    low_y: low_ys[li],
+                })
+                break
+            }
+        }
+    }
+    links
+}
+
+fn populate_actors_from_map(geo: formats.BloodMap) -> ActorStore {
+    let actors = ActorStore.new()
+    for sp in geo.sprites {
+        let sect_raw: u16 = if sp.sectnum < 0i16 { 0u16 } else { sp.sectnum.to_u16() }
+        let stat_u8: u8 = if sp.statnum < 0i16 { 0u8 } else { sp.statnum.to_u8() }
+        let xidx_raw: u16 = if sp.extra <= 0i16 { 0u16 } else { sp.extra.to_u16() }
+        let hp_raw: i32 = if xidx_raw > 0u16 && xidx_raw.to_u64() < geo.x_sprites.len() {
+            geo.x_sprites[xidx_raw.to_u64()].health.to_i32() << 4i32
+        } else {
+            0i32
+        }
+        let _id = actors.spawn(
+            sp.x,
+            sp.y,
+            sp.z,
+            sp.ang,
+            SectorId { raw: sect_raw },
+            stat_u8,
+            sp.lotag,
+            sp.picnum,
+            sp.cstat,
+            sp.shade,
+            sp.pal,
+            sp.clipdist,
+            sp.xrepeat,
+            sp.yrepeat,
+            sp.xoffset,
+            sp.yoffset,
+            XIdx { raw: xidx_raw },
+            hp_raw,
+        )
+    }
+    actors
+}
+
+pub fn World.from_map(move map: formats.BloodMap) -> World {
+    let geo = move map
+    let ror_links = extract_ror_links(geo)
+    let actors = populate_actors_from_map(geo)
+
+    let start_sec_i16 = geo.header.start_sector
+    let start_sec_u64: u64 = if start_sec_i16 >= 0i16 && start_sec_i16.to_u64() < geo.sectors.len() {
+        start_sec_i16.to_u64()
+    } else {
+        0u64
+    }
+    let start_x = geo.header.start_x
+    let start_y = geo.header.start_y
+    let start_ang = geo.header.start_ang.to_i32() & 2047i32
+    let start_sect = SectorId { raw: start_sec_u64.to_u16() }
+    let events = build_rx_buckets(geo)
+    let motion = tr_init_sector_motion(mut geo, mut actors)
+
+    // Seed player Z from live floor slope after trInit, NOT raw map.header.start_z.
+    let start_z = if geo.sectors.len() > 0u64 {
+        scene.get_floor_z_of_slope(geo, start_sec_u64, start_x, start_y)
+    } else {
+        geo.header.start_z
+    }
+
+    let player_id = actors.spawn(
+        start_x,
+        start_y,
+        start_z,
+        start_ang.to_i16(),
+        start_sect,
+        STAT_DUDE,
+        231i16,
+        0i16,
+        CSTAT_SPR_INVISIBLE,
+        0i8,
+        0u8,
+        PLAYER_CLIPDIST,
+        32u8,
+        32u8,
+        0i8,
+        0i8,
+        XIdx { raw: 0u16 },
+        PLAYER_START_HP,
+    )
+
+    let player = PlayerState {
+        sprite_id: player_id,
+        x: start_x,
+        y: start_y,
+        z: start_z,
+        vx: 0i32,
+        vy: 0i32,
+        vz: 0i32,
+        ang: start_ang,
+        pitch_q16: 0i32,
+        sect: start_sect,
+        posture: POSTURE_STAND,
+        on_ground: true,
+        hp: PLAYER_START_HP,
+        armor_basic: 0i32,
+        armor_body: 0i32,
+        armor_fire: 0i32,
+        armor_spirit: 0i32,
+        keys_mask: 0u32,
+        has_weapon: [false, true, false, false],
+        cur_weapon: WPN_PITCHFORK,
+        next_weapon: WPN_NONE,
+        weapon_state: 0i8,
+        weapon_qav: QAV_FORK_IDLE,
+        weapon_timer: 0i32,
+        qav_callback: CB_NONE,
+        ammo: [0i32; 12],
+        bob_phase: 0u32,
+        bob_amp: 0i32,
+        sway_x: 0i32,
+        sway_y: 0i32,
+        msg_id: MSG_NONE,
+        msg_timer: 0u16,
+        dead: false,
+        level_exited: false,
+    }
+
+    // Queue kChannelLevelStart (7) to fire automatically on tick 1.
+    let start_ch = CHANNEL_LEVEL_START.to_u64()
+    if start_ch + 1u64 < events.bucket_head.len() {
+        let bh0 = events.bucket_head[start_ch].to_u64()
+        let bh1 = events.bucket_head[start_ch + 1u64].to_u64()
+        for bi in bh0..bh1 {
+            let entry = events.rx_buckets[bi]
+            ev_post(mut events, 0u32, 1u32, OBJ_SYSTEM, 0u16, entry.obj_type, entry.obj_idx, CMD_ON, SPRITE_NONE)
+        }
+    }
+
+    World {
+        tick: 0u32,
+        clock_120: 0u32,
+        geo: move geo,
+        ror_links: move ror_links,
+        actors: move actors,
+        motion: move motion,
+        events: move events,
+        player: move player,
+        rng: Rng { state: 0x12345678u32 },
+        pending_audio: Vec.new(),
+        dirty_sectors: Vec.new(),
+        cascade_overflows: 0u32,
+        level_exit: false,
+        secret_count: 0u16,
+    }
+}
+
+pub fn apply_damage_player(mut world: World, dmg: i32) {
+    if world.player.dead || dmg <= 0i32 {
+        return
+    }
+    world.player.hp = world.player.hp - dmg
+    if world.player.hp <= 0i32 {
+        world.player.hp = 0i32
+        world.player.dead = true
+        set_player_msg(mut world, MSG_DEAD, 0u16)
+    }
+}
+
+pub fn apply_damage_actor(mut world: World, target: SpriteId, dmg: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(target) || dmg <= 0i32 {
+        return
+    }
+    let ai = target.index.to_u64()
+    if world.actors.hp[ai] > 0i32 {
+        world.actors.hp[ai] = world.actors.hp[ai] - dmg
+        if world.actors.hp[ai] <= 0i32 {
+            world.actors.hp[ai] = 0i32
+            let xi = world.actors.xspr_idx[ai].raw.to_u64()
+            if xi > 0u64 && xi < world.geo.x_sprites.len() {
+                let xsp = world.geo.x_sprites[xi]
+                if xsp.tx_id > 0u32 {
+                    cmds.push(WorldCmd.FireEvent {
+                        src_type: OBJ_SPRITE,
+                        src_idx: target.index,
+                        tx_id: xsp.tx_id.to_u16(),
+                        cmd: xsp.command.to_u8(),
+                        causer: causer,
+                        delay_ticks: 0u16,
+                    })
+                }
+            }
+        }
+    }
+}
+
+pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
+    let queue_cmds: Vec<WorldCmd> = Vec.with_capacity(initial_cmds.len())
+    let queue_depths: Vec<u32> = Vec.with_capacity(initial_cmds.len())
+    for c in initial_cmds {
+        queue_cmds.push(c)
+        queue_depths.push(0u32)
+    }
+
+    let head: u64 = 0u64
+    let next_cmds: Vec<WorldCmd> = Vec.new()
+    while head < queue_cmds.len() {
+        let cmd = queue_cmds[head]
+        let depth = queue_depths[head]
+        head = head + 1u64
+        next_cmds.clear()
+
+        match cmd {
+            .FireEvent { src_type, src_idx, tx_id, cmd, causer, delay_ticks } => {
+                if delay_ticks > 0u16 {
+                    let ch = tx_id.to_u64()
+                    if ch > 0u64 && ch < MAX_RX_CHANNELS && ch + 1u64 < world.events.bucket_head.len() {
+                        let bh0 = world.events.bucket_head[ch].to_u64()
+                        let bh1 = world.events.bucket_head[ch + 1u64].to_u64()
+                        for bi in bh0..bh1 {
+                            let e = world.events.rx_buckets[bi]
+                            ev_post(mut world.events, world.tick, delay_ticks.to_u32(), src_type, src_idx, e.obj_type, e.obj_idx, cmd, causer)
+                        }
+                    }
+                } else if depth >= MAX_CASCADE_DEPTH {
+                    world.cascade_overflows = world.cascade_overflows + 1u32
+                } else {
+                    handle_fire_event(mut world, src_type, src_idx, tx_id, cmd, causer, mut next_cmds)
+                }
+            }
+            .SetSectorState { sec, state, causer } => {
+                let _ok = set_sector_state(mut world, sec.raw.to_u64(), state.to_u32(), causer, mut next_cmds)
+            }
+            .SetWallState { wall, state, causer } => {
+                let _ok = set_wall_state(mut world, wall.raw.to_u64(), state.to_u32(), causer, mut next_cmds)
+            }
+            .SetSpriteState { sprite, state, causer } => {
+                if world.actors.is_live(sprite) {
+                    let _ok = set_sprite_state(mut world, sprite.index.to_u64(), state.to_u32(), causer, mut next_cmds)
+                }
+            }
+            .DamageActor { target, dmg, dmg_type: _dt, causer } => {
+                apply_damage_actor(mut world, target, dmg, causer, mut next_cmds)
+            }
+            .DamagePlayer { dmg, dmg_type: _dt, causer: _c } => {
+                apply_damage_player(mut world, dmg)
+            }
+            .PickupItem { sprite, kind } => {
+                apply_pickup_item(mut world, sprite, kind)
+            }
+            .SpawnMissile { kind: _k, x, y, z, vx, vy, vz, ang, sect, owner } => {
+                let _id = spawn_flare_actor(mut world, x, y, z, vx, vy, vz, ang, sect, owner)
+            }
+            .DespawnActor { target } => {
+                let _d = world.actors.despawn(target)
+            }
+            .KillWallGib { wall } => {
+                kill_wall_gib(mut world, wall.raw.to_u64())
+            }
+            .PlaySfx { sfx_id, chan_id, x, y, z, flags, vol, pitch_q16 } => {
+                emit_audio(mut world, sfx_id, chan_id, x, y, z, flags, vol, pitch_q16)
+            }
+            .LevelExit { secret: _s } => {
+                world.level_exit = true
+                world.player.level_exited = true
+                set_player_msg(mut world, MSG_LEVEL_EXIT, 0u16)
+            }
+            .MarkSectorDirty { sec } => {
+                mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, sec.raw.to_u64())
+            }
+        }
+
+        for nc in next_cmds {
+            queue_cmds.push(nc)
+            queue_depths.push(depth + 1u32)
+        }
+    }
+}
+
+pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
+    world.tick = world.tick + 1u32
+    world.clock_120 = world.clock_120 + K_TICS_PER_FRAME
+    let cmds: Vec<WorldCmd> = Vec.new()
+
+    // Phase A: read & kinematic integration.
+    step_player(mut world, input, mut cmds)
+    step_sector_motions(mut world, mut cmds)
+    step_events_due(mut world, mut cmds)
+    step_weapons(mut world, assets, input, mut cmds)
+    step_projectiles(mut world, mut cmds)
+    step_pickups_and_proximity(mut world, mut cmds)
+
+    // Phase B: deterministic FIFO command application with cascade depth cap.
+    apply_commands(mut world, cmds)
+}

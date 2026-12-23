@@ -1,0 +1,370 @@
+namespace sim
+
+fn make_empty_sector(wall_ptr: i16, wall_num: i16, ceil_z: i32, floor_z: i32) -> formats.Sector {
+    formats.Sector {
+        wall_ptr: wall_ptr,
+        wall_num: wall_num,
+        ceiling_z: ceil_z,
+        floor_z: floor_z,
+        ceiling_stat: 0u16,
+        floor_stat: 0u16,
+        ceiling_picnum: 0i16,
+        ceiling_heinum: 0i16,
+        ceiling_shade: 0i8,
+        ceiling_pal: 0u8,
+        ceiling_xpanning: 0u8,
+        ceiling_ypanning: 0u8,
+        floor_picnum: 0i16,
+        floor_heinum: 0i16,
+        floor_shade: 0i8,
+        floor_pal: 0u8,
+        floor_xpanning: 0u8,
+        floor_ypanning: 0u8,
+        visibility: 0u8,
+        fogpal: 0u8,
+        lotag: 0i16,
+        hitag: 0i16,
+        extra: -1i16,
+    }
+}
+
+fn make_empty_wall(x: i32, y: i32, point2: i16, next_wall: i16, next_sector: i16, cstat: u16) -> formats.Wall {
+    formats.Wall {
+        x: x,
+        y: y,
+        point2: point2,
+        next_wall: next_wall,
+        next_sector: next_sector,
+        cstat: cstat,
+        picnum: 0i16,
+        overpicnum: 0i16,
+        shade: 0i8,
+        pal: 0u8,
+        xrepeat: 8u8,
+        yrepeat: 8u8,
+        xpanning: 0u8,
+        ypanning: 0u8,
+        lotag: 0i16,
+        hitag: 0i16,
+        extra: -1i16,
+    }
+}
+
+fn make_empty_sprite(x: i32, y: i32, z: i32, sectnum: i16, statnum: i16, lotag: i16, extra: i16) -> formats.Sprite {
+    formats.Sprite {
+        x: x,
+        y: y,
+        z: z,
+        cstat: 0u16,
+        picnum: 1i16,
+        shade: 0i8,
+        pal: 0u8,
+        clipdist: 32u8,
+        blend: 0u8,
+        xrepeat: 32u8,
+        yrepeat: 32u8,
+        xoffset: 0i8,
+        yoffset: 0i8,
+        sectnum: sectnum,
+        statnum: statnum,
+        ang: 0i16,
+        owner: -1i16,
+        xvel: 0i16,
+        yvel: 0i16,
+        zvel: 0i16,
+        lotag: lotag,
+        hitag: 0i16,
+        extra: extra,
+    }
+}
+
+fn make_test_map(
+    move sectors: Vec<formats.Sector>,
+    move walls: Vec<formats.Wall>,
+    move sprites: Vec<formats.Sprite>,
+    move x_sectors: Vec<formats.XSector>,
+    move x_walls: Vec<formats.XWall>,
+    move x_sprites: Vec<formats.XSprite>,
+) -> formats.BloodMap {
+    let ns = sectors.len().to_u16()
+    let nw = walls.len().to_u16()
+    let nsp = sprites.len().to_u16()
+    formats.BloodMap {
+        header: formats.MapHeader {
+            version: 0x0700u16,
+            encrypted: false,
+            start_x: 512i32,
+            start_y: 512i32,
+            start_z: 99999i32,
+            start_ang: 0i16,
+            start_sector: 0i16,
+            sky_log_num_tiles: 0i16,
+            visibility: 800i32,
+            song_id: 0u32,
+            parallax_type: 0u8,
+            map_rev: 1u32,
+            num_sectors: ns,
+            num_walls: nw,
+            num_sprites: nsp,
+            x_sprite_size: 56u32,
+            x_wall_size: 24u32,
+            x_sector_size: 60u32,
+        },
+        sky_offsets: Vec.new(),
+        sectors: move sectors,
+        walls: move walls,
+        sprites: move sprites,
+        x_sectors: move x_sectors,
+        x_walls: move x_walls,
+        x_sprites: move x_sprites,
+    }
+}
+
+fn make_box_world(ceil_z: i32, floor_z: i32) -> World {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, ceil_z, floor_z))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+}
+
+fn make_synth_qav(tpf: i32, callbacks: [i32], tiles: [formats.QavTileFrame]) -> formats.Qav {
+    let empty_tile = formats.QavTileFrame {
+        picnum: 0i32, x: 0i32, y: 0i32, z: 65536i32, stat: 0i32, shade: 0i8, palnum: 0u8, angle: 0u16,
+    }
+    let frames: Vec<formats.QavFrame> = Vec.new()
+    for i in 0u64..callbacks.len() {
+        let t0 = if i < tiles.len() { tiles[i] } else { empty_tile }
+        frames.push(formats.QavFrame {
+            callback_id: callbacks[i],
+            sound: formats.QavSoundInfo { sound: 0i32, priority: 0u8, snd_flags: 0u8, snd_range: 0u8, reserved: 0u8 },
+            tiles: [t0, empty_tile, empty_tile, empty_tile, empty_tile, empty_tile, empty_tile, empty_tile],
+        })
+    }
+    let nf = callbacks.len().to_i32()
+    formats.Qav {
+        version: formats.QAV_VERSION,
+        n_frames: nf,
+        ticks_per_frame: tpf,
+        duration: nf * tpf,
+        origin_x: 160i32,
+        origin_y: 199i32,
+        n_sprite: 0i32,
+        frames: move frames,
+    }
+}
+
+test "wire struct sizes and LE serialization match phase2 spec" {
+    assert std.mem.size_of<QavQuad>() == QAV_QUAD_BYTES
+    assert std.mem.size_of<AudioEvent>() == AUDIO_EVENT_BYTES
+    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES
+
+    let buf: Vec<u8> = Vec.new()
+    for _i in 0u64..64u64 {
+        buf.push(0u8)
+    }
+    let q = QavQuad {
+        tile_id: 2629i32,
+        center_x: 160.0f32,
+        center_y: 200.0f32,
+        scale_x: 1.0f32,
+        scale_y: 1.0f32,
+        angle_rad: 0.0f32,
+        shade: -128i8,
+        pal_id: 3u8,
+        stat_flags: QAV_FLAG_YFLIP | QAV_FLAG_TRANS67,
+        _pad: 0u32,
+    }
+    q.write_to_bytes(mut buf.slice_mut(0u64, 32u64), 0u64)
+    assert buf[0] == 0x45u8
+    assert buf[1] == 0x0au8
+    assert buf[24] == 0x80u8
+    assert buf[25] == 3u8
+    assert buf[26] == (QAV_FLAG_YFLIP | QAV_FLAG_TRANS67).to_u8()
+}
+
+test "SpriteId generation starts at 1 and skips 0 on wrap" {
+    let store = ActorStore.new()
+    let id1 = store.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, 1i16, 1i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 100i32)
+    assert id1.index == 0u16
+    assert id1.gen == 1u16
+    assert store.is_live(id1)
+    assert !store.is_live(SPRITE_NONE)
+
+    assert store.despawn(id1)
+    assert !store.is_live(id1)
+
+    let id2 = store.spawn(1i32, 1i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, 1i16, 1i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 100i32)
+    assert id2.index == 0u16
+    assert id2.gen == 2u16
+    assert !store.is_live(id1)
+    assert store.is_live(id2)
+
+    store.gen[0] = 65535u16
+    let id_hi = SpriteId { index: 0u16, gen: 65535u16 }
+    assert store.despawn(id_hi)
+    let id_wrapped = store.spawn(2i32, 2i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, 1i16, 1i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 100i32)
+    assert id_wrapped.gen == 1u16
+    assert store.is_live(id_wrapped)
+}
+
+test "cascade depth cap drops infinite txID <-> rxID loops" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(make_empty_sprite(100i32, 100i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_TOGGLE, 1i16))
+    sps.push(make_empty_sprite(200i32, 100i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_TOGGLE, 2i16))
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let x1 = formats.empty_xsprite()
+    x1.rx_id = 100u32
+    x1.tx_id = 101u32
+    x1.command = CMD_TOGGLE.to_u32()
+    x1.trigger_on = 1u32
+    x1.trigger_off = 1u32
+    xsp.push(x1)
+
+    let x2 = formats.empty_xsprite()
+    x2.rx_id = 101u32
+    x2.tx_id = 100u32
+    x2.command = CMD_TOGGLE.to_u32()
+    x2.trigger_on = 1u32
+    x2.trigger_off = 1u32
+    xsp.push(x2)
+
+    let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
+    let cmds: Vec<WorldCmd> = Vec.new()
+    cmds.push(WorldCmd.FireEvent { src_type: OBJ_SYSTEM, src_idx: 0u16, tx_id: 100u16, cmd: CMD_TOGGLE, causer: SPRITE_NONE, delay_ticks: 0u16 })
+    apply_commands(mut w, cmds)
+    assert w.cascade_overflows > 0u32
+}
+
+test "kSwitchCombo guards data3 <= 0 and wraps modulo when data3 > 0" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(make_empty_sprite(100i32, 100i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_COMBO, 1i16))
+    sps.push(make_empty_sprite(200i32, 100i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_COMBO, 2i16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let c1 = formats.empty_xsprite()
+    c1.data1 = 0i32
+    c1.data2 = 2i32
+    c1.data3 = 0i32
+    xsp.push(c1)
+
+    let c2 = formats.empty_xsprite()
+    c2.data1 = 0i32
+    c2.data2 = 2i32
+    c2.data3 = 3i32
+    xsp.push(c2)
+
+    let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
+    let cmds: Vec<WorldCmd> = Vec.new()
+    operate_sprite(mut w, 0u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+    assert w.geo.x_sprites[1].data1 == 0i32
+
+    operate_sprite(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+    assert w.geo.x_sprites[2].data1 == 1i32
+    assert w.geo.x_sprites[2].state == 0u32
+    operate_sprite(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+    assert w.geo.x_sprites[2].data1 == 2i32
+    assert w.geo.x_sprites[2].state == 1u32
+    operate_sprite(mut w, 1u64, CMD_ON, OBJ_SYSTEM, 0u16, SPRITE_NONE, mut cmds)
+    assert w.geo.x_sprites[2].data1 == 0i32
+    assert w.geo.x_sprites[2].state == 0u32
+}
+
+test "QAV frame-0 callback, negative callback ignore, RS_YFLIP, and RS_TRANS_MASK" {
+    let w = make_box_world(-16384i32, 0i32)
+    w.player.has_weapon = [false, true, true, true]
+    w.player.ammo[AMMO_FLARES] = 5i32
+    w.player.ammo[AMMO_SHELLS] = 5i32
+    let assets = SimAssets.empty()
+
+    let t_opaque = formats.QavTileFrame { picnum: 100i32, x: 10i32, y: -5i32, z: 65536i32, stat: 0x20i32, shade: -10i8, palnum: 2u8, angle: 0u16 }
+    let t_t33 = formats.QavTileFrame { picnum: 101i32, x: 0i32, y: 0i32, z: 65536i32, stat: 0x01i32 | 0x04i32, shade: 0i8, palnum: 0u8, angle: 0u16 }
+    let t_t67 = formats.QavTileFrame { picnum: 102i32, x: 0i32, y: 0i32, z: 77824i32, stat: 0x21i32 | 0x100i32 | formats.QAV_ORIENT_LEFT, shade: -128i8, palnum: 0u8, angle: 0u16 }
+
+    assets.qavs[QAV_FLARE_FIRE.to_u64()] = .Some(make_synth_qav(8i32, [-1i32, 1i32], [t_opaque, t_t33]))
+    assets.qavs[QAV_SHOT_FIRE_BOTH.to_u64()] = .Some(make_synth_qav(5i32, [2i32], [t_t67]))
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let fired_flare0 = start_qav(mut w, assets, QAV_FLARE_FIRE, CB_FLARE_FIRE, mut cmds)
+    assert fired_flare0 == 0u32
+    assert cmds.len() == 0u64
+
+    let fired_shot0 = start_qav(mut w, assets, QAV_SHOT_FIRE_BOTH, CB_SHOT_DOUBLE, mut cmds)
+    assert fired_shot0 == 1u32
+    assert w.player.ammo[AMMO_SHELLS] == 3i32
+
+    let quads: Vec<QavQuad> = Vec.new()
+    build_qav_quads(w, assets, mut quads)
+    assert quads.len() == 1u64
+    let q0 = quads[0]
+    assert (q0.stat_flags & QAV_FLAG_TRANS67) != 0u16
+    assert (q0.stat_flags & QAV_FLAG_TRANS33) == 0u16
+    assert (q0.stat_flags & QAV_FLAG_YFLIP) != 0u16
+    assert (q0.stat_flags & QAV_FLAG_ALIGN_L) != 0u16
+    assert std.f32.abs(q0.angle_rad - std.f32.PI) < 0.01f32
+    assert q0.shade == -128i8
+
+    w.player.weapon_qav = QAV_FLARE_FIRE
+    w.player.weapon_timer = 16i32
+    build_qav_quads(w, assets, mut quads)
+    assert quads.len() == 1u64
+    assert quads[0].center_x == 170.0f32
+    assert quads[0].center_y == 195.0f32
+    assert (quads[0].stat_flags & (QAV_FLAG_TRANS33 | QAV_FLAG_TRANS67)) == 0u16
+    assert quads[0].pal_id == 2u8
+
+    w.player.weapon_timer = 8i32
+    build_qav_quads(w, assets, mut quads)
+    assert (quads[0].stat_flags & QAV_FLAG_TRANS33) != 0u16
+    assert (quads[0].stat_flags & QAV_FLAG_YFLIP) != 0u16
+}
+
+test "grant_test_weapons bit12 equips flare gun and shotgun with ammo" {
+    let w = make_box_world(-16384i32, 0i32)
+    assert !w.player.has_weapon[WPN_FLARE.to_u64()]
+    assert !w.player.has_weapon[WPN_SHOTGUN.to_u64()]
+    let assets = SimAssets.empty()
+    let inp = SimInput.empty()
+    inp.input_bits = INPUT_GRANT_TEST_WEAPONS
+    sim_tick(mut w, assets, inp)
+    assert w.player.has_weapon[WPN_FLARE.to_u64()]
+    assert w.player.has_weapon[WPN_SHOTGUN.to_u64()]
+    assert w.player.ammo[AMMO_FLARES] >= 20i32
+    assert w.player.ammo[AMMO_SHELLS] >= 20i32
+}

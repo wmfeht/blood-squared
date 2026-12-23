@@ -226,27 +226,28 @@ fn emit_sprite_quad(
     }
 }
 
-pub fn build_sprite_quads(
+pub fn build_sprite_quads_slice(
     map: formats.BloodMap,
     ts: formats.TileSet,
+    sprites: [formats.Sprite],
     sector_stack: [u16],
     cam_x: f32,
     cam_y: f32,
     cam_z: f32,
     cam_yaw: f32,
-    stack_filter: i32,
+    stack_id: i32,
     mut out_verts: Vec<SceneVertex>,
 ) -> SpriteCounts {
     let opaque_verts_buf: Vec<SceneVertex> = Vec.new()
     let trans_verts_buf: Vec<SceneVertex> = Vec.new()
     let trans_keys: Vec<SpriteSortKey> = Vec.new()
 
-    for sp in map.sprites {
-        if stack_filter >= 0i32 {
+    for sp in sprites {
+        if stack_id >= 0i32 {
             if sp.sectnum < 0i16 || sp.sectnum.to_u64() >= sector_stack.len() {
                 continue
             }
-            if sector_stack[sp.sectnum.to_u64()].to_i32() != stack_filter {
+            if sector_stack[sp.sectnum.to_u64()].to_i32() != stack_id {
                 continue
             }
         }
@@ -284,4 +285,29 @@ pub fn build_sprite_quads(
         opaque_verts: opaque_verts,
         trans_verts: trans_verts,
     }
+}
+
+pub fn build_sprite_quads(
+    map: formats.BloodMap,
+    ts: formats.TileSet,
+    sector_stack: [u16],
+    cam_x: f32,
+    cam_y: f32,
+    cam_z: f32,
+    cam_yaw: f32,
+    stack_filter: i32,
+    mut out_verts: Vec<SceneVertex>,
+) -> SpriteCounts {
+    build_sprite_quads_slice(
+        map,
+        ts,
+        map.sprites.view_of(),
+        sector_stack,
+        cam_x,
+        cam_y,
+        cam_z,
+        cam_yaw,
+        stack_filter,
+        mut out_verts,
+    )
 }

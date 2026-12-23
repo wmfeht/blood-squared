@@ -1,0 +1,102 @@
+namespace scene
+
+test "RorPair captures marker XY and refresh_ror_pairs triggers full_rebuild_pending" {
+    let ts = make_art_tileset([64i16], [64i16], [0u32])?
+
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    sectors.push(default_sector(4i16, 4i16, 8192i32, 24576i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 4i16, -1i16, -1i16, 0u16))
+
+    let up_sp = default_sprite(256i32, 384i32, 0i32, 0u16, 0i16, 0i16)
+    up_sp.lotag = MARKER_UP_STACK
+    up_sp.extra = 1i16
+    let low_sp = default_sprite(512i32, 640i32, 8192i32, 0u16, 0i16, 1i16)
+    low_sp.lotag = MARKER_LOW_STACK
+    low_sp.extra = 2i16
+
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    sprites.push(up_sp)
+    sprites.push(low_sp)
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let x1 = formats.empty_xsprite()
+    x1.data1 = 7i32
+    xsp.push(x1)
+    let x2 = formats.empty_xsprite()
+    x2.data1 = 7i32
+    xsp.push(x2)
+
+    let m = make_map(move sectors, move walls, move sprites)
+    m.x_sectors = move xs
+    m.x_walls = move xw
+    m.x_sprites = move xsp
+    let part = build_ror_partition(m)
+    assert part.pairs.len() == 1u64
+    let p = part.pairs[0]
+    assert p.up_x == 256i32
+    assert p.up_y == 384i32
+    assert p.low_x == 512i32
+    assert p.low_y == 640i32
+
+    let sc = build_scene(m, ts)
+    assert !sc.full_rebuild_pending
+
+    // Moving an unrelated Z value does not trigger refresh; moving floor_z of up_sec does.
+    m.sectors[0].floor_z = -4096i32
+    sc.mark_sector_dirty(0u32)
+    let _r = sc.rebuild_dirty(m, ts)
+    assert sc.take_full_rebuild_pending()
+    assert !sc.full_rebuild_pending
+    assert sc.ror_links.len() == 2u64
+    // offset_gl[1] = -(up_snap - low_snap) * Z_SCALE = -(-4096 - 8192) / 1024 = 12.0
+    assert approx_eq(sc.ror_links[0].offset_gl[1], 12.0f32, 0.001f32)
+    assert approx_eq(sc.ror_links[1].clip_y, 4.0f32, 0.001f32)
+}
+
+test "build_sprites_slice uses caller sprite slice instead of map.sprites" {
+    let ts = make_art_tileset([32i16], [32i16], [0u32])?
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(default_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let m = make_map(move sectors, move walls, move sprites)
+    m.x_sectors = move xs
+    m.x_walls = move xw
+    m.x_sprites = move xsp
+    let sc = build_scene(m, ts)
+
+    let ext_sprites: Vec<formats.Sprite> = Vec.new()
+    ext_sprites.push(default_sprite(512i32, 512i32, 0i32, 0u16, 0i16, 0i16))
+
+    let verts: Vec<SceneVertex> = Vec.new()
+    let counts = sc.build_sprites_slice(m, ts, ext_sprites.view_of(), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut verts)
+    assert counts.opaque_verts == 12u32
+    assert counts.trans_verts == 0u32
+    assert verts.len() == 12u64
+}
