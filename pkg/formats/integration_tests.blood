@@ -68,6 +68,48 @@ test "real BLOOD.RFF, BLOOD.PAL, and E1M1.MAP parse cleanly" {
         assert xsp4.data2 == 600i32
         assert xsp4.data3 == 35i32
         assert xsp4.data4 == 30u32
+
+        // Phase 2 CRC32 & expanded X-type spot checks (docs/phase2-architecture.md §3).
+        assert validate_map_crc32(e1m1_bytes.view_of())
+        assert crc32_ieee(e1m1_bytes.view_range(0u64, e1m1_bytes.len() - 4u64)) == 0x76937196u32
+        assert m.x_sectors.len() == 102u64 // 101 + sentinel slot 0
+        assert m.x_walls.len() == 50u64    // 49 + sentinel slot 0
+        assert m.x_sprites.len() == 452u64 // 451 + sentinel slot 0
+
+        let xs28 = m.x_sectors[m.sectors[28].extra.to_u64()]
+        assert xs28.marker0 == 44u16 && xs28.marker1 == 45u16
+        let xs30 = m.x_sectors[m.sectors[30].extra.to_u64()]
+        assert xs30.marker0 == 42u16 && xs30.marker1 == 43u16
+
+        let xs50 = m.x_sectors[m.sectors[50].extra.to_u64()]
+        assert xs50.command == 5u32 && xs50.tx_id == 106u32 && xs50.rx_id == 105u32
+        let xs51 = m.x_sectors[m.sectors[51].extra.to_u64()]
+        assert xs51.rx_id == 106u32 && xs51.busy_time_a == 0u16 && xs51.busy_time_b == 0u16
+
+        let xs26 = m.x_sectors[m.sectors[26].extra.to_u64()]
+        assert xs26.state == 1u32 && xs26.marker0 == 39u16 && xs26.marker1 == 65535u16
+
+        let xs70 = m.x_sectors[m.sectors[70].extra.to_u64()]
+        assert xs70.state == 1u32
+        let xs87 = m.x_sectors[m.sectors[87].extra.to_u64()]
+        assert xs87.state == 1u32
+
+        let xs125 = m.x_sectors[m.sectors[125].extra.to_u64()]
+        assert xs125.busy_wave_a == 1u8 && xs125.busy_wave_b == 1u8
+
+        let key1_walls: [u64; 8] = [410u64, 411u64, 412u64, 413u64, 417u64, 418u64, 419u64, 420u64]
+        for wi in key1_walls {
+            let xw = m.x_walls[m.walls[wi].extra.to_u64()]
+            assert xw.key == 1u8
+        }
+        let key4_walls: [u64; 6] = [821u64, 822u64, 823u64, 829u64, 830u64, 831u64]
+        for wi in key4_walls {
+            let xw = m.x_walls[m.walls[wi].extra.to_u64()]
+            assert xw.key == 4u8
+        }
+
+        let xsp537 = m.x_sprites[m.sprites[537].extra.to_u64()]
+        assert xsp537.tx_id == 4u32 && xsp537.push
     }
 }
 

@@ -1,0 +1,701 @@
+namespace formats
+
+@derive(Copy, Eq)
+pub struct XSector {
+    pub reference: i32,
+    pub state: u32,
+    pub busy: u32,
+    pub data: u32,
+    pub tx_id: u32,
+    pub busy_wave_a: u8,
+    pub busy_wave_b: u8,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+    pub busy_time_a: u16,
+    pub wait_time_a: u16,
+    pub rest_state: u8,
+    pub interruptable: bool,
+    pub amplitude: i8,
+    pub freq: u8,
+    pub re_trigger_a: bool,
+    pub re_trigger_b: bool,
+    pub phase: u8,
+    pub wave: u8,
+    pub shade_always: bool,
+    pub shade_floor: bool,
+    pub shade_ceil: bool,
+    pub shade_walls: bool,
+    pub shade: i8,
+    pub pan_always: bool,
+    pub pan_floor: bool,
+    pub pan_ceil: bool,
+    pub drag: bool,
+    pub underwater: bool,
+    pub depth: u8,
+    pub pan_vel: u8,
+    pub pan_angle: u16,
+    pub decoupled: bool,
+    pub trigger_once: bool,
+    pub is_triggered: bool,
+    pub key: u8,
+    pub push: bool,
+    pub vector: bool,
+    pub enter: bool,
+    pub exit: bool,
+    pub wall_push: bool,
+    pub color: bool,
+    pub busy_time_b: u16,
+    pub wait_time_b: u16,
+    pub stop_on: bool,
+    pub stop_off: bool,
+    pub ceil_pal: u8,
+    pub off_ceil_z: i32,
+    pub on_ceil_z: i32,
+    pub off_floor_z: i32,
+    pub on_floor_z: i32,
+    pub marker0: u16,
+    pub marker1: u16,
+    pub crush: bool,
+    pub ceil_xpan_frac: u8,
+    pub ceil_ypan_frac: u8,
+    pub floor_xpan_frac: u8,
+    pub damage_type: u8,
+    pub floor_pal: u8,
+    pub floor_ypan_frac: u8,
+    pub locked: bool,
+    pub wind_vel: u16,
+    pub wind_ang: u16,
+    pub wind_always: bool,
+    pub dude_lockout: bool,
+    pub bob_theta: u16,
+    pub bob_z_range: u8,
+    pub bob_speed: i16,
+    pub bob_always: bool,
+    pub bob_floor: bool,
+    pub bob_ceil: bool,
+    pub bob_rotate: bool,
+}
+
+@derive(Copy, Eq)
+pub struct XWall {
+    pub reference: i32,
+    pub state: u32,
+    pub busy: u32,
+    pub data: i32,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+    pub busy_time: u16,
+    pub wait_time: u16,
+    pub rest_state: u8,
+    pub interruptable: bool,
+    pub pan_always: bool,
+    pub pan_x_vel: i8,
+    pub pan_y_vel: i8,
+    pub decoupled: bool,
+    pub trigger_once: bool,
+    pub is_triggered: bool,
+    pub key: u8,
+    pub trigger_push: bool,
+    pub trigger_vector: bool,
+    pub trigger_touch: bool,
+    pub xpan_frac: u8,
+    pub ypan_frac: u8,
+    pub locked: bool,
+    pub dude_lockout: bool,
+}
+
+@derive(Copy, Eq)
+pub struct XSprite {
+    pub reference: i32,
+    pub state: u32,
+    pub busy: u32,
+    pub tx_id: u32,
+    pub rx_id: u32,
+    pub command: u32,
+    pub trigger_on: u32,
+    pub trigger_off: u32,
+    pub wave: u8,
+    pub busy_time: u16,
+    pub wait_time: u16,
+    pub rest_state: u8,
+    pub interruptable: bool,
+    pub respawn_pending: u8,
+    pub l_t: bool,
+    pub drop_msg: u8,
+    pub decoupled: bool,
+    pub trigger_once: bool,
+    pub is_triggered: bool,
+    pub key: u8,
+    pub push: bool,
+    pub vector: bool,
+    pub impact: bool,
+    pub pickup: bool,
+    pub touch: bool,
+    pub sight: bool,
+    pub proximity: bool,
+    pub l_skill: u8,
+    pub l_s: bool,
+    pub l_b: bool,
+    pub l_c: bool,
+    pub dude_lockout: bool,
+    pub data1: i32,
+    pub data2: i32,
+    pub data3: i32,
+    pub goal_ang: u16,
+    pub dodge_dir: i8,
+    pub locked: bool,
+    pub medium: u8,
+    pub respawn: u8,
+    pub data4: u32,
+    pub lock_msg: u8,
+    pub health: u16,
+    pub dude_deaf: bool,
+    pub dude_ambush: bool,
+    pub dude_guard: bool,
+    pub dude_flag4: bool,
+    pub target: i16,
+    pub target_x: i32,
+    pub target_y: i32,
+    pub target_z: i32,
+    pub burn_time: u16,
+    pub burn_source: i16,
+    pub height: u16,
+    pub state_timer: u16,
+}
+
+fn read_bool(mut br: BitReader) -> bool fails { FormatError } {
+    br.read_unsigned(1u32)? != 0u32
+}
+
+pub fn empty_xsector() -> XSector {
+    XSector {
+        reference: -1i32,
+        state: 0u32,
+        busy: 0u32,
+        data: 0u32,
+        tx_id: 0u32,
+        busy_wave_a: 0u8,
+        busy_wave_b: 0u8,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+        busy_time_a: 0u16,
+        wait_time_a: 0u16,
+        rest_state: 0u8,
+        interruptable: false,
+        amplitude: 0i8,
+        freq: 0u8,
+        re_trigger_a: false,
+        re_trigger_b: false,
+        phase: 0u8,
+        wave: 0u8,
+        shade_always: false,
+        shade_floor: false,
+        shade_ceil: false,
+        shade_walls: false,
+        shade: 0i8,
+        pan_always: false,
+        pan_floor: false,
+        pan_ceil: false,
+        drag: false,
+        underwater: false,
+        depth: 0u8,
+        pan_vel: 0u8,
+        pan_angle: 0u16,
+        decoupled: false,
+        trigger_once: false,
+        is_triggered: false,
+        key: 0u8,
+        push: false,
+        vector: false,
+        enter: false,
+        exit: false,
+        wall_push: false,
+        color: false,
+        busy_time_b: 0u16,
+        wait_time_b: 0u16,
+        stop_on: false,
+        stop_off: false,
+        ceil_pal: 0u8,
+        off_ceil_z: 0i32,
+        on_ceil_z: 0i32,
+        off_floor_z: 0i32,
+        on_floor_z: 0i32,
+        marker0: 0u16,
+        marker1: 0u16,
+        crush: false,
+        ceil_xpan_frac: 0u8,
+        ceil_ypan_frac: 0u8,
+        floor_xpan_frac: 0u8,
+        damage_type: 0u8,
+        floor_pal: 0u8,
+        floor_ypan_frac: 0u8,
+        locked: false,
+        wind_vel: 0u16,
+        wind_ang: 0u16,
+        wind_always: false,
+        dude_lockout: false,
+        bob_theta: 0u16,
+        bob_z_range: 0u8,
+        bob_speed: 0i16,
+        bob_always: false,
+        bob_floor: false,
+        bob_ceil: false,
+        bob_rotate: false,
+    }
+}
+
+pub fn empty_xwall() -> XWall {
+    XWall {
+        reference: -1i32,
+        state: 0u32,
+        busy: 0u32,
+        data: 0i32,
+        tx_id: 0u32,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+        busy_time: 0u16,
+        wait_time: 0u16,
+        rest_state: 0u8,
+        interruptable: false,
+        pan_always: false,
+        pan_x_vel: 0i8,
+        pan_y_vel: 0i8,
+        decoupled: false,
+        trigger_once: false,
+        is_triggered: false,
+        key: 0u8,
+        trigger_push: false,
+        trigger_vector: false,
+        trigger_touch: false,
+        xpan_frac: 0u8,
+        ypan_frac: 0u8,
+        locked: false,
+        dude_lockout: false,
+    }
+}
+
+pub fn empty_xsprite() -> XSprite {
+    XSprite {
+        reference: -1i32,
+        state: 0u32,
+        busy: 0u32,
+        tx_id: 0u32,
+        rx_id: 0u32,
+        command: 0u32,
+        trigger_on: 0u32,
+        trigger_off: 0u32,
+        wave: 0u8,
+        busy_time: 0u16,
+        wait_time: 0u16,
+        rest_state: 0u8,
+        interruptable: false,
+        respawn_pending: 0u8,
+        l_t: false,
+        drop_msg: 0u8,
+        decoupled: false,
+        trigger_once: false,
+        is_triggered: false,
+        key: 0u8,
+        push: false,
+        vector: false,
+        impact: false,
+        pickup: false,
+        touch: false,
+        sight: false,
+        proximity: false,
+        l_skill: 0u8,
+        l_s: false,
+        l_b: false,
+        l_c: false,
+        dude_lockout: false,
+        data1: 0i32,
+        data2: 0i32,
+        data3: 0i32,
+        goal_ang: 0u16,
+        dodge_dir: 0i8,
+        locked: false,
+        medium: 0u8,
+        respawn: 0u8,
+        data4: 0u32,
+        lock_msg: 0u8,
+        health: 0u16,
+        dude_deaf: false,
+        dude_ambush: false,
+        dude_guard: false,
+        dude_flag4: false,
+        target: 0i16,
+        target_x: 0i32,
+        target_y: 0i32,
+        target_z: 0i32,
+        burn_time: 0u16,
+        burn_source: 0i16,
+        height: 0u16,
+        state_timer: 0u16,
+    }
+}
+
+/// Decodes a 60-byte (480-bit) XSECTOR matching NBlood db.cpp:1011-1081.
+fn decode_xsector(buf: [u8], sector_idx: i32) -> XSector fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let busy = br.read_unsigned(17u32)?
+    let data = br.read_unsigned(16u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let busy_wave_a = br.read_unsigned(3u32)?.to_u8()
+    let busy_wave_b = br.read_unsigned(3u32)?.to_u8()
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    let busy_time_a = br.read_unsigned(12u32)?.to_u16()
+    let wait_time_a = br.read_unsigned(12u32)?.to_u16()
+    let rest_state = br.read_unsigned(1u32)?.to_u8()
+    let interruptable = read_bool(mut br)?
+    let amplitude = br.read_signed(8u32)?.to_i8()
+    let freq = br.read_unsigned(8u32)?.to_u8()
+    let re_trigger_a = read_bool(mut br)?
+    let re_trigger_b = read_bool(mut br)?
+    let phase = br.read_unsigned(8u32)?.to_u8()
+    let wave = br.read_unsigned(4u32)?.to_u8()
+    let shade_always = read_bool(mut br)?
+    let shade_floor = read_bool(mut br)?
+    let shade_ceil = read_bool(mut br)?
+    let shade_walls = read_bool(mut br)?
+    let shade = br.read_signed(8u32)?.to_i8()
+    let pan_always = read_bool(mut br)?
+    let pan_floor = read_bool(mut br)?
+    let pan_ceil = read_bool(mut br)?
+    let drag = read_bool(mut br)?
+    let underwater = read_bool(mut br)?
+    let depth = br.read_unsigned(3u32)?.to_u8()
+    let pan_vel = br.read_unsigned(8u32)?.to_u8()
+    let pan_angle = br.read_unsigned(11u32)?.to_u16()
+    let _unused1 = br.read_unsigned(1u32)?
+    let decoupled = read_bool(mut br)?
+    let trigger_once = read_bool(mut br)?
+    let is_triggered = read_bool(mut br)?
+    let key = br.read_unsigned(3u32)?.to_u8()
+    let push = read_bool(mut br)?
+    let vector = read_bool(mut br)?
+    let _reserved = br.read_unsigned(1u32)?
+    let enter = read_bool(mut br)?
+    let exit = read_bool(mut br)?
+    let wall_push = read_bool(mut br)?
+    let color = read_bool(mut br)?
+    let _unused2 = br.read_unsigned(1u32)?
+    let busy_time_b = br.read_unsigned(12u32)?.to_u16()
+    let wait_time_b = br.read_unsigned(12u32)?.to_u16()
+    let stop_on = read_bool(mut br)?
+    let stop_off = read_bool(mut br)?
+    let ceil_pal = br.read_unsigned(4u32)?.to_u8()
+    let off_ceil_z = br.read_signed(32u32)?
+    let on_ceil_z = br.read_signed(32u32)?
+    let off_floor_z = br.read_signed(32u32)?
+    let on_floor_z = br.read_signed(32u32)?
+    let marker0 = br.read_unsigned(16u32)?.to_u16()
+    let marker1 = br.read_unsigned(16u32)?.to_u16()
+    let crush = read_bool(mut br)?
+    let ceil_xpan_frac = br.read_unsigned(8u32)?.to_u8()
+    let ceil_ypan_frac = br.read_unsigned(8u32)?.to_u8()
+    let floor_xpan_frac = br.read_unsigned(8u32)?.to_u8()
+    let damage_type = br.read_unsigned(3u32)?.to_u8()
+    let floor_pal = br.read_unsigned(4u32)?.to_u8()
+    let floor_ypan_frac = br.read_unsigned(8u32)?.to_u8()
+    let locked = read_bool(mut br)?
+    // Wind velocity is 10 bits on disk.
+    let wind_vel = br.read_unsigned(10u32)?.to_u16()
+    let wind_ang = br.read_unsigned(11u32)?.to_u16()
+    let wind_always = read_bool(mut br)?
+    let dude_lockout = read_bool(mut br)?
+    let bob_theta = br.read_unsigned(11u32)?.to_u16()
+    let bob_z_range = br.read_unsigned(5u32)?.to_u8()
+    let bob_speed = br.read_signed(12u32)?.to_i16()
+    let bob_always = read_bool(mut br)?
+    let bob_floor = read_bool(mut br)?
+    let bob_ceil = read_bool(mut br)?
+    let bob_rotate = read_bool(mut br)?
+    if br.bit_offset() != 480u64 {
+        fail .Corrupt
+    }
+    XSector {
+        reference: sector_idx,
+        state: state,
+        busy: busy,
+        data: data,
+        tx_id: tx_id,
+        busy_wave_a: busy_wave_a,
+        busy_wave_b: busy_wave_b,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+        busy_time_a: busy_time_a,
+        wait_time_a: wait_time_a,
+        rest_state: rest_state,
+        interruptable: interruptable,
+        amplitude: amplitude,
+        freq: freq,
+        re_trigger_a: re_trigger_a,
+        re_trigger_b: re_trigger_b,
+        phase: phase,
+        wave: wave,
+        shade_always: shade_always,
+        shade_floor: shade_floor,
+        shade_ceil: shade_ceil,
+        shade_walls: shade_walls,
+        shade: shade,
+        pan_always: pan_always,
+        pan_floor: pan_floor,
+        pan_ceil: pan_ceil,
+        drag: drag,
+        underwater: underwater,
+        depth: depth,
+        pan_vel: pan_vel,
+        pan_angle: pan_angle,
+        decoupled: decoupled,
+        trigger_once: trigger_once,
+        is_triggered: is_triggered,
+        key: key,
+        push: push,
+        vector: vector,
+        enter: enter,
+        exit: exit,
+        wall_push: wall_push,
+        color: color,
+        busy_time_b: busy_time_b,
+        wait_time_b: wait_time_b,
+        stop_on: stop_on,
+        stop_off: stop_off,
+        ceil_pal: ceil_pal,
+        off_ceil_z: off_ceil_z,
+        on_ceil_z: on_ceil_z,
+        off_floor_z: off_floor_z,
+        on_floor_z: on_floor_z,
+        marker0: marker0,
+        marker1: marker1,
+        crush: crush,
+        ceil_xpan_frac: ceil_xpan_frac,
+        ceil_ypan_frac: ceil_ypan_frac,
+        floor_xpan_frac: floor_xpan_frac,
+        damage_type: damage_type,
+        floor_pal: floor_pal,
+        floor_ypan_frac: floor_ypan_frac,
+        locked: locked,
+        wind_vel: wind_vel,
+        wind_ang: wind_ang,
+        wind_always: wind_always,
+        dude_lockout: dude_lockout,
+        bob_theta: bob_theta,
+        bob_z_range: bob_z_range,
+        bob_speed: bob_speed,
+        bob_always: bob_always,
+        bob_floor: bob_floor,
+        bob_ceil: bob_ceil,
+        bob_rotate: bob_rotate,
+    }
+}
+
+/// Decodes a 24-byte (192-bit) XWALL matching NBlood db.cpp:1126-1161.
+fn decode_xwall(buf: [u8], wall_idx: i32) -> XWall fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let busy = br.read_unsigned(17u32)?
+    let data = br.read_signed(16u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let _unused1 = br.read_unsigned(6u32)?
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    let busy_time = br.read_unsigned(12u32)?.to_u16()
+    let wait_time = br.read_unsigned(12u32)?.to_u16()
+    let rest_state = br.read_unsigned(1u32)?.to_u8()
+    let interruptable = read_bool(mut br)?
+    let pan_always = read_bool(mut br)?
+    let pan_x_vel = br.read_signed(8u32)?.to_i8()
+    let pan_y_vel = br.read_signed(8u32)?.to_i8()
+    let decoupled = read_bool(mut br)?
+    let trigger_once = read_bool(mut br)?
+    let is_triggered = read_bool(mut br)?
+    let key = br.read_unsigned(3u32)?.to_u8()
+    let trigger_push = read_bool(mut br)?
+    let trigger_vector = read_bool(mut br)?
+    let trigger_touch = read_bool(mut br)?
+    let _unused2 = br.read_unsigned(2u32)?
+    let xpan_frac = br.read_unsigned(8u32)?.to_u8()
+    let ypan_frac = br.read_unsigned(8u32)?.to_u8()
+    let locked = read_bool(mut br)?
+    let dude_lockout = read_bool(mut br)?
+    let _unused3 = br.read_unsigned(4u32)?
+    br.skip_bits(32u32)?
+    if br.bit_offset() != 192u64 {
+        fail .Corrupt
+    }
+    XWall {
+        reference: wall_idx,
+        state: state,
+        busy: busy,
+        data: data,
+        tx_id: tx_id,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+        busy_time: busy_time,
+        wait_time: wait_time,
+        rest_state: rest_state,
+        interruptable: interruptable,
+        pan_always: pan_always,
+        pan_x_vel: pan_x_vel,
+        pan_y_vel: pan_y_vel,
+        decoupled: decoupled,
+        trigger_once: trigger_once,
+        is_triggered: is_triggered,
+        key: key,
+        trigger_push: trigger_push,
+        trigger_vector: trigger_vector,
+        trigger_touch: trigger_touch,
+        xpan_frac: xpan_frac,
+        ypan_frac: ypan_frac,
+        locked: locked,
+        dude_lockout: dude_lockout,
+    }
+}
+
+/// Decodes a 56-byte (448-bit) XSPRITE matching NBlood db.cpp:1212-1274.
+fn decode_xsprite(buf: [u8], sprite_idx: i32) -> XSprite fails { FormatError } {
+    let br = BitReader.new(buf)
+    let _ref = br.read_signed(14u32)?
+    let state = br.read_unsigned(1u32)?
+    let busy = br.read_unsigned(17u32)?
+    let tx_id = br.read_unsigned(10u32)?
+    let rx_id = br.read_unsigned(10u32)?
+    let command = br.read_unsigned(8u32)?
+    let trigger_on = br.read_unsigned(1u32)?
+    let trigger_off = br.read_unsigned(1u32)?
+    let wave = br.read_unsigned(2u32)?.to_u8()
+    let busy_time = br.read_unsigned(12u32)?.to_u16()
+    let wait_time = br.read_unsigned(12u32)?.to_u16()
+    let rest_state = br.read_unsigned(1u32)?.to_u8()
+    let interruptable = read_bool(mut br)?
+    br.skip_bits(2u32)?
+    let respawn_pending = br.read_unsigned(2u32)?.to_u8()
+    br.skip_bits(1u32)?
+    let l_t = read_bool(mut br)?
+    let drop_msg = br.read_unsigned(8u32)?.to_u8()
+    let decoupled = read_bool(mut br)?
+    let trigger_once = read_bool(mut br)?
+    let is_triggered = read_bool(mut br)?
+    let key = br.read_unsigned(3u32)?.to_u8()
+    let push = read_bool(mut br)?
+    let vector = read_bool(mut br)?
+    let impact = read_bool(mut br)?
+    let pickup = read_bool(mut br)?
+    let touch = read_bool(mut br)?
+    let sight = read_bool(mut br)?
+    let proximity = read_bool(mut br)?
+    br.skip_bits(2u32)?
+    let l_skill = br.read_unsigned(5u32)?.to_u8()
+    let l_s = read_bool(mut br)?
+    let l_b = read_bool(mut br)?
+    let l_c = read_bool(mut br)?
+    let dude_lockout = read_bool(mut br)?
+    let data1 = br.read_signed(16u32)?
+    let data2 = br.read_signed(16u32)?
+    let data3 = br.read_signed(16u32)?
+    let goal_ang = br.read_unsigned(11u32)?.to_u16()
+    let dodge_dir = br.read_signed(2u32)?.to_i8()
+    let locked = read_bool(mut br)?
+    let medium = br.read_unsigned(2u32)?.to_u8()
+    let respawn = br.read_unsigned(2u32)?.to_u8()
+    let data4 = br.read_unsigned(16u32)?
+    br.skip_bits(6u32)?
+    let lock_msg = br.read_unsigned(8u32)?.to_u8()
+    // Health is 12 bits on disk (db.cpp:1264), not 20.
+    let health = br.read_unsigned(12u32)?.to_u16()
+    let dude_deaf = read_bool(mut br)?
+    let dude_ambush = read_bool(mut br)?
+    let dude_guard = read_bool(mut br)?
+    let dude_flag4 = read_bool(mut br)?
+    let target = br.read_signed(16u32)?.to_i16()
+    let target_x = br.read_signed(32u32)?
+    let target_y = br.read_signed(32u32)?
+    let target_z = br.read_signed(32u32)?
+    let burn_time = br.read_unsigned(16u32)?.to_u16()
+    let burn_source = br.read_signed(16u32)?.to_i16()
+    let height = br.read_unsigned(16u32)?.to_u16()
+    let state_timer = br.read_unsigned(16u32)?.to_u16()
+    // Trailing aiState pointer slot on disk.
+    br.skip_bits(32u32)?
+    if br.bit_offset() != 448u64 {
+        fail .Corrupt
+    }
+    XSprite {
+        reference: sprite_idx,
+        state: state,
+        busy: busy,
+        tx_id: tx_id,
+        rx_id: rx_id,
+        command: command,
+        trigger_on: trigger_on,
+        trigger_off: trigger_off,
+        wave: wave,
+        busy_time: busy_time,
+        wait_time: wait_time,
+        rest_state: rest_state,
+        interruptable: interruptable,
+        respawn_pending: respawn_pending,
+        l_t: l_t,
+        drop_msg: drop_msg,
+        decoupled: decoupled,
+        trigger_once: trigger_once,
+        is_triggered: is_triggered,
+        key: key,
+        push: push,
+        vector: vector,
+        impact: impact,
+        pickup: pickup,
+        touch: touch,
+        sight: sight,
+        proximity: proximity,
+        l_skill: l_skill,
+        l_s: l_s,
+        l_b: l_b,
+        l_c: l_c,
+        dude_lockout: dude_lockout,
+        data1: data1,
+        data2: data2,
+        data3: data3,
+        goal_ang: goal_ang,
+        dodge_dir: dodge_dir,
+        locked: locked,
+        medium: medium,
+        respawn: respawn,
+        data4: data4,
+        lock_msg: lock_msg,
+        health: health,
+        dude_deaf: dude_deaf,
+        dude_ambush: dude_ambush,
+        dude_guard: dude_guard,
+        dude_flag4: dude_flag4,
+        target: target,
+        target_x: target_x,
+        target_y: target_y,
+        target_z: target_z,
+        burn_time: burn_time,
+        burn_source: burn_source,
+        height: height,
+        state_timer: state_timer,
+    }
+}

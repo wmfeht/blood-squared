@@ -1,0 +1,155 @@
+namespace formats
+
+pub const QAV_MAGIC: [u8; 4] = [0x51u8, 0x41u8, 0x56u8, 0x1au8]
+pub const QAV_VERSION: i16 = 0x0200i16
+pub const QAV_MAX_FRAMES: i32 = 4096i32
+
+pub const QAV_ORIENT_LEFT: i32 = 16384i32
+pub const QAV_ORIENT_Q16: i32 = 32768i32
+
+pub const QAV_STAT_TRANS1: i32 = 0x1i32
+// 0x4 is RS_YFLIP, not xflip.
+pub const QAV_STAT_YFLIP: i32 = 0x4i32
+pub const QAV_STAT_TRANS2: i32 = 0x20i32
+pub const QAV_STAT_TRANS_MASK: i32 = 0x21i32
+pub const QAV_STAT_ROT180_XFLIP: i32 = 0x100i32
+
+const QAV_HEADER_SIZE: u64 = 36u64
+const QAV_FRAME_SIZE: u64 = 204u64
+
+@derive(Copy, Eq)
+pub struct QavSoundInfo {
+    pub sound: i32,
+    pub priority: u8,
+    pub snd_flags: u8,
+    pub snd_range: u8,
+    pub reserved: u8,
+}
+
+@derive(Copy, Eq)
+pub struct QavTileFrame {
+    pub picnum: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub stat: i32,
+    pub shade: i8,
+    pub palnum: u8,
+    pub angle: u16,
+}
+
+@derive(Copy, Eq)
+pub struct QavFrame {
+    pub callback_id: i32,
+    pub sound: QavSoundInfo,
+    pub tiles: [QavTileFrame; 8],
+}
+
+pub struct Qav {
+    pub version: i16,
+    pub n_frames: i32,
+    pub ticks_per_frame: i32,
+    pub duration: i32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub n_sprite: i32,
+    pub frames: Vec<QavFrame>,
+}
+
+fn read_qav_tile(mut r: std.bytes.Reader) -> QavTileFrame fails { FormatError } {
+    let picnum = r.i32_le() ?? fail .Truncated
+    let x = r.i32_le() ?? fail .Truncated
+    let y = r.i32_le() ?? fail .Truncated
+    let z = r.i32_le() ?? fail .Truncated
+    let stat = r.i32_le() ?? fail .Truncated
+    let shade = r.i8() ?? fail .Truncated
+    let palnum = r.u8() ?? fail .Truncated
+    let angle = r.u16_le() ?? fail .Truncated
+    QavTileFrame {
+        picnum: picnum,
+        x: x,
+        y: y,
+        z: z,
+        stat: stat,
+        shade: shade,
+        palnum: palnum,
+        angle: angle,
+    }
+}
+
+/// Parses a QAV animation lump matching NBlood qav.h / qav.cpp.
+pub fn Qav.parse(data: [u8]) -> Qav fails { FormatError } {
+    if data.len() < QAV_HEADER_SIZE {
+        fail .Truncated
+    }
+    if data[0] != QAV_MAGIC[0] || data[1] != QAV_MAGIC[1] || data[2] != QAV_MAGIC[2] || data[3] != QAV_MAGIC[3] {
+        fail .BadMagic
+    }
+
+    let r = std.bytes.Reader.new(data[4..data.len()])
+    let version = r.i16_le() ?? fail .Truncated
+    if version != QAV_VERSION {
+        fail .UnsupportedVersion
+    }
+    let _pad1 = r.take(2u64) ?? fail .Truncated
+    let n_frames = r.i32_le() ?? fail .Truncated
+    let ticks_per_frame = r.i32_le() ?? fail .Truncated
+    let duration = r.i32_le() ?? fail .Truncated
+    let origin_x = r.i32_le() ?? fail .Truncated
+    let origin_y = r.i32_le() ?? fail .Truncated
+    let n_sprite = r.i32_le() ?? fail .Truncated
+    let _pad3 = r.take(4u64) ?? fail .Truncated
+
+    if n_frames < 0i32 {
+        fail .Corrupt
+    }
+    if n_frames > QAV_MAX_FRAMES {
+        fail .Overflow
+    }
+    let nf = n_frames.to_u64()
+    if nf * QAV_FRAME_SIZE > data.len() - QAV_HEADER_SIZE {
+        fail .Truncated
+    }
+
+    let frames: Vec<QavFrame> = Vec.with_capacity(nf)
+    for _i in 0u64..nf {
+        // callback_id is signed; retail FLARFIR2 stores -1 on non-firing frames.
+        let callback_id = r.i32_le() ?? fail .Truncated
+        let sound_id = r.i32_le() ?? fail .Truncated
+        let priority = r.u8() ?? fail .Truncated
+        let snd_flags = r.u8() ?? fail .Truncated
+        let snd_range = r.u8() ?? fail .Truncated
+        let reserved = r.u8() ?? fail .Truncated
+        let sound = QavSoundInfo {
+            sound: sound_id,
+            priority: priority,
+            snd_flags: snd_flags,
+            snd_range: snd_range,
+            reserved: reserved,
+        }
+        let t0 = read_qav_tile(mut r)?
+        let t1 = read_qav_tile(mut r)?
+        let t2 = read_qav_tile(mut r)?
+        let t3 = read_qav_tile(mut r)?
+        let t4 = read_qav_tile(mut r)?
+        let t5 = read_qav_tile(mut r)?
+        let t6 = read_qav_tile(mut r)?
+        let t7 = read_qav_tile(mut r)?
+        frames.push(QavFrame {
+            callback_id: callback_id,
+            sound: sound,
+            tiles: [t0, t1, t2, t3, t4, t5, t6, t7],
+        })
+    }
+
+    Qav {
+        version: version,
+        n_frames: n_frames,
+        ticks_per_frame: ticks_per_frame,
+        duration: duration,
+        origin_x: origin_x,
+        origin_y: origin_y,
+        n_sprite: n_sprite,
+        frames: move frames,
+    }
+}

@@ -1,0 +1,134 @@
+namespace formats
+
+pub const SEQ_MAGIC: [u8; 4] = [0x53u8, 0x45u8, 0x51u8, 0x1au8]
+pub const SEQ_VERSION: i16 = 0x0300i16
+
+const SEQ_HEADER_SIZE: u64 = 16u64
+const SEQ_FRAME_SIZE: u64 = 8u64
+
+@derive(Copy, Eq)
+pub struct SeqFrame {
+    pub tile: u16,
+    pub transparent: bool,
+    pub transparent2: bool,
+    pub blockable: bool,
+    pub hittable: bool,
+    pub xrepeat: u8,
+    pub yrepeat: u8,
+    pub shade: i8,
+    pub pal: u8,
+    pub trigger: bool,
+    pub smoke: bool,
+    pub autoaim: bool,
+    pub pushable: bool,
+    pub play_sound: bool,
+    pub invisible: bool,
+    pub xflip: bool,
+    pub yflip: bool,
+    pub tile2: u8,
+    pub reserved: u8,
+}
+
+pub fn SeqFrame.full_tile(f: SeqFrame) -> i32 {
+    f.tile.to_i32() | (f.tile2.to_i32() << 12i32)
+}
+
+pub struct Seq {
+    pub version: i16,
+    pub n_frames: i16,
+    pub ticks_per_frame: i16,
+    pub sound_id: i16,
+    pub flags: i32,
+    pub frames: Vec<SeqFrame>,
+}
+
+/// Decodes a 64-bit LSB-first SEQFRAME matching NBlood seq.h.
+fn decode_seq_frame(buf: [u8]) -> SeqFrame fails { FormatError } {
+    let br = BitReader.new(buf)
+    let tile = br.read_unsigned(12u32)?.to_u16()
+    let transparent = br.read_unsigned(1u32)? != 0u32
+    let transparent2 = br.read_unsigned(1u32)? != 0u32
+    let blockable = br.read_unsigned(1u32)? != 0u32
+    let hittable = br.read_unsigned(1u32)? != 0u32
+    let xrepeat = br.read_unsigned(8u32)?.to_u8()
+    let yrepeat = br.read_unsigned(8u32)?.to_u8()
+    let shade = br.read_signed(8u32)?.to_i8()
+    let pal = br.read_unsigned(5u32)?.to_u8()
+    let trigger = br.read_unsigned(1u32)? != 0u32
+    let smoke = br.read_unsigned(1u32)? != 0u32
+    let autoaim = br.read_unsigned(1u32)? != 0u32
+    let pushable = br.read_unsigned(1u32)? != 0u32
+    let play_sound = br.read_unsigned(1u32)? != 0u32
+    let invisible = br.read_unsigned(1u32)? != 0u32
+    let xflip = br.read_unsigned(1u32)? != 0u32
+    let yflip = br.read_unsigned(1u32)? != 0u32
+    let tile2 = br.read_unsigned(4u32)?.to_u8()
+    let reserved = br.read_unsigned(7u32)?.to_u8()
+    if br.bit_offset() != 64u64 {
+        fail .Corrupt
+    }
+    SeqFrame {
+        tile: tile,
+        transparent: transparent,
+        transparent2: transparent2,
+        blockable: blockable,
+        hittable: hittable,
+        xrepeat: xrepeat,
+        yrepeat: yrepeat,
+        shade: shade,
+        pal: pal,
+        trigger: trigger,
+        smoke: smoke,
+        autoaim: autoaim,
+        pushable: pushable,
+        play_sound: play_sound,
+        invisible: invisible,
+        xflip: xflip,
+        yflip: yflip,
+        tile2: tile2,
+        reserved: reserved,
+    }
+}
+
+/// Parses a SEQ lump; tolerates trailing bytes (57/396 retail lumps carry 8 extra bytes).
+pub fn Seq.parse(data: [u8]) -> Seq fails { FormatError } {
+    if data.len() < SEQ_HEADER_SIZE {
+        fail .Truncated
+    }
+    if data[0] != SEQ_MAGIC[0] || data[1] != SEQ_MAGIC[1] || data[2] != SEQ_MAGIC[2] || data[3] != SEQ_MAGIC[3] {
+        fail .BadMagic
+    }
+
+    let r = std.bytes.Reader.new(data[4..SEQ_HEADER_SIZE])
+    let version = r.i16_le() ?? fail .Truncated
+    if version != SEQ_VERSION {
+        fail .UnsupportedVersion
+    }
+    let n_frames = r.i16_le() ?? fail .Truncated
+    let ticks_per_frame = r.i16_le() ?? fail .Truncated
+    let sound_id = r.i16_le() ?? fail .Truncated
+    let flags = r.i32_le() ?? fail .Truncated
+
+    if n_frames < 0i16 {
+        fail .Corrupt
+    }
+    let nf = n_frames.to_u64()
+    if nf * SEQ_FRAME_SIZE > data.len() - SEQ_HEADER_SIZE {
+        fail .Truncated
+    }
+
+    let frames: Vec<SeqFrame> = Vec.with_capacity(nf)
+    for i in 0u64..nf {
+        let off = SEQ_HEADER_SIZE + i * SEQ_FRAME_SIZE
+        frames.push(decode_seq_frame(data[off..(off + SEQ_FRAME_SIZE)])?)
+    }
+
+    Seq {
+        version: version,
+        n_frames: n_frames,
+        ticks_per_frame: ticks_per_frame,
+        sound_id: sound_id,
+        flags: flags,
+        frames: move frames,
+    }
+}

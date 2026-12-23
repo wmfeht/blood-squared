@@ -619,22 +619,19 @@ test "parallax sky, matched ROR caps, orphan ROR marker, camera_stack, and draw_
     sprites.push(orphan)
 
     let m = make_map(move sectors, move walls, move sprites)
-    m.x_sprites.push(formats.XSprite {
-        reference: -1i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
-        trigger_on: 0u32, trigger_off: 0u32, data1: 0i32, data2: 0i32, data3: 0i32, data4: 0u32,
-    })
-    m.x_sprites.push(formats.XSprite {
-        reference: 0i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
-        trigger_on: 0u32, trigger_off: 0u32, data1: 7i32, data2: 0i32, data3: 0i32, data4: 0u32,
-    })
-    m.x_sprites.push(formats.XSprite {
-        reference: 1i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
-        trigger_on: 0u32, trigger_off: 0u32, data1: 7i32, data2: 0i32, data3: 0i32, data4: 0u32,
-    })
-    m.x_sprites.push(formats.XSprite {
-        reference: 2i32, state: 0u32, tx_id: 0u32, rx_id: 0u32, command: 0u32,
-        trigger_on: 0u32, trigger_off: 0u32, data1: 99i32, data2: 0i32, data3: 0i32, data4: 0u32,
-    })
+    let xs1 = formats.empty_xsprite()
+    xs1.reference = 0i32
+    xs1.data1 = 7i32
+    let xs2 = formats.empty_xsprite()
+    xs2.reference = 1i32
+    xs2.data1 = 7i32
+    let xs3 = formats.empty_xsprite()
+    xs3.reference = 2i32
+    xs3.data1 = 99i32
+    m.x_sprites.push(formats.empty_xsprite())
+    m.x_sprites.push(xs1)
+    m.x_sprites.push(xs2)
+    m.x_sprites.push(xs3)
 
     let sc = build_scene(m, ts)
     assert sc.sky.len() == 6u64
