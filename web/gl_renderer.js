@@ -472,14 +472,18 @@ export function createGlRenderer(canvas) {
         const viewProjShifted = mat4Mul(proj, viewShifted);
         drawWorldStack(wasm, link.dstStack, camShifted, cam.yaw, viewShifted, viewProjShifted, true, clipPlane, true);
       }
+      gl.stencilFunc(gl.EQUAL, 0, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+      gl.stencilMask(0x00);
+      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, true);
       gl.disable(gl.STENCIL_TEST);
       gl.stencilMask(0xff);
       gl.colorMask(true, true, true, true);
       gl.depthFunc(gl.LESS);
       gl.depthMask(true);
+    } else {
+      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, false);
     }
-
-    drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, activeLinks.length > 0);
     if (qavQuads && qavQuads.length > 0) {
       qav.draw(qavQuads, curPal);
     }
