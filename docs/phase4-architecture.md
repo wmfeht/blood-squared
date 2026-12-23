@@ -199,10 +199,10 @@ All `9` unique `data3` SFX IDs (`4, 6, 8, 17, 18, 20, 27, 32, 35`) exist in `SOU
    - On hitting a flesh dude/thing (`STAT_DUDE` or flesh-surf `STAT_THING`), transition the flare from `STAT_PROJECTILE (5)` → **`STAT_FLARE (14)`**, set `picnum = 2123`, store `target`, `target_z = flare.z - target.z`, `goal_ang = atan2(dx, dy) - target.ang`, clear `cstat &= ~0x0101`, and follow the target each tick at `(target.x + cos(goal_ang+ang)*clipdist*2, target.y + sin(...)*clipdist*2, target.z + target_z)`.
    - Apply burn (`actBurnSprite(480)` + radius tick damage) while stuck; when `timer == 0` OR target dies/despawns, spawn `GIBTYPE_17` spark burst and despawn (`actor.cpp:5921, 5937`).
 3. **Flare Velocity & Alt-Fire Starburst (`kMissileFlareAlt = 303`, `weapon.cpp:1418-1435, 2646-2660`):**
-   - Match `missileInfo[]` (`actor.cpp:1517-1546`):
-     - `kMissileFlareRegular (301)`: `pic=2424`, `vel=3145728` (120Hz → `1048.5`? Scale to our 30Hz step matching existing `FLARE_VEL_PER_TICK` calibrated against `move_clip`), `shade=-128`, `clipdist=32`. Costs **`1`** flare (`ammo[1]`).
-     - `kMissileFlareAlt (303)`: `pic=2424`, `vel=2446677` (`~0.778×` regular), `shade=-128`, `clipdist=4`. Costs **`8`** flares (`ammo[1]`). If `ammo[1] < 8`, falls back to regular flare (`weapon.cpp:2646-2659`).
-     - On impact: `actExplodeSprite` with `kExplosionFireball (3)` (`seqSpawn(9)`, `explodeInfo[3]` `{rad=80, dmg=5..120, burn=10, ticks=60}`, SFX **`306`** `EXPLODFS`).
+   - Match `missileInfo[]` (`actor.cpp:1517-1546`). Since `blood-squared` shifts 120 Hz Q16 velocities by `>> 12` for its 30 Hz step (`3145728 >> 12 == 768 == FLARE_VEL_PER_TICK` already matches!):
+     - `kMissileFlareRegular (301)`: `pic=2424`, `vel=3145728` (**`768`** units/tick at `30 Hz`), `xrepeat=yrepeat=32`, `shade=-128`, `clipdist=32`. Costs **`1`** flare (`ammo[1]`).
+     - `kMissileFlareAlt (303)`: `pic=2424`, `vel=2446677` (**`597`** units/tick at `30 Hz`), `xrepeat=yrepeat=32`, `shade=-128`, `clipdist=4`. Costs **`8`** flares (`ammo[1]`). If `ammo[1] < 8`, falls back to regular flare (`weapon.cpp:2646-2659`).
+     - On impact: `actExplodeSprite` with `kExplosionFireball (3)` (`seqSpawn(9)`, `explodeInfo[3]` `{ repeat: 80, dmg: 5, dmg_rng: 10, radius: 120, at10: 20, burn: 10, ticks: 60, quake: 0, flash: 40 }` at `actor.cpp:2303-2312`, SFX **`306`** `EXPLODFS`).
 4. **Flammable Tree (`412`, `actor.cpp:3539-3555`):**
    - Match `data1`: `0` → `SEQ 25` (`TREEFIR1`), `1` → `SEQ 26` (`TREEFIR2`), `-1` → `GIBTYPE_14` + SFX `312` (`SPLNTWOD`). Both `SEQ 25` and `26` play SFX `351` (`BURN`).
 
@@ -227,14 +227,14 @@ All QAV IDs verified in `BLOOD.RFF`; all SFX IDs verified in `SOUNDS.RFF` with v
 ### 2.3 Weapon Physics & Damage Details
 
 - **Tommygun (`42`, `weapon.cpp:1295-1396`):** Hitscan `kVectorTommyAP` (`actor.cpp:163-172`: `dmg=20`, `DMG_BULLET`, max dist `20480` or `16384` range). Alt-fire `AltFireSpread2`: sweeps `14` horizontal shots across `±56` Build angles (`(112*(n-1))/14 - 56`), `random3(600)` XY / `random3(300)` Z spread. Ejects brass casings (`SEQ 62..64`).
-- **Napalm Launcher (`46`, `weapon.cpp:1649-1699`):** Fires `kMissileFireballNapalm (312)` (`vel=2446677`, `clipdist=30`, `shade=-128`), direct hit `(50 + random(50)) << 4` `DMG_BULLET` + `actExplodeSprite` (`kExplosionStandard` / `304`, `305`). Alt-fire launches `kThingNapalmBall (428)` carrying `min(ammo[4], 12)` charges, `SEQ 22`, bounces with fire trail (`kCallbackFXFlameLick`).
+- **Napalm Launcher (`46`, `weapon.cpp:1649-1699`):** Fires `kMissileFireballNapalm (312)` (`vel=2446677` → **`597`** units/tick at `30 Hz`, `xrepeat=yrepeat=30`, `clipdist=24`, `shade=-128`), direct hit `(50 + random(50)) << 4` `DMG_BULLET` + `actExplodeSprite` (`kExplosionStandard` / `304`, `305`). Alt-fire launches `kThingNapalmBall (428)` carrying `min(ammo[4], 12)` charges, `SEQ 22`, bounces with fire trail (`kCallbackFXFlameLick`).
 - **Explosives — TNT (`62`/`419`), Prox (`64`/`401`), Remote (`65`/`402`), Spray Can (`60`/`420`):**
   - Shared `throw_power` (`0..65536` charge bar, HUD tile `2260` at `(124, 175)`) → launch speed `mulscale16(throwPower, 0x177777) + 0x66666` (`weapon.cpp:1089, 1126, 1160, 1175`).
-  - **TNT Bundle:** Holding Fire charges `throw_power` and burns `fuse_time` (`QAV 21`). Release throws `kThingArmedTNTBundle (419)` with `impact=1` if `fuse_time < 0` or delayed `CMD_ON` event. Alt-fire lights fuse; holding past zero triggers `QAV 24` (`ExplodeBundle`). `kExplosionStandard (1)`, SFX `304`.
-  - **Prox Bomb:** Throws `kThingArmedProxBomb (401)`, arms after `240` tics (`60` ticks at `30 Hz`), SFX `451` (`PROXARM`), detonates on dude/player proximity.
-  - **Remote Bomb:** Throws `kThingArmedRemoteBomb (402)` with `rx_id = 90` (`kChannelRemoteBomb0`). Fire/Alt sends `CMD_ON` on `rx_id = 90`, SFX `454` (`REMDET`).
-  - **Spray Can:** Primary fires `kMissileFlameSpray (304)` (`vel=1118481`, `clipdist=24`, SFX `441` looped), consumes `4` ammo/callback. Alt throws lit `kThingArmedSpray (420)` → `kExplosionSpray (4)`, SFX `307`.
-  - **Sub-weapon cycling on slot `6` (`weapon.cpp:2284-2315`):** Pressing `6` cycles TNT (`ammo[5]`) → Prox (`ammo[10]`) → Remote (`ammo[11]`).
+  - **TNT Bundle (`kWeaponTNT = 6`):** Holding Fire charges `throw_power` and burns `fuse_time` (`QAV 21`). Release throws `kThingArmedTNTBundle (419)` with `impact=1` if `fuse_time < 0` or delayed `CMD_ON` event. Alt-fire lights fuse; holding past zero triggers `QAV 24` (`ExplodeBundle`). `kExplosionStandard (1)`, SFX `304`.
+  - **Prox Bomb (`kWeaponProxyTNT = 11`):** Throws `kThingArmedProxBomb (401)`, arms after `240` tics (`60` ticks at `30 Hz`), SFX `451` (`PROXARM`), detonates on dude/player proximity.
+  - **Remote Bomb (`kWeaponRemoteTNT = 12`):** Throws `kThingArmedRemoteBomb (402)` with `rx_id = 90` (`kChannelRemoteBomb0`). Fire/Alt sends `CMD_ON` on `rx_id = 90`, SFX `454` (`REMDET`).
+  - **Spray Can (`kWeaponSprayCan = 7`):** Primary fires `kMissileFlameSpray (304)` (`vel=1118481` → **`273`** units/tick at `30 Hz`, `xrepeat=yrepeat=24`, `clipdist=16`, SFX `441` looped), consumes `4` ammo/callback. Alt throws lit `kThingArmedSpray (420)` → `kExplosionSpray (4)`, SFX `307`.
+  - **Sub-weapon cycling on slot `6` (`weapon.cpp:2284-2315`):** Pressing `6` cycles TNT (`kWeaponTNT = 6`, `ammo[5]`) → Prox (`kWeaponProxyTNT = 11`, `ammo[10]`) → Remote (`kWeaponRemoteTNT = 12`, `ammo[11]`).
 
 ### 2.4 Guns Akimbo (`117`)
 
@@ -290,14 +290,18 @@ All QAV IDs verified in `BLOOD.RFF`; all SFX IDs verified in `SOUNDS.RFF` with v
   - `2`: Crystal Ball (`tile=2566`, `100` max = `3600` tics)
   - `3`: Beast Vision (`tile=2568`, `100` max = `3600` tics)
   - `4`: Jump Boots (`tile=2560`, `100` max) — *not in `E1M1`, struct slot retained*
-- **Input keys (matching classic Blood):**
-  - `[` / `]`: `INPUT_PREV_ITEM` / `INPUT_NEXT_ITEM` (cycles `pack_item_id`, opens selector strip for `600` tics / `150` ticks)
-  - `Enter` (or `F`): `INPUT_USE_ITEM` (activates selected pack item)
-  - Direct hotkeys: `M` (MedKit / Doctor's Bag), `B` (Beast Vision), `C` (Crystal Ball)
-- **Classic status bar additions (`web/hud.js`):**
+- **Input keys & `SimInput.input_bits` positions (bits `13..18`, unused above `INPUT_GRANT_TEST_WEAPONS = 1 << 12`):**
+  - `[`: `INPUT_PREV_ITEM = 1u32 << 13` (`8192`) — cycles `pack_item_id` backward, opens selector strip (`600` tics / `150` ticks)
+  - `]`: `INPUT_NEXT_ITEM = 1u32 << 14` (`16384`) — cycles `pack_item_id` forward
+  - `Enter` (or `F`): `INPUT_USE_ITEM = 1u32 << 15` (`32768`) — activates selected pack item
+  - `M`: `INPUT_USE_MEDKIT = 1u32 << 16` (`65536`) — direct Doctor's Bag (`pack[0]`)
+  - `B`: `INPUT_USE_BEAST_VISION = 1u32 << 17` (`131072`) — direct Beast Vision (`pack[3]`)
+  - `C`: `INPUT_USE_CRYSTAL_BALL = 1u32 << 18` (`262144`) — direct Crystal Ball (`pack[2]`)
+- **Classic status bar additions (`web/hud.js`) & `MAX_UI_QUADS`:**
+  - **Raise `MAX_UI_QUADS` from `96` → `128` in `web/gl_qav.js:6`:** worst-case full HUD (status bar `1` + HP `3` + active ammo `3` + 11 reserve slots `31` + 3 armor gauges/nums `12` + 6 keys `6` + 2 run LEDs `2` + throw gauge `1` + active pack icon/qty `4` + 5-slot pack selector popup strip `~35`) reaches **`~98` quads**, which would clip at `96`.
   1. **Active Pack Item** at `(265, 186)` (`gPackIcons[packItemId]`) + quantity at `(260, 172)` using digit font `2250`. Active strip popup (`packItemTime > 0`) above `y = 200 - 56` with highlight frame `2559` (`view.cpp:1552-1584`).
   2. **Full 12-slot ammo reserve matrix** (retiring Phase 3's active-weapon-only code in `web/hud.js:84-89`):
-     - Slots `1..9`: `x = 135 + floor((i - 1) / 3) * 23`, `y = 182 + ((i - 1) % 3) * 6`, digit font `2230`, `shade = -128` (active) / `32` (inactive), `pal = 10` (slot `6` displays `Math.floor(val / 10)`).
+     - Slots `1..9`: `x = 135 + floor((i - 1) / 3) * 23`, `y = 182 + ((i - 1) % 3) * 6`, digit font `2230`, `shade = -128` (when `i === hud.weaponAmmo`) / `32` (inactive), `pal = 10` (slot `6` displays `Math.floor(val / 10)`).
      - Slot `10` (Prox): `(291, 194)`, `2` digits.
      - Slot `11` (Remote): `(309, 194)`, `2` digits.
   3. **Armor gauge clarity:** Always display `Fire (2207, y=174)`, `Body (2209, y=182)`, `Spirit (2208, y=190)` ratios + 3-digit numbers (`raw >> 4`), plus `throw_power` gauge (`2260` at `(124, 175)`) while charging explosives.
@@ -317,27 +321,37 @@ Empirical `TILES*.ART` scan confirmed **every `E1M1` enemy uses `picanm.extra & 
 - `kDudeZombieAxeBuried` (`3060..`): `8` directional base tiles
 - *(Note: `view_type` `6` and `7` on items/weapons/props in `TILES002/003/009/010.ART` are **voxel** indicators, NOT 2D sprite rotations — ignore for 2D billboards.)*
 
-**Exact NBlood formula (`view.cpp:3128-3160`):**
+**Exact NBlood formula (`view.cpp:3128-3160`, `pkg/scene/types.blood:88-90`):**
 ```blood
-let view_mode = picanm.extra & 7u8
-if view_mode == 1u8 || view_mode == 2u8 {
-    // RotateVector(cam_x - sp.x, cam_y - sp.y, 128 - sp.ang)
-    let dx = (cam_x - sp.x).to_f64()
-    let dy = (cam_y - sp.y).to_f64()
+let view_mode = picanm.extra & 7u32 // PicAnm.extra is u32 in pkg/scene/types.blood
+if view_mode == 1u32 || view_mode == 2u32 {
+    // Convert GL camera (cam_x, cam_z) back to Build XY (cam_y is GL height = -bz * Z_SCALE).
+    let cam_bx = cam_x / XY_SCALE
+    let cam_by = cam_z / XY_SCALE
+    // RotateVector(cam_bx - sp.x, cam_by - sp.y, 128 - sp.ang)
+    let dx = (cam_bx - sp.x.to_f32()).to_f64()
+    let dy = (cam_by - sp.y.to_f32()).to_f64()
     let rot_rad = ((128i32 - sp.ang.to_i32()).to_f64() * std.f64.TAU) / 2048.0f64
     let rx = dx * std.f64.cos(rot_rad) - dy * std.f64.sin(rot_rad)
     let ry = dx * std.f64.sin(rot_rad) + dy * std.f64.cos(rot_rad)
     let oct = get_octant_build(rx, ry) // 0..7 matching Build GetOctant
-    if view_mode == 1u8 {
+    if view_mode == 1u32 {
         if oct <= 4u32 { xflip = false } else { oct = 8u32 - oct; xflip = true }
     }
     for _k in 0u32..oct {
+        if tile_idx >= ts.tile_count() { break }
         let cur = decode_picanm(ts.tile_picanm(tile_idx))
-        tile_idx = tile_idx + (cur.num_frames.to_u32() + 1u32)
+        let next = tile_idx + (cur.num_frames + 1u32)
+        if next >= ts.tile_count() { break }
+        tile_idx = next
     }
+    // Re-fetch dims, picanm, x_ofs, y_ofs from the rotated tile_idx (not sp.picnum)!
+    dims = ts.tile_dims(tile_idx)
+    if dims.0 == 0u32 || dims.1 == 0u32 { return }
+    picanm = decode_picanm(ts.tile_picanm(tile_idx))
 }
 ```
-Notice `xflip` must **toggle** (XOR) or clear/set strictly matching `view.cpp:3138-3145` (`cstat &= ~4` / `cstat |= 4`) **before** computing `x_ofs` / UV mirroring in `pkg/scene/sprites.blood`.
+Notice `xflip` clears/sets strictly matching `view.cpp:3138-3145` (`cstat &= ~4` / `cstat |= 4`) **before** computing `x_ofs`, `y_ofs`, `dims`, and UV mirroring from the **rotated `tile_idx`** in `pkg/scene/sprites.blood`.
 
 ### 4.2 Build `picanm` Tile Animations
 
@@ -362,7 +376,7 @@ Already implemented in `web/gl_atlas.js:273-315` (`updateTileAnims(Math.floor(ti
    - Clamp summed `vol_i` per channel to `0..127`, push/update via dedicated WASM buffer `b2_sim_ambient_state` (see §6.2) rather than spamming `AudioEvent` queue every tick!
    - **WebAudio (`web/audio.js`):** Maintain a `Map<sfxId, {src, gain}>` of looping `AudioBufferSourceNode`s (`src.loop = true` — **mandatory** because all 9 `E1M1` ambient SFX have `loopStart == -1`!). Smoothly ramp `gain.gain.setTargetAtTime(vol / 127, ctx.currentTime, 0.05)` to eliminate zipper noise.
 2. **Generators (`triggers.cpp:588-626, 2375-2411`):**
-   - `701` (`kGenDripWater` ×3) / `702` (`kGenDripBlood` ×2): On `kCmdRepeat`, spawn `423`/`424` drip falling to floor (splash SFX on hit), reschedule `120 * (busy_time + random2(data1)) / 10` ticks (converted to `30 Hz`: `3 * (busy_time + random2(data1))`).
+   - `701` (`kGenDripWater` ×3) / `702` (`kGenDripBlood` ×2): On `kCmdRepeat`, spawn `423`/`424` drip falling to floor (splash SFX on hit), reschedule `max(1, 3 * (busy_time + random2(data1)))` ticks at `30 Hz` (clamped `>= 1` so random jitter never stalls or overflows when `busy_time <= abs(data1)`).
    - `708` (`kGenSound` ×9): On `kCmdRepeat`, play 3D SFX `data2` (`256, 258, 271, 272, 279, 280, 281` — all verified). **Special case `spr=380`:** `rx_id=7` (`kChannelLevelStart`), `tx_id=1` (`kChannelSetTotalSecrets`), `command=75` (`11` secrets) — ensure `level_start` fires `rx_id=7` and `tx_id=1` handler parses `nAllSecrets = cmd - 64`!
    - `709` (`kSoundSector` ×17): Call `SectorStartSound(sec, state)` (`state ? data3 : data1`) when sector motion starts, and `SectorEndSound(sec, state)` (`state ? data2 : data4`) when motion finishes (`triggers.cpp:760-805`). All `14` unique SFX (`32,100,101,104,106,111,114,157,159,160,162,202,262,312`) verified!
    - `711` (`kSoundPlayer` ×9): Play non-3D Caleb voice line `data1` (`3009,3023,3025,3027,3059,3060,3064,3300` — all verified) when triggered, gated on `!player.dead`.
@@ -370,7 +384,7 @@ Already implemented in `web/gl_atlas.js:273-315` (`updateTileAnims(Math.floor(ti
 ### 4.4 Breakables (`416` ×129, `417` ×30) & Visual FX
 
 - **`actActivateGibObject` (`actor.cpp:5249-5267`):** When a `416` or `417` breaks (by hitscan, explosion, or `CMD_ON`/`CMD_OFF`), trigger `data1`/`data2` (1-indexed gib bursts — map common IDs `1..22` to crisp particle/debris sprites: glass shards, wood splinters, stone chips, blood bits), emit 3D SFX `data4`, spawn `drop_msg` (`spr=328` → `109`), fire `tx_id` (`CMD_OFF`), and despawn if visible (`(cstat & 0x8000) == 0`).
-- **Invisible breakable triggers (`71` sprites with `pic=0`):** Ensure raycast/hitscan hits `cstat & CSTAT_SPR_BLOCK_HITSCAN (0x0100)` **even when `picnum == 0`**, so `spr=293..297, 328, 412..484` shatter glass windows (`511`) and trigger rooms properly!
+- **Invisible breakable triggers (`71` sprites with `pic=0`):** `pkg/sim/raycast.blood:173-179` already allows hitscan rays to hit any `STAT_DUDE || STAT_THING` regardless of `picnum == 0`. **Fix `pkg/sim/trigger_ops.blood:435-456`:** guard the `DespawnActor` call on `THING_OBJECT_GIB` / `THING_OBJECT_EXPLODE` with `if (cstat & CSTAT_SPR_INVISIBLE) == 0u16` (matching `actor.cpp:5266`), so invisible `0x8000` trigger sprites remain reusable/anchored when shot.
 - **Lightweight `FX` system (`pkg/sim/fx.blood`):** Fixed ring buffer (max `128` active `STAT_FX` sprites) for hitscan sparks/ricochets (`SEQ 44..46`), blood splats (`SEQ 57..59`), smoke (`SEQ 48, 60`), shell/brass eject (`SEQ 62..67`), and gib debris flying with gravity + floor bounce (`timer <= 90` ticks). Zero heap churn per frame!
 
 ### 4.5 `XSector` Atmosphere: Light Waves, Panning & Drag (`sectorfx.cpp`)
@@ -380,13 +394,14 @@ Already implemented in `web/gl_atlas.js:273-315` (`updateTileAnims(Math.floor(ti
    - Implement exact `flicker1[64]`, `flicker2[64]`, `flicker3[64]`, `flicker4[128]`, `strobe[64]` tables and `GetWaveValue(wave, (phase * 8) + (freq * clock_120), amp)`.
    - **Performance — zero VBO rebuilds for lighting!** Instead of calling `mark_sector_dirty` and re-triangulating `50` sectors every tick:
      - Store `sector_shade_delta: [i8]` (`num_sectors` bytes, **`155` B** for `E1M1`!) updated each tick.
-     - Export `b2_sector_shade_deltas(handle, out_ptr, out_len)` → upload to a tiny `1D` / `256×1` `R8I` (or `R32F`) WebGL2 texture `u_sector_shade` once per frame? **Wait:** `SceneVertex` currently doesn't carry `sector_id`!
+     - Export `b2_sector_fx_state(handle, mut out: [u8])` (§6.2) → upload to a tiny `256×1` (or `num_sectors × 1`) `RGBA8` / integer WebGL2 texture `u_sector_fx` once per frame.
      - **Cleanest zero-vertex-format-change design (two options):**
        - *Option A (Recommended):* Repurpose unused high bits of `a_flags` (`bits 6..17`, 12 bits → `0..4095` sector ID, matching `kMaxXSectors = 4096`!) in `SceneVertex` (`36` B unchanged!) and sample `u_sector_shade` (`texelFetch`) in `MAIN_FRAG_SRC`, applying the shade delta only where surface mask bits (`bits 18..20`: floor/ceil/wall) are set! **Zero vertex bloat, zero dirty-VBO rebuilds, 60 FPS even with 50 flickering sectors!**
        - *Option B (Fallback):* Call `mark_sector_dirty` only when delta changes (causes up to 50 sector rebuilds/tick — rejected for CPU churn).
      - Note: `sprites` also receive their current sector's shade delta directly in `build_sprites_slice`.
 2. **Panning floors (`pan_always`, `pan_floor`, `pan_vel` — `sec=79, 81` in `E1M1`):**
-   - Update `sector.floor_xpanning` / `floor_ypanning` using exact `sectorfx.cpp:284-303` formula each tick and mark only those `2` sectors dirty (or add UV pan uniform — marking `2` tiny sectors or updating via `u_sector_pan` texture indexed by the same `sector_id` bits in `a_flags` is **zero-rebuild**!). Using `u_sector_fx` (`1024×1` or `2048×1` `RGBA32F` / `RG8`? Actually `2` sectors with dirty-range or a `256×2` `RGBA8` texture covers shade delta + floor pan X/Y + ceil pan X/Y in one fetch!).
+   - Update `sector.floor_xpanning` / `floor_ypanning` using exact `sectorfx.cpp:284-303` formula each tick and export `(pan_x, pan_y)` in `u_sector_fx` (zero VBO rebuilds!).
+   - **Known limitation (`E1M2+`):** Packing a single `(pan_x, pan_y)` pair per sector covers `E1M1` completely (only `sec=79, 81` pan, and only their floors — `pan_ceil == 0` everywhere in `E1M1`). If `E1M2+` uses simultaneous distinct floor+ceil panning in the same sector, widen `u_sector_fx` to `8` B/sector (`RGBA8` ×2 or `2` rows). Also note `CSTAT_SEC_REL_ALIGN` / sloped UV panning is skipped for `u_sector_fx` (`E1M1` `sec=79, 81` are flat non-rel-aligned floors, so unaffected).
    - **`drag` (`sec=70, 79, 81`):** Grounded player and actors standing in a `drag=1` sector inherit the floor's pan/slide `(vx, vy)` offset each tick (`actor.cpp`).
 
 ### 4.6 `TRANS.TLU` Translucency Architecture Decision
@@ -401,11 +416,13 @@ Current WebGL2 renderer (`web/gl_renderer.js:186-215, 381-395`) uses an **`RGBA8
 | **Performance** | Baseline (`1` FBO) | Bad | Extra full-screen resolve + translucent copy (`~0.2 ms` at `640×480`, `~1 ms` at native res) |
 | **Additive `screenTint` + `PAL` blending** | Exact RGB delta (`FUNC_ADD`/`REVERSE_SUBTRACT`) | Exact | Still runs post-resolve in `RGBA8` (cleaner) |
 
-**Decision for Phase 4:** **Implement Option 3 (`R8UI` world FBO + `TRANS.TLU` resolve) in Wave 4c as an opt-in quality pass — keeping `fboColor` `RGBA8` only for the final screen composite (`tint` + `QAV` + `HUD` or palette-resolved world) — OR gate behind a clean abstraction:**
-- World opaque + sky + ROR passes write **shaded palette index (`0..255`)** to `fboIdx` (`R8UI` `TEXTURE_2D` + shared `fboDepthStencil` `DEPTH24_STENCIL8` `Renderbuffer`).
-- Before `PASS_TRANS` (`drawTransStack`), copy `fboIdx` → `fboIdxCopy` (`gl.copyTexSubImage2D` or `blitFramebuffer` `NEAREST` — note `R8UI` allows `blitFramebuffer`!) and sample **`u_trans` (`256×256` `R8UI` `TRANS.TLU`, already uploaded in `gl_atlas.js`!)** at `(dstIdx, srcIdx)` (`v_trans == 1` → `TRANS[dst][src]`, `v_trans == 2` → `TRANS[src][dst]`, matching Build/NBlood!).
-- Full-screen resolve pass converts `fboIdx` → `RGBA8` using `u_pal[idx, u_cur_pal]` onto the default framebuffer (or `fboColor` for `tint`), then draws `QAV` / `HUD` / `screenTint` unchanged!
-- **Tradeoff check:** Notice `R8UI` FBO does NOT break Step 6.5 ROR cap depth restoration at all — `maskProg` only writes depth & stencil into the same `fboDepthStencil`! And `fboColor` `Renderbuffer` can stay for `tint` + `blit` OR resolve straight to `canvas`. Even better, keep `RGBA8` fallback toggleable if any driver quirk appears on mobile Safari (verified feature-flag in `gl_renderer.js`).
+**Decision for Phase 4:** **Implement Option 3 (`R8UI` world FBO + `TRANS.TLU` resolve) in Wave 4b behind a clean fallback flag in `web/gl_renderer.js` (`web/gl_trans.js`):**
+1. **Bind `u_trans` on `TEXTURE4`:** Update `web/gl_atlas.js:316-324` (`bindTextures`) to bind `transTex` (`256×256` `R8UI` `TRANS.TLU`, already uploaded) to `gl.TEXTURE4` (currently only binds `TEXTURE0..3`).
+2. **Integer shader outputs (no `gl.BLEND` on `R8UI`!):** Create integer-output variants (or `#ifdef` / separate shader strings) for `MAIN_FRAG_SRC`, `SKY_FRAG_SRC`, `MASK_FRAG_SRC`, and `DEPTH_CLEAR_FRAG_SRC` outputting **`out uint frag_idx`** instead of `out vec4 frag_color` when targeting `fboIdx` (`gl.R8UI` `TEXTURE_2D` + shared `fboDepthStencil` `DEPTH24_STENCIL8` `Renderbuffer`). `gl.BLEND` is invalid on integer color attachments in WebGL2 and must stay disabled for all `fboIdx` draws.
+3. **Integer copy rules (`gl.blitFramebuffer`):** `gl.blitFramebuffer` is **only valid for `R8UI → R8UI` (`gl.NEAREST`)**, **never** `R8UI → RGBA8`. Copy `fboIdx → fboIdxCopy` (`R8UI` `TEXTURE_2D`) via integer `gl.blitFramebuffer` (`NEAREST`), and use a **mandatory fullscreen resolve shader pass** to convert `fboIdx` → `RGBA8` (`u_pal[idx, u_cur_pal]`) into `fboColor` (or default framebuffer), where `QAV`, `HUD`, and additive/subtractive `screenTint` execute unchanged.
+4. **ROR Step 5 translucency (`web/gl_renderer.js:516`):** `drawWorldStack(dstStack, ..., includeTransNow = true)` draws portal translucency *before* Step 6.5 cap depth restoration. The `fboIdxCopy` snapshot + `u_trans` lookup path must run inside **both** `drawWorldStack(..., includeTransNow = true)` (ROR Step 5) **and** the main Step 7 `drawTransStack`.
+5. **Overlapping translucent surfaces limitation:** Copying `fboIdx → fboIdxCopy` once per `PASS_TRANS` call gives single-layer backdrop `TRANS.TLU` blending (`v_trans == 1` → `TRANS[dst][src]`, `v_trans == 2` → `TRANS[src][dst]`), which covers almost all `E1M1` water/glass/sprites cleanly. If two translucent surfaces overlap on the exact same pixel in the same pass, the second sees the opaque backdrop instead of the first translucent surface (true multi-layer order-correct integer blending requires either per-quad/per-layer `blitFramebuffer` ping-pong or accepting this documented single-layer backdrop tradeoff; default to single-copy-per-pass for performance and note `ping-pong` only if an `E1M1` window+sprite overlap visibly differs).
+- **Step 6.5 preservation:** `maskProg` writes depth & stencil into the shared `fboDepthStencil` without touching `fboIdx` (`colorMask(false, false, false, false)`), so ROR cap depth restoration is preserved identically. Retain the `RGBA8` alpha-blend path as a feature-flag fallback if any browser reports incomplete `R8UI` FBO.
 
 ---
 
@@ -420,9 +437,13 @@ Current WebGL2 renderer (`web/gl_renderer.js:186-215, 381-395`) uses an **`RGBA8
   - `4`: *Extra Crispy* (`26` / `44`, includes the sole `kDudeBat` `spr=202`!)
 - Pass `skill` via new WASM export **`b2_sim_reset_skill(handle: u64, skill: u32) -> i32`** (keeping `b2_sim_reset(handle)` as a thin wrapper calling skill `2` for backwards compatibility). `World.from_map_skill(map, skill)` already handles `l_skill` filtering — just verify `Handicap[skill]` (`player.cpp:127`) or enemy aggro scaling if desired.
 
-### 5.2 Caleb Death Sequence (`player.cpp:1603-1648`)
+### 5.2 Caleb Death Sequence (`player.cpp:1603-1648, 2352-2381`)
 - On HP `<= 0`:
-  - Play random Caleb death scream (`SFX 716, 717, 718` — all verified in `SOUNDS.RFF`, currently only `717` used).
+  - Play damage-type-specific Caleb death scream matching `player.cpp:2352-2381` (fixing current `pkg/sim/player.blood:45-58`, which plays placeholder `710..715` and leaves `SFX_DIE_GIB = 717` unused):
+    - `DMG_EXPLODE` with `dmg >= 9 << 4`: **`SFX 717`** (`DIE2`) + gib burst
+    - `DMG_BURN`: **`SFX 718`** (`DIE3`)
+    - `DMG_DROWN`: **no scream**
+    - Default (`DMG_BULLET`, `DMG_FALL`, `DMG_SPIRIT`, small explode): **`SFX 716`** (`DIE1`)
   - Lock movement/weapon input, increment `death_time` (`+4` per 30Hz tick, matching `kTicsPerFrame`).
   - Smoothly pitch/drop eye height toward the floor:
     - Eye offset interpolates from standing eye height down to `z_feet - 0x1000` over `~32` ticks (`1.07 s`).
@@ -452,7 +473,7 @@ Extend `MSG_*` IDs (displayed at top-left via Blood bitmap/styled overlay, `45`�
 - `6`: `MSG_SUPER_SECRET` (`"YOU FOUND A SUPER SECRET!"`)
 
 ### 5.5 Clean Retirement of 64-Byte `HudSnapshot` Compat Seam
-Remove all legacy 64-byte compat code in Wave 4a (zero live callers outside old test):
+Remove all legacy 64-byte compat code in Wave 4a-prep (zero live callers outside old test):
 - Delete `HUD_SNAPSHOT_BYTES = 64u64` in `pkg/sim/constants.blood:10` (rename extended size constant to canonical `HUD_SNAPSHOT_BYTES` = **`176`** bytes — see §6.1).
 - Delete `write_hud_snapshot` / `write_hud_snapshot_ext` in `pkg/sim/wire.blood:98-127`, keeping only `HudSnapshot.write_to_bytes`.
 - Update `pkg/sim/core_tests.blood:169` and `pkg/sim/phase3_tests.blood:14, 42, 50`.
@@ -471,7 +492,7 @@ Remove all legacy 64-byte compat code in Wave 4a (zero live callers outside old 
 | `8` | `4` | `i32` | `armor_body` | Raw (`0..3200`) |
 | `12` | `4` | `i32` | `armor_fire` | Raw (`0..3200`) |
 | `16` | `4` | `i32` | `armor_spirit` | Raw (`0..3200`) |
-| `20` | `4` | `i32` | `weapon_id` | `1..7` (+sub-weapon encoded or separate) |
+| `20` | `4` | `i32` | `weapon_id` | Canonical NBlood `kWeapon*` (`0..13`: `1`=Fork, `2`=Flare, `3`=Shotgun, `4`=Tommy, `5`=Napalm, `6`=TNT, `7`=Spray, `11`=Prox, `12`=Remote; `player.h:112-126`) |
 | `24` | `4` | `i32` | `ammo_cur` | Active weapon ammo (`-1` for Pitchfork) |
 | `28` | `4` | `i32` | `ammo_reserve` | Same as `ammo[weapon_ammo]` (convenience) |
 | `32` | `4` | `u32` | `keys_mask` | Bit `0`=Skull..`5`=Moon |
@@ -490,27 +511,34 @@ Remove all legacy 64-byte compat code in Wave 4a (zero live callers outside old 
 | `136` | `4` | `i32` | `throw_power` | `0..65536` TNT/Spray charge gauge |
 | `140` | `4` | `i32` | `pack_item_id` | `-1` or `0..4` active pack slot |
 | `144` | `4` | `i32` | `pack_item_time` | `>0` displays pack selector strip |
-| `148` | `8` | `[u8; 5]` + `[u8; 3]` | `pack_amounts` + `pack_active_mask` | Charge `0..100` per slot + bitmask of active slots + flags |
+| `148` | `5` | `[u8; 5]` | `pack_amounts` | Charge `0..100` per pack slot (`0`=MedKit, `1`=Suit, `2`=Crystal, `3`=Beast, `4`=Boots) |
+| `153` | `1` | `u8` | `pack_active_mask` | Bit `i` set when pack slot `i` is actively ticking |
+| `154` | `1` | `i8` | `weapon_ammo` | Active ammo slot index (`-1` for Pitchfork, `1..11` for reserve column highlight in `hud.js`) |
+| `155` | `1` | `u8` | `_pad` | Explicit alignment padding (`0`) |
 | `156` | `2` | `u16` | `kills_found` | `CKillMgr` (excludes Bats/Rats) |
 | `158` | `2` | `u16` | `kills_total` | Filtered by skill |
 | `160` | `2` | `u16` | `secrets_found` | Normal secrets (`cmd == 64`) |
 | `162` | `2` | `u16` | `secrets_total` | From `tx_id == 1` (`11` in `E1M1`) |
 | `164` | `2` | `u16` | `super_secrets` | Super secrets (`cmd == 65`) |
-| `166` | `2` | `u16` | `flags` | bit `0`=dead, bit `1`=level_exited, bit `2`=secret_exit, bit `3`=akimbo_active, bits `4..6`=msg_sub_key |
+| `166` | `2` | `u16` | `flags` | bit `0`=dead, bit `1`=level_exited, bit `2`=secret_exit, bit `3`=akimbo_active (bits `4..15` reserved `0`; `msg_item_kind` is canonical for pickup/key msg) |
 | `168` | `4` | `u32` | `level_ticks` | Elapsed `30 Hz` ticks for intermission `MM:SS` |
-| `172` | `4` | `i32` | `msg_item_kind` | Last picked-up item / needed key ID for HUD text |
+| `172` | `4` | `i32` | `msg_item_kind` | Last picked-up item ID or needed key bit (`1..6`) for `MSG_PICKUP`/`MSG_LOCKED` text |
 
 Total: **`176` bytes** (`176 % 4 == 0`, strict natural alignment, zero implicit padding). `assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES` enforced in unit tests!
 
+**Required `PlayerState` / weapon selector expansion:**
+- Expand `PlayerState.has_weapon` (`pkg/sim/types.blood:458`) from `[bool; 4]` → **`[bool; 14]`** (matching `kWeaponMax = 14`).
+- Expand `select_requested_weapon` (`pkg/sim/weapons.blood:293-315`) past slots `1..3` to handle slots `1..7` + slot-`6` TNT/Prox/Remote (`6/11/12`) cycling (`weapon.cpp:2284-2315`).
+
 ### 6.2 New WASM Exports (`31` → **`34`** Total)
 
-All packages remain `caps: []` with **zero `unsafe`**.
+All packages remain `caps: []` with **zero `unsafe`**. Byte buffers use Blood slice parameters `mut out: [u8]` matching `pkg/wasm/sim_exports.blood:234,251,267`.
 
 | Export | Signature | Purpose |
 |---|---|---|
 | `b2_sim_reset_skill` | `(handle: u64, skill: u32) -> i32` | Reset `E1M1` at difficulty `0..4` (`b2_sim_reset` delegates to skill `2`) |
-| `b2_sim_ambient_state` | `(handle: u64, out_ptr: *mut u8, out_len: u64) -> i32` | Returns count of active ambient channels; writes `(sfx_id: i32, vol: i32)` pairs (`8` B each, max `64` = `512` B) |
-| `b2_sector_fx_state` | `(handle: u64, out_ptr: *mut u8, out_len: u64) -> i32` | Returns `num_sectors`; writes `4` B/sector (`shade_delta: i8`, `mask: u8`, `pan_x: u8`, `pan_y: u8`) — **`620` B** for `E1M1`! |
+| `b2_sim_ambient_state` | `(handle: u64, mut out: [u8]) -> i32` | Returns count of active ambient channels; writes `(sfx_id: i32, vol: i32)` pairs (`8` B each, max `64` = `512` B) |
+| `b2_sector_fx_state` | `(handle: u64, mut out: [u8]) -> i32` | Returns `num_sectors`; writes `4` B/sector (`shade_delta: i8`, `fx_flags: u8` where bit `0`=`pan_floor` & bit `1`=`pan_ceil` — distinct from `SceneVertex.flags` bits `18..20` surface masks, `pan_x: u8`, `pan_y: u8`) — **`620` B** for `E1M1`! |
 
 ### 6.3 WASM Size & Memory Budget
 
@@ -540,7 +568,9 @@ Current hot files approaching 1,000 LOC and projected Phase 4 layout:
 | `web/styles.css` | **`882`** | Split HUD/intermission/skill-picker styles into `web/hud.css` | `~820` + `~180` |
 | `web/host.js` | **`848`** | Move skill selector / intermission / death UI wiring into `web/game_ui.js` | `~740` + `~220` |
 | `web/e2e_wasm_test.mjs` | **`655`** | Extend in `web/e2e_phase4_test.mjs` (or split helper; keep each `< 800`) | `~700` + `~350` |
-| `web/gl_renderer.js` | **`620`** | Add `u_sector_fx` upload + optional `R8UI` `TRANS.TLU` pass (`web/gl_trans.js`) | `~680` + `~210` |
+| `web/gl_atlas.js` | `364` | Bind `transTex` on `TEXTURE4` (`u_trans`) in `bindTextures()` | `~370` |
+| `web/gl_qav.js` | `188` | Raise `MAX_UI_QUADS` from `96` → `128` (worst-case full HUD ~`98` quads) | `~190` |
+| `web/gl_renderer.js` | `620` | Add `u_sector_fx` upload + `R8UI` `TRANS.TLU` pass (`web/gl_trans.js`, including ROR Step 5) | `~680` + `~210` |
 | `web/wasm_client.js` | **`576`** | Add 3 new `b2_*` wrappers + `176` B `HudSnapshot` | `~650` |
 | `web/hud.js` | `128` | Add 12-slot ammo, pack item + popup strip, throw gauge, intermission overlay | `~310` |
 | `web/hud_messages.js` | `0` (new) | Classic Blood pickup/key/secret/death strings | `~110` |
@@ -552,38 +582,47 @@ Every single code file remains well under `1,000` LOC (max `~820` LOC).
 
 ## 8. Parallel Worktree Wave Plan
 
-### Wave 4a — Sim Core, Flare Fixes, Arsenal & Compat Retirement *(Parallel)*
-Two disjoint worktrees:
-- **Worktree `feat/phase4-weapons`:**
-  - *Owns:* `pkg/sim/assets.blood`, `pkg/sim/types.blood`, `pkg/sim/constants.blood`, `pkg/sim/collision.blood`, `pkg/sim/weapons.blood`, `pkg/sim/weapons_extra.blood`, `pkg/sim/projectiles.blood`, `pkg/sim/items.blood`, `pkg/sim/wire.blood`, `pkg/sim/player.blood`.
+### Wave 4a-prep — Sequential Shared Seam *(Merge First, Tiny Diff)*
+- **Branch `feat/phase4-prep`:**
+  - *Owns:* `pkg/sim/constants.blood`, `pkg/sim/types.blood`, `pkg/sim/assets.blood`, `pkg/sim/collision.blood`, `pkg/sim/wire.blood`, `pkg/wasm/sim_exports.blood`, `pkg/sim/core_tests.blood`, `pkg/sim/phase3_tests.blood`, `web/wasm_buffers.js` (`HUD_SNAPSHOT_BYTES = 176` reader stub only).
   - *Deliverables:*
-    - Fix `clip_move` `hit_mask` (`0x0101` for projectiles; invisible `pic=0` breakables hitscan).
-    - Stuck flares (`STAT_FLARE`, `pic=2123`, delayed burst), Alt flare starburst (`kMissileFlareAlt`, SFX `306`).
-    - Expand `SimAssets.qavs` to `128`; implement Tommygun (`42`), Napalm (`46`), TNT (`62`), Prox (`64`), Remote (`65`), Spray Can (`60`), Guns Akimbo (`117`), `throw_power`.
-    - Pack-item inventory (`0..4`), `[`/`]`/`Enter`/`M`/`B`/`C` keys.
-    - Extended `176`-byte `HudSnapshot`; delete 64-byte `write_hud_snapshot` compat seam.
-    - `World.from_map_skill` death sequence (`death_time`, `death_roll_rad`, SFX `716..718`) & kill/secret counters.
+    - Add all shared Phase 4 constants (`INPUT_*` bits `13..18`, `kWeapon*` `0..13`, `HUD_SNAPSHOT_BYTES = 176`, `SFX_*`, `QAV_*`).
+    - Expand `PlayerState.has_weapon: [bool; 14]`, add all new `PlayerState`/`World` fields (pack, throw, kill/secret counters, `death_time`, `ambient_channels`, `sector_fx`), and extract `SimAssets` loader (`qavs` capacity **`128`**) into `pkg/sim/assets.blood`.
+    - Add `clip_move_masked(..., hit_mask: u16)` in `pkg/sim/collision.blood` and keep `clip_move(...)` as a thin wrapper passing `CSTAT_SPR_BLOCK` so existing callers never break across parallel worktrees.
+    - Land the canonical `176`-byte `HudSnapshot` and retire the `64`-byte `write_hud_snapshot` compat seam across `wire.blood`, `sim_exports.blood`, `core_tests.blood`, and `phase3_tests.blood`.
+    - *Gate:* `mise run check && mise run lint && mise run test && mise run e2e` (green baseline before forking Wave 4a).
+
+### Wave 4a — Sim Core, Flare Fixes, Arsenal & World Simulation *(Parallel)*
+Two strictly disjoint worktrees branched from post-`4a-prep` `main`:
+- **Worktree `feat/phase4-weapons`:**
+  - *Owns:* `pkg/sim/weapons.blood`, `pkg/sim/weapons_extra.blood`, `pkg/sim/projectiles.blood`, `pkg/sim/items.blood`, `pkg/sim/player.blood`.
+  - *Deliverables:*
+    - Call `clip_move_masked(..., CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)` in `step_projectiles`; stuck flares (`STAT_FLARE`, `pic=2123`, delayed burst), Alt flare starburst (`kMissileFlareAlt`, `vel=597`, `explodeInfo[3]`, SFX `306`).
+    - Implement Tommygun (`42`), Napalm (`46`, `vel=597`, `clipdist=24`), TNT (`62`/`6`), Prox (`64`/`11`), Remote (`65`/`12`), Spray Can (`60`/`7`, `vel=273`, `clipdist=16`), Guns Akimbo (`117`), `throw_power`, and expand `select_requested_weapon` (`pkg/sim/weapons.blood:293-315`).
+    - Pack-item inventory (`0..4`), `INPUT_*` bits `13..18`.
+    - Death sequence (`death_time`, `death_roll_rad`, damage-type SFX `716/717/718` or silent drown per `player.cpp:2352-2381`, replacing placeholder `710..715`).
 - **Worktree `feat/phase4-world-sim`:**
   - *Owns:* `pkg/sim/fx.blood`, `pkg/sim/ambience.blood`, `pkg/sim/sector_fx.blood`, `pkg/sim/generators.blood`, `pkg/sim/trigger_ops.blood`, `pkg/sim/triggers.blood`, `pkg/sim/motion.blood`, `pkg/sim/explosions.blood`, `pkg/sim/ai.blood`, `pkg/scene/sprites.blood`, `pkg/scene/walls.blood`, `pkg/scene/planes.blood`, `pkg/scene/types.blood`.
   - *Deliverables:*
-    - `5`-way / `8`-way directional sprite rotation in `pkg/scene/sprites.blood` (all `E1M1` enemies).
+    - `5`-way / `8`-way directional sprite rotation in `pkg/scene/sprites.blood` (Build XY conversion, `u32` `picanm.extra`, bounds-checked `tile_idx` loop, re-fetched dims/offsets).
     - Pack `sector_id` (`bits 6..17`) + surface mask (`bits 18..20`) into `SceneVertex.flags` (`36` B unchanged).
     - `710` ambient sound engine (`ambience.blood`, `asound.cpp` formula, `rx=110/111` toggle).
-    - `701/702/708/709/711` generators + `tx_id=1` (`nAllSecrets=11`) + `tx_id=2` (`cmd=64/65` secrets).
-    - `416`/`417` breakable `data1..4` shatter FX + `drop_msg=109` (`spr=328`) + `412` tree burn (`SEQ 25/26`).
+    - `701/702/708/709/711` generators (clamping repeat delay `>= 1`) + `tx_id=1` (`nAllSecrets=11`) + `tx_id=2` (`cmd=64/65` secrets).
+    - `416`/`417` breakable `data1..4` shatter FX + `!(cstat & 0x8000)` despawn guard (`trigger_ops.blood:435-456`) + `drop_msg=109` (`spr=328`) + `412` tree burn (`SEQ 25/26`).
     - `XSector` light waves (`0..11`, `50` sectors), floor panning (`sec=79,81`), and `drag` (`sec=70,79,81`).
 
-*(Integration gate before Wave 4b: merge both into `main`, resolve minor wiring in `pkg/sim/world.blood` & `pkg/sim/core_tests.blood` / `phase3_tests.blood`, pass `mise run check && mise run lint && mise run test`.)*
+*(Integration step before Wave 4b: merge both into `main`, hook per-tick calls into `pkg/sim/world.blood`, and pass `mise run check && mise run lint && mise run test`.)*
 
 ### Wave 4b — WASM Exports, Classic HUD, Audio, `TRANS.TLU` & Game Loop
 - **Worktree `feat/phase4-client`:**
-  - *Owns:* `pkg/wasm/sim_exports.blood`, `web/*`, `pkg/sim/phase4_tests.blood`.
+  - *Owns:* `pkg/wasm/sim_exports.blood`, `web/*` (incl. `web/gl_atlas.js`, `web/gl_qav.js`, `web/gl_shaders.js`, `web/gl_renderer.js`, `web/gl_trans.js`, `web/audio.js`, `web/hud.js`, `web/hud_messages.js`, `web/hud.css`, `web/host.js`, `web/game_ui.js`, `web/index.html`, `web/input.js`, `web/play_loop.js`, `web/wasm_client.js`, `web/wasm_buffers.js`), `pkg/sim/phase4_tests.blood`.
   - *Deliverables:*
-    - `3` new exports (`34` total): `b2_sim_reset_skill`, `b2_sim_ambient_state`, `b2_sector_fx_state`.
+    - `3` new exports (`34` total) using `mut out: [u8]`: `b2_sim_reset_skill`, `b2_sim_ambient_state`, `b2_sector_fx_state`.
     - `web/audio.js`: looping ambient channel manager (`src.loop = true`, smooth gain ramp).
-    - `web/hud.js` + `web/hud_messages.js` + `web/hud.css`: 12-slot ammo matrix, pack item + popup strip, throw gauge, classic messages, intermission overlay (tile `2038`, kills/secrets/time/super secret).
-    - `web/gl_shaders.js` + `web/gl_renderer.js` + `web/gl_trans.js`: `u_sector_fx` texture sampling (zero-rebuild waves & floor pan) + `R8UI` world FBO `TRANS.TLU` indexed translucency pass (preserving ROR Step 6.5 depth restore!).
-    - `web/host.js` + `web/game_ui.js` + `web/index.html` + `web/input.js` + `web/play_loop.js`: skill selector `0..4`, death tilt/restart, intermission replay, pack keys.
+    - `web/gl_qav.js`: raise `MAX_UI_QUADS` `96` → `128`.
+    - `web/hud.js` + `web/hud_messages.js` + `web/hud.css`: 12-slot ammo matrix (highlighting via `hud.weaponAmmo`), pack item + popup strip, throw gauge, classic messages, intermission overlay (tile `2038`, kills/secrets/time/super secret).
+    - `web/gl_atlas.js` (`TEXTURE4` `u_trans`), `web/gl_shaders.js` (integer `out uint` shader variants), `web/gl_renderer.js` + `web/gl_trans.js`: `u_sector_fx` texture sampling (zero-rebuild waves & floor pan) + `R8UI` world FBO `TRANS.TLU` indexed translucency pass (both ROR Step 5 and Step 7, `R8UI→R8UI` copy, fullscreen resolve pass, preserving Step 6.5 depth restore!).
+    - `web/host.js` + `web/game_ui.js` + `web/index.html` + `web/input.js` + `web/play_loop.js`: skill selector `0..4`, death tilt/restart, intermission replay, pack keys (`[`/`]`/`Enter`/`M`/`B`/`C`).
 
 ### Wave 4c — E2E, Real-`E1M1` Verification & Polish Gate
 1. **Native unit & real-`E1M1` integration tests (`mise run test`):**
@@ -617,7 +656,7 @@ Two disjoint worktrees:
 - **WebGL2 `R8UI` + `blitFramebuffer`:** Copying an `R8UI` attachment requires `gl.NEAREST` and matching integer internalformat. Provide a one-flag fallback to `RGBA8` alpha blend if any browser reports incomplete FBO.
 - **Audio autoplay & ambient loops:** All `9` `E1M1` ambient SFX have `loopStart == -1`. Force `src.loop = true` and start/resume `AudioContext` on first user gesture; cap simultaneous FX voices to avoid clipping.
 - **Invisible breakables (`pic=0`):** `71` of `129` `416` sprites in `E1M1` have `picnum == 0` with `CSTAT_SPR_BLOCK_HITSCAN`. Do not early-out hitscan on `picnum == 0`!
-- **`asound.cpp:75` quirk:** NBlood resets `pChannel->at4 = 0` inside the loop right after `FX_SetPan` while keeping `bActive` latched. Our state-buffer exporter avoids this latent latch issue cleanly by recomputing active volumes each tick.
+- **`asound.cpp:91` quirk:** NBlood resets `pChannel->at4 = 0` inside the loop at line **91** right after `FX_SetPan` while keeping `bActive` latched. Our state-buffer exporter avoids this latent latch issue cleanly by recomputing active volumes each tick.
 - **`Akimbo Napalm` v1.21 vs v1.0x:** v1.21 uses `QAV 122` for alt-fire (`weapon.cpp:2641`), not `QAV 123`.
 - **Blood `0.0.19` constraints:** Keep all shift counts `u32`, explicit `.to_*()` conversions, `@overflow(wrap)` on wrapping math, and `caps: []` / zero `unsafe`. Watch `web/styles.css` (`882` LOC) and `pkg/sim/types.blood` (`834` LOC) so no edit ever crosses `1,000` LOC.
 
