@@ -50,6 +50,11 @@ pub const MARKER_LOW_STACK: i16 = 12i16
 pub const ROR_DIR_UP_TO_LOW: u32 = 0u32
 pub const ROR_DIR_LOW_TO_UP: u32 = 1u32
 
+pub const SURFACE_NONE: u32 = 0u32
+pub const SURFACE_FLOOR: u32 = 1u32
+pub const SURFACE_CEIL: u32 = 2u32
+pub const SURFACE_WALL: u32 = 3u32
+
 @repr(C) @derive(Copy)
 pub struct SceneVertex {
     pub pos: [f32; 3],
@@ -127,6 +132,12 @@ pub fn pack_flags(plu_id: u8, trans_mode: u32) -> u32 {
     (plu_id.to_u32() & 15u32) | ((trans_mode & 3u32) << 4u32)
 }
 
+pub fn pack_sector_flags(base_flags: u32, sec_idx: u64, surface_kind: u32) -> u32 {
+    (base_flags & 63u32)
+        | ((sec_idx.to_u32() & 0xFFFu32) << 6u32)
+        | ((surface_kind & 7u32) << 18u32)
+}
+
 pub fn trans_mode_wall(cstat: u16) -> u32 {
     if (cstat & CSTAT_WALL_TRANSLUCENT) == 0u16 {
         0u32
@@ -144,6 +155,29 @@ pub fn trans_mode_sprite(cstat: u16) -> u32 {
         1u32
     } else {
         2u32
+    }
+}
+
+pub fn new_vertex_sec(
+    pos: [f32; 3],
+    u: f32,
+    v: f32,
+    tile_id: i16,
+    plu_id: u8,
+    trans_mode: u32,
+    sec_idx: u64,
+    surface_kind: u32,
+    shade: i8,
+    vis: u8,
+) -> SceneVertex {
+    let tid = if tile_id < 0i16 { 0u32 } else { tile_id.to_u32() }
+    SceneVertex {
+        pos: pos,
+        uv: [u, v],
+        tile_id: tid,
+        flags: pack_sector_flags(pack_flags(plu_id, trans_mode), sec_idx, surface_kind),
+        shade: shade.to_f32(),
+        vis: vis.to_f32(),
     }
 }
 

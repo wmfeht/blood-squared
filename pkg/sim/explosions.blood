@@ -46,6 +46,14 @@ pub struct ThingInfo {
 pub fn thing_info(kind: i16) -> ThingInfo {
     if kind == THING_TNT_BARREL {
         ThingInfo { start_health: 25i32, mass: 250i32, dmg_control: [256i32, 256i32, 128i32, 64i32, 0i32, 0i32, 128i32] }
+    } else if kind == THING_ARMED_PROX_BOMB || kind == THING_ARMED_REMOTE_BOMB {
+        ThingInfo { start_health: 5i32, mass: 12i32, dmg_control: [256i32, 256i32, 256i32, 256i32, 0i32, 0i32, 256i32] }
+    } else if kind == THING_ARMED_TNT_STICK || kind == THING_ARMED_TNT_BUNDLE {
+        ThingInfo { start_health: 5i32, mass: 15i32, dmg_control: [256i32, 256i32, 256i32, 256i32, 0i32, 0i32, 256i32] }
+    } else if kind == THING_ARMED_SPRAY {
+        ThingInfo { start_health: 5i32, mass: 12i32, dmg_control: [256i32, 256i32, 256i32, 256i32, 0i32, 0i32, 256i32] }
+    } else if kind == THING_NAPALM_BALL {
+        ThingInfo { start_health: 10i32, mass: 20i32, dmg_control: [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32] }
     } else if kind == THING_WALL_CRACK {
         ThingInfo { start_health: 50i32, mass: 0i32, dmg_control: [0i32, 0i32, 0i32, 256i32, 0i32, 0i32, 0i32] }
     } else if kind == THING_FLAMMABLE_TREE {
@@ -69,13 +77,44 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
     }
     let kind = world.actors.kind[ai]
     let n_type = EXPLOSION_STANDARD
-    let sfx_id = SFX_EXPLODE_MED
+    let sfx_id = 303i32
+    let seq_id = SEQ_EXPL_C2
+    let gib_type = GIB_FIRE_SPARK
     if kind == THING_TNT_BARREL {
         n_type = EXPLOSION_LARGE
         sfx_id = SFX_EXPLODE_LARGE
+        seq_id = SEQ_EXPL_C2
+        gib_type = GIB_WOOD_COMBO
     } else if kind == TRAP_EXPLODER {
         n_type = EXPLOSION_STANDARD
         sfx_id = SFX_EXPLODE_MED
+        seq_id = SEQ_EXPL_C2
+        gib_type = -1i32
+    } else if kind == MISSILE_FLARE_ALT || kind == EXPLOSION_FIREBALL {
+        n_type = EXPLOSION_FIREBALL
+        sfx_id = SFX_EXPLODE_FLARE
+        seq_id = SEQ_EXPL_FIREBALL
+        gib_type = GIB_FIRE_SPARK
+    } else if kind == MISSILE_FIREBALL_NAPALM || kind == EXPLOSION_NAPALM {
+        n_type = EXPLOSION_NAPALM
+        sfx_id = 303i32
+        seq_id = SEQ_EXPL_C2
+        gib_type = GIB_FIRE_SPARK
+    } else if kind == THING_ARMED_SPRAY || kind == EXPLOSION_SPRAY {
+        n_type = EXPLOSION_SPRAY
+        sfx_id = SFX_EXPLODE_SPRAY
+        seq_id = 5i16
+        gib_type = GIB_FIRE_SPARK
+    } else if kind == THING_ARMED_TNT_STICK {
+        n_type = EXPLOSION_SMALL
+        sfx_id = 303i32
+        seq_id = SEQ_EXPL_C2
+        gib_type = GIB_FIRE_SPARK
+    } else if kind == THING_ARMED_PROX_BOMB || kind == THING_ARMED_REMOTE_BOMB || kind == THING_ARMED_TNT_BUNDLE {
+        n_type = EXPLOSION_STANDARD
+        sfx_id = SFX_EXPLODE_MED
+        seq_id = SEQ_EXPL_C2
+        gib_type = GIB_FIRE_SPARK
     }
     let info = explode_info(n_type)
     world.actors.stat[ai] = STAT_EXPLOSION
@@ -109,7 +148,10 @@ pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId,
         vol: 255u8,
         pitch_q16: 0i32,
     })
-    seq_spawn(mut world, assets, ai, SEQ_EXPL_C2, SeqCallback.None, mut cmds)
+    if gib_type >= 0i32 {
+        gib_sprite(mut world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], world.actors.sect[ai], gib_type)
+    }
+    seq_spawn(mut world, assets, ai, seq_id, SeqCallback.None, mut cmds)
 }
 
 /// Exact NBlood ConcussSprite inverse-square falloff (actor.cpp:2635-2677).
@@ -203,7 +245,7 @@ pub fn act_radius_damage(
     }
 }
 
-pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+pub fn apply_damage_thing_assets(mut world: World, assets: SimAssets, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     if ai >= world.actors.len() || !world.actors.alive[ai] || raw_dmg <= 0i32 {
         return
     }
@@ -230,7 +272,12 @@ pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8,
     world.actors.hp[ai] = clip_low_i32(world.actors.hp[ai] - dmg, 0i32)
     if world.actors.hp[ai] <= 0i32 {
         let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-        if kind == THING_TNT_BARREL {
+        if kind == THING_TNT_BARREL
+            || kind == THING_ARMED_PROX_BOMB
+            || kind == THING_ARMED_REMOTE_BOMB
+            || kind == THING_ARMED_TNT_BUNDLE
+            || kind == THING_ARMED_TNT_STICK
+            || kind == THING_ARMED_SPRAY {
             let xi_b = world.actors.xspr_idx[ai].raw.to_u64()
             if xi_b > 0u64 && xi_b < world.geo.x_sprites.len() {
                 tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
@@ -239,21 +286,16 @@ pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8,
             }
         } else if kind == THING_FLAMMABLE_TREE {
             tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
-            cmds.push(WorldCmd.PlaySfx {
-                sfx_id: SFX_TREE_BURN,
-                chan_id: -1i32,
-                x: world.actors.pos_x[ai],
-                y: world.actors.pos_y[ai],
-                z: world.actors.pos_z[ai],
-                flags: AUDIO_FLAG_3D,
-                vol: 255u8,
-                pitch_q16: 0i32,
-            })
-            cmds.push(WorldCmd.DespawnActor { target: id })
+            act_burn_flammable_tree(mut world, assets, ai, mut cmds)
         } else {
             tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
         }
     }
+}
+
+pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    let empty = SimAssets.empty()
+    apply_damage_thing_assets(mut world, empty, ai, raw_dmg, dmg_type, causer, mut cmds)
 }
 
 pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {

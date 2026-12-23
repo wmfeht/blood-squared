@@ -45,6 +45,7 @@ priv fn push_wall_quad(
     picnum: i16,
     plu_id: u8,
     trans_mode: u32,
+    sec_idx: u64,
     shade: i8,
     vis: u8,
     xrepeat: u8,
@@ -66,43 +67,51 @@ priv fn push_wall_quad(
     let vt1 = wall_v_at(top_z1, ref_z, yrepeat, src_ypan, yflip, dims.1)
     let vb1 = wall_v_at(bot_z1, ref_z, yrepeat, src_ypan, yflip, dims.1)
 
-    let p0_bot = new_vertex(
+    let p0_bot = new_vertex_sec(
         build_to_gl(p0x.to_f32(), p0y.to_f32(), bot_z0.to_f32()),
         us.0,
         vb0,
         picnum,
         plu_id,
         trans_mode,
+        sec_idx,
+        SURFACE_WALL,
         shade,
         vis,
     )
-    let p1_bot = new_vertex(
+    let p1_bot = new_vertex_sec(
         build_to_gl(p1x.to_f32(), p1y.to_f32(), bot_z1.to_f32()),
         us.1,
         vb1,
         picnum,
         plu_id,
         trans_mode,
+        sec_idx,
+        SURFACE_WALL,
         shade,
         vis,
     )
-    let p1_top = new_vertex(
+    let p1_top = new_vertex_sec(
         build_to_gl(p1x.to_f32(), p1y.to_f32(), top_z1.to_f32()),
         us.1,
         vt1,
         picnum,
         plu_id,
         trans_mode,
+        sec_idx,
+        SURFACE_WALL,
         shade,
         vis,
     )
-    let p0_top = new_vertex(
+    let p0_top = new_vertex_sec(
         build_to_gl(p0x.to_f32(), p0y.to_f32(), top_z0.to_f32()),
         us.0,
         vt0,
         picnum,
         plu_id,
         trans_mode,
+        sec_idx,
+        SURFACE_WALL,
         shade,
         vis,
     )
@@ -184,6 +193,7 @@ pub fn emit_sector_walls(
                 wal.picnum,
                 wal.pal,
                 0u32,
+                sec_idx,
                 wal.shade,
                 sec.visibility,
                 wal.xrepeat,
@@ -229,6 +239,7 @@ pub fn emit_sector_walls(
                     sec.ceiling_picnum,
                     sec.ceiling_pal,
                     0u32,
+                    sec_idx,
                     sec.ceiling_shade,
                     sec.visibility,
                     8u8,
@@ -260,6 +271,7 @@ pub fn emit_sector_walls(
                     wal.picnum,
                     wal.pal,
                     0u32,
+                    sec_idx,
                     wal.shade,
                     sec.visibility,
                     wal.xrepeat,
@@ -295,6 +307,7 @@ pub fn emit_sector_walls(
                     sec.floor_picnum,
                     sec.floor_pal,
                     0u32,
+                    sec_idx,
                     sec.floor_shade,
                     sec.visibility,
                     8u8,
@@ -330,6 +343,7 @@ pub fn emit_sector_walls(
                     nwal.picnum,
                     nwal.pal,
                     0u32,
+                    sec_idx,
                     nwal.shade,
                     sec.visibility,
                     wal.xrepeat,
@@ -384,6 +398,7 @@ pub fn emit_sector_walls(
                     wal.overpicnum,
                     wal.pal,
                     tmode,
+                    sec_idx,
                     wal.shade,
                     sec.visibility,
                     wal.xrepeat,
@@ -410,6 +425,7 @@ pub fn emit_sector_walls(
                     wal.overpicnum,
                     wal.pal,
                     0u32,
+                    sec_idx,
                     wal.shade,
                     sec.visibility,
                     wal.xrepeat,

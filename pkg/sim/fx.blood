@@ -1,0 +1,608 @@
+namespace sim
+
+pub const FX_MAX_ACTIVE: u32 = 128u32
+const FX_GRAVITY_STEP: i32 = 58254i32
+const FX_DEFAULT_TICKS: u16 = 60u16
+
+const FX_PIC_BLOOD_CHUNK: i16 = 2154i16
+const FX_PIC_BLOOD_DROP: i16 = 733i16
+const FX_PIC_FIRE_SPARK: i16 = 2269i16
+const FX_PIC_SHOCK_SPARK: i16 = 1720i16
+const FX_PIC_BURN_SHARD: i16 = 2280i16
+const FX_PIC_WOOD_SHARD: i16 = 3135i16
+const FX_PIC_GLASS_0: i16 = 3261i16
+const FX_PIC_GLASS_1: i16 = 3265i16
+const FX_PIC_GLASS_2: i16 = 3269i16
+const FX_PIC_GLASS_3: i16 = 3273i16
+const FX_PIC_GLASS_4: i16 = 3277i16
+const FX_PIC_FLARE_SPARK: i16 = 2261i16
+const FX_PIC_METAL_SHARD: i16 = 2185i16
+const FX_PIC_CHIP_SHARD: i16 = 2620i16
+const FX_PIC_ROCK_SHARD: i16 = 2406i16
+const FX_PIC_PAPER_SHARD: i16 = 3511i16
+const FX_PIC_SMOKE: i16 = 1128i16
+const FX_PIC_SHELL_BRASS: i16 = 2634i16
+const FX_PIC_SHELL_SHOTGUN: i16 = 2604i16
+
+pub const GIB_GLASS_T: i32 = 0i32
+pub const GIB_GLASS_S: i32 = 1i32
+pub const GIB_BURN_SHARD: i32 = 2i32
+pub const GIB_WOOD_SHARD: i32 = 3i32
+pub const GIB_METAL_SHARD: i32 = 4i32
+pub const GIB_FIRE_SPARK: i32 = 5i32
+pub const GIB_SHOCK_SPARK: i32 = 6i32
+pub const GIB_BLOOD_CHUNKS: i32 = 7i32
+pub const GIB_ICICLES: i32 = 11i32
+pub const GIB_GLASS_COMBO_1: i32 = 12i32
+pub const GIB_GLASS_COMBO_2: i32 = 13i32
+pub const GIB_WOOD_COMBO: i32 = 14i32
+pub const GIB_MEDIC_COMBO: i32 = 16i32
+pub const GIB_FLARE_SPARK: i32 = 17i32
+pub const GIB_BLOOD_BITS: i32 = 18i32
+pub const GIB_ROCK_SHARDS: i32 = 19i32
+pub const GIB_PAPER_COMBO: i32 = 20i32
+
+const FX_POOL_TAG: i16 = 7777i16
+
+@overflow(wrap)
+fn next_fx_seq(head: u32) -> u32 {
+    head + 1u32
+}
+
+// Pre-allocated STAT_FX pool prevents gib bursts from churning ActorStore.free_list.
+pub fn init_fx_pool(mut world: World) {
+    let used = [false; 128]
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if world.actors.alive[ai] && world.actors.stat[ai] == STAT_FX && world.actors.init_type[ai] == FX_POOL_TAG {
+            let slot = world.actors.goal_ang[ai]
+            if slot >= 0i16 && slot.to_u64() < 128u64 {
+                used[slot.to_u64()] = true
+            }
+        }
+    }
+    for slot_idx in 0u64..128u64 {
+        if used[slot_idx] {
+            continue
+        }
+        let id = world.actors.spawn(
+            0i32,
+            0i32,
+            0i32,
+            0i16,
+            SectorId { raw: 0u16 },
+            STAT_FX,
+            0i16,
+            0i16,
+            CSTAT_SPR_INVISIBLE,
+            0i8,
+            0u8,
+            8u8,
+            0u8,
+            0u8,
+            0i8,
+            0i8,
+            XIdx { raw: 0u16 },
+            0i32,
+        )
+        let ai = id.index.to_u64()
+        world.actors.init_type[ai] = FX_POOL_TAG
+        world.actors.goal_ang[ai] = slot_idx.to_i16()
+        world.actors.timer[ai] = 0u16
+    }
+}
+
+fn acquire_fx_slot(mut world: World) -> u64 {
+    let target_slot = (world.fx_head % FX_MAX_ACTIVE).to_i16()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if world.actors.alive[ai] && world.actors.stat[ai] == STAT_FX && world.actors.init_type[ai] == FX_POOL_TAG && world.actors.goal_ang[ai] == target_slot {
+            world.fx_head = next_fx_seq(world.fx_head)
+            return ai
+        }
+    }
+    init_fx_pool(mut world)
+    let na2 = world.actors.len()
+    for ai in 0u64..na2 {
+        if world.actors.alive[ai] && world.actors.stat[ai] == STAT_FX && world.actors.init_type[ai] == FX_POOL_TAG && world.actors.goal_ang[ai] == target_slot {
+            world.fx_head = next_fx_seq(world.fx_head)
+            return ai
+        }
+    }
+    na2
+}
+
+pub fn fx_spawn(
+    mut world: World,
+    sect: SectorId,
+    x: i32,
+    y: i32,
+    z: i32,
+    vx: i32,
+    vy: i32,
+    vz: i32,
+    picnum: i16,
+    xrepeat: u8,
+    yrepeat: u8,
+    shade: i8,
+    pal: u8,
+    cstat: u16,
+    ticks: u16,
+    gravity: bool,
+) -> SpriteId {
+    if sect.raw.to_u64() >= world.geo.sectors.len() {
+        return SPRITE_NONE
+    }
+    let ai = acquire_fx_slot(mut world)
+    if ai >= world.actors.len() {
+        return SPRITE_NONE
+    }
+    world.actors.pos_x[ai] = x
+    world.actors.pos_y[ai] = y
+    world.actors.pos_z[ai] = z
+    world.actors.vel_x[ai] = vx
+    world.actors.vel_y[ai] = vy
+    world.actors.vel_z[ai] = vz
+    world.actors.ang[ai] = world.rng.random(2048i32).to_i16()
+    world.actors.sect[ai] = sect
+    world.actors.stat[ai] = STAT_FX
+    world.actors.kind[ai] = 0i16
+    world.actors.picnum[ai] = picnum
+    world.actors.cstat[ai] = cstat & (65535u16 ^ CSTAT_SPR_INVISIBLE)
+    world.actors.shade[ai] = shade
+    world.actors.pal[ai] = pal
+    world.actors.xrepeat[ai] = xrepeat
+    world.actors.yrepeat[ai] = yrepeat
+    world.actors.timer[ai] = if ticks == 0u16 { FX_DEFAULT_TICKS } else { ticks }
+    world.actors.flags[ai] = if gravity { PHYS_MOVE | PHYS_GRAVITY } else { PHYS_MOVE }
+    refresh_actor_tile_dims(mut world, ai)
+    SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+}
+
+fn spawn_gib_burst(
+    mut world: World,
+    sect: SectorId,
+    x: i32,
+    y: i32,
+    z: i32,
+    picnum: i16,
+    repeat: u8,
+    shade: i8,
+    count: i32,
+    xy_vel: i32,
+    z_vel: i32,
+    chance_q16: i32,
+    gravity: bool,
+    ticks: u16,
+) {
+    for _i in 0i32..count {
+        if chance_q16 < 65536i32 && !world.rng.chance(chance_q16) {
+            continue
+        }
+        let vx = world.rng.random2(xy_vel) << 12i32
+        let vy = world.rng.random2(xy_vel) << 12i32
+        let vz = -world.rng.random(clip_low_i32(z_vel, 1i32)) << 8i32
+        if z_vel < 0i32 {
+            vz = world.rng.random2(-z_vel) << 8i32
+        }
+        let _id = fx_spawn(
+            mut world,
+            sect,
+            x,
+            y,
+            z,
+            vx,
+            vy,
+            vz,
+            picnum,
+            repeat,
+            repeat,
+            shade,
+            0u8,
+            0u16,
+            ticks,
+            gravity,
+        )
+    }
+}
+
+pub fn fx_spawn_blood(mut world: World, x: i32, y: i32, z: i32, sect: SectorId, count: i32) {
+    spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_BLOOD_CHUNK, 32u8, -12i8, count, 90i32, 600i32, 65536i32, true, 60u16)
+}
+
+pub fn fx_spawn_sparks(mut world: World, x: i32, y: i32, z: i32, sect: SectorId, count: i32) {
+    spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_FIRE_SPARK, 24u8, -128i8, count, 180i32, 700i32, 65536i32, true, 30u16)
+}
+
+pub fn fx_spawn_smoke(mut world: World, x: i32, y: i32, z: i32, sect: SectorId, count: i32) {
+    for _i in 0i32..count {
+        let vx = world.rng.random2(48i32) << 12i32
+        let vy = world.rng.random2(48i32) << 12i32
+        let vz = -(120i32 + world.rng.random(120i32)) << 8i32
+        let _id = fx_spawn(
+            mut world,
+            sect,
+            x,
+            y,
+            z,
+            vx,
+            vy,
+            vz,
+            FX_PIC_SMOKE,
+            24u8,
+            24u8,
+            0i8,
+            0u8,
+            2u16,
+            35u16,
+            false,
+        )
+    }
+}
+
+pub fn fx_spawn_shell(mut world: World, x: i32, y: i32, z: i32, ang: i16, sect: SectorId, is_shotgun: bool) {
+    let side_ang = (ang.to_i32() + 512i32) & 2047i32
+    let speed = if is_shotgun { 160i32 } else { 192i32 }
+    let vx = dmulscale30r(speed << 12i32, cos_build(side_ang), 0i32, 0i32)
+    let vy = dmulscale30r(speed << 12i32, sin_build(side_ang), 0i32, 0i32)
+    let vz = -(420i32 + world.rng.random(180i32)) << 8i32
+    let pic = if is_shotgun { FX_PIC_SHELL_SHOTGUN } else { FX_PIC_SHELL_BRASS }
+    let rep: u8 = if is_shotgun { 7u8 } else { 6u8 }
+    let _id = fx_spawn(mut world, sect, x, y, z, vx, vy, vz, pic, rep, rep, -16i8, 0u8, 0u16, 45u16, true)
+}
+
+/// Maps NBlood 0-indexed GIBTYPE (gib.cpp:226-258) to FX debris bursts.
+pub fn gib_sprite(mut world: World, x: i32, y: i32, z: i32, sect: SectorId, gib_type: i32) {
+    if gib_type == GIB_GLASS_T {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_0, 32u8, 0i8, 3i32, 160i32, 400i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_CHIP_SHARD, 40u8, 0i8, 5i32, 160i32, 400i32, 32768i32, true, 60u16)
+    } else if gib_type == GIB_GLASS_S {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_0, 32u8, 0i8, 8i32, 160i32, 400i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_BURN_SHARD {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_BURN_SHARD, 40u8, -128i8, 8i32, 220i32, 700i32, 65536i32, true, 50u16)
+    } else if gib_type == GIB_WOOD_SHARD {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_WOOD_SHARD, 40u8, -32i8, 8i32, 220i32, 700i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_METAL_SHARD {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_METAL_SHARD, 40u8, 0i8, 8i32, 220i32, 700i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_FIRE_SPARK {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_FIRE_SPARK, 24u8, -128i8, 8i32, 240i32, 800i32, 65536i32, true, 35u16)
+    } else if gib_type == GIB_SHOCK_SPARK {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_SHOCK_SPARK, 24u8, -128i8, 8i32, 240i32, 800i32, 65536i32, true, 35u16)
+    } else if gib_type == GIB_BLOOD_CHUNKS || gib_type == GIB_BLOOD_BITS {
+        let ch = if gib_type == GIB_BLOOD_BITS { 45056i32 } else { 65536i32 }
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_BLOOD_CHUNK, 40u8, -12i8, 8i32, 90i32, 600i32, ch, true, 60u16)
+    } else if gib_type == GIB_ICICLES {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_CHIP_SHARD, 40u8, 0i8, 10i32, 160i32, 400i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_GLASS_COMBO_1 {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_0, 32u8, 0i8, 8i32, 160i32, 400i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_CHIP_SHARD, 40u8, 0i8, 6i32, 160i32, 400i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_GLASS_COMBO_2 {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_0, 32u8, 0i8, 3i32, 160i32, 400i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_1, 32u8, 0i8, 3i32, 160i32, 400i32, 53248i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_2, 32u8, 0i8, 3i32, 160i32, 400i32, 53248i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_3, 32u8, 0i8, 2i32, 160i32, 400i32, 53248i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_4, 32u8, 0i8, 2i32, 160i32, 400i32, 53248i32, true, 60u16)
+    } else if gib_type == GIB_WOOD_COMBO {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_BURN_SHARD, 40u8, -64i8, 5i32, 220i32, 700i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_WOOD_SHARD, 40u8, -32i8, 5i32, 220i32, 700i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_FIRE_SPARK, 24u8, -128i8, 4i32, 220i32, 700i32, 65536i32, true, 35u16)
+    } else if gib_type == GIB_MEDIC_COMBO {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_GLASS_0, 32u8, 0i8, 4i32, 160i32, 400i32, 32768i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_METAL_SHARD, 40u8, 0i8, 4i32, 220i32, 700i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_BLOOD_CHUNK, 36u8, -12i8, 6i32, 90i32, 600i32, 65536i32, true, 60u16)
+    } else if gib_type == GIB_FLARE_SPARK {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_FLARE_SPARK, 12u8, -128i8, 12i32, 128i32, -128i32, 32768i32, true, 25u16)
+    } else if gib_type == GIB_ROCK_SHARDS {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_ROCK_SHARD, 40u8, 0i8, 6i32, 180i32, 600i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_CHIP_SHARD, 40u8, 0i8, 5i32, 160i32, 600i32, 32768i32, true, 60u16)
+    } else if gib_type == GIB_PAPER_COMBO {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_PAPER_SHARD, 48u8, -32i8, 6i32, 160i32, 500i32, 65536i32, true, 60u16)
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_FIRE_SPARK, 24u8, -128i8, 4i32, 220i32, 600i32, 65536i32, true, 30u16)
+    } else {
+        spawn_gib_burst(mut world, sect, x, y, z, FX_PIC_CHIP_SHARD, 32u8, 0i8, 6i32, 160i32, 500i32, 65536i32, true, 50u16)
+    }
+}
+
+/// Mirrors NBlood actActivateGibObject (actor.cpp:5249-5267).
+pub fn act_activate_gib_object(mut world: World, spr_idx: u64, mut cmds: Vec<WorldCmd>) {
+    if spr_idx >= world.actors.len() || !world.actors.alive[spr_idx] {
+        return
+    }
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    let x = world.actors.pos_x[spr_idx]
+    let y = world.actors.pos_y[spr_idx]
+    let z = world.actors.pos_z[spr_idx]
+    let sect = world.actors.sect[spr_idx]
+    let cstat = world.actors.cstat[spr_idx]
+    if xi > 0u64 && xi < world.geo.x_sprites.len() {
+        let xsp = world.geo.x_sprites[xi]
+        let d1 = clip_range_i32(xsp.data1, 0i32, 31i32)
+        let d2 = clip_range_i32(xsp.data2, 0i32, 31i32)
+        let d3 = clip_range_i32(xsp.data3, 0i32, 31i32)
+        if d1 > 0i32 {
+            gib_sprite(mut world, x, y, z, sect, d1 - 1i32)
+        }
+        if d2 > 0i32 {
+            gib_sprite(mut world, x, y, z, sect, d2 - 1i32)
+        }
+        if d3 > 0i32 && xsp.burn_time > 0u16 {
+            gib_sprite(mut world, x, y, z, sect, d3 - 1i32)
+        }
+        if xsp.data4 > 0u32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: xsp.data4.to_i32(),
+                chan_id: -1i32,
+                x: x,
+                y: y,
+                z: z,
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+        if xsp.drop_msg > 0u8 {
+            cmds.push(WorldCmd.SpawnDrop {
+                kind: xsp.drop_msg.to_i16(),
+                x: x,
+                y: y,
+                z: z,
+                sect: sect,
+            })
+        }
+    }
+    if (cstat & CSTAT_SPR_INVISIBLE) == 0u16 {
+        let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
+        cmds.push(WorldCmd.DespawnActor { target: id })
+    }
+}
+
+/// Mirrors NBlood flammable tree destruction (actor.cpp:3539-3555).
+pub fn act_burn_flammable_tree(mut world: World, assets: SimAssets, spr_idx: u64, mut cmds: Vec<WorldCmd>) {
+    if spr_idx >= world.actors.len() || !world.actors.alive[spr_idx] {
+        return
+    }
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    let d1 = if xi > 0u64 && xi < world.geo.x_sprites.len() { world.geo.x_sprites[xi].data1 } else { -1i32 }
+    let x = world.actors.pos_x[spr_idx]
+    let y = world.actors.pos_y[spr_idx]
+    let z = world.actors.pos_z[spr_idx]
+    let sect = world.actors.sect[spr_idx]
+    if d1 == 0i32 {
+        seq_spawn(mut world, assets, spr_idx, SEQ_TREE_FIRE_1, SeqCallback.TreeToGib, mut cmds)
+        cmds.push(WorldCmd.PlaySfx {
+            sfx_id: SFX_TREE_BURN,
+            chan_id: -1i32,
+            x: x,
+            y: y,
+            z: z,
+            flags: AUDIO_FLAG_3D,
+            vol: 255u8,
+            pitch_q16: 0i32,
+        })
+    } else if d1 == 1i32 {
+        seq_spawn(mut world, assets, spr_idx, SEQ_TREE_FIRE_2, SeqCallback.TreeToGib, mut cmds)
+        cmds.push(WorldCmd.PlaySfx {
+            sfx_id: SFX_TREE_BURN,
+            chan_id: -1i32,
+            x: x,
+            y: y,
+            z: z,
+            flags: AUDIO_FLAG_3D,
+            vol: 255u8,
+            pitch_q16: 0i32,
+        })
+    } else {
+        gib_sprite(mut world, x, y, z, sect, GIB_WOOD_COMBO)
+        cmds.push(WorldCmd.PlaySfx {
+            sfx_id: SFX_SPLINTER_WOOD,
+            chan_id: -1i32,
+            x: x,
+            y: y,
+            z: z,
+            flags: AUDIO_FLAG_3D,
+            vol: 255u8,
+            pitch_q16: 0i32,
+        })
+        let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
+        cmds.push(WorldCmd.DespawnActor { target: id })
+    }
+}
+
+pub fn step_fx(mut world: World) {
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] {
+            continue
+        }
+        let st = world.actors.stat[ai]
+        if st == STAT_THING {
+            let kind = world.actors.kind[ai]
+            if kind == THING_DRIP_WATER || kind == THING_DRIP_BLOOD {
+                let si = world.actors.sect[ai].raw.to_u64()
+                if si >= world.geo.sectors.len() {
+                    let _d = world.actors.despawn(SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] })
+                    continue
+                }
+                let vz = world.actors.vel_z[ai] + FX_GRAVITY_STEP
+                let nz = world.actors.pos_z[ai] + (vz >> 8i32)
+                let fz = scene.get_floor_z_of_slope(world.geo, si, world.actors.pos_x[ai], world.actors.pos_y[ai])
+                let rem = world.actors.timer[ai]
+                if nz >= fz || rem <= 1u16 {
+                    let sfx = if kind == THING_DRIP_WATER { 504i32 } else { 505i32 }
+                    emit_audio(mut world, sfx, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], fz, AUDIO_FLAG_3D, 128u8, 0i32)
+                    let pic = if kind == THING_DRIP_WATER { FX_PIC_SMOKE } else { FX_PIC_BLOOD_DROP }
+                    let _sp = fx_spawn(mut world, world.actors.sect[ai], world.actors.pos_x[ai], world.actors.pos_y[ai], fz, 0i32, 0i32, -256i32 << 8i32, pic, 16u8, 16u8, -16i8, 0u8, 2u16, 8u16, true)
+                    let _d = world.actors.despawn(SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] })
+                } else {
+                    world.actors.vel_z[ai] = vz
+                    world.actors.pos_z[ai] = nz
+                    world.actors.timer[ai] = rem - 1u16
+                }
+            }
+            continue
+        }
+        if st != STAT_FX {
+            continue
+        }
+        let rem = world.actors.timer[ai]
+        if rem == 0u16 {
+            continue
+        }
+        if rem == 1u16 {
+            world.actors.timer[ai] = 0u16
+            if world.actors.init_type[ai] == FX_POOL_TAG {
+                world.actors.cstat[ai] = CSTAT_SPR_INVISIBLE
+            } else {
+                let _d = world.actors.despawn(SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] })
+            }
+            continue
+        }
+        world.actors.timer[ai] = rem - 1u16
+        let si = world.actors.sect[ai].raw.to_u64()
+        if si >= world.geo.sectors.len() {
+            world.actors.timer[ai] = 0u16
+            world.actors.cstat[ai] = CSTAT_SPR_INVISIBLE
+            continue
+        }
+        let vx = world.actors.vel_x[ai]
+        let vy = world.actors.vel_y[ai]
+        let vz = world.actors.vel_z[ai]
+        if (world.actors.flags[ai] & PHYS_GRAVITY) != 0u8 {
+            vz = vz + FX_GRAVITY_STEP
+        }
+        let nx = world.actors.pos_x[ai] + (vx >> 12i32)
+        let ny = world.actors.pos_y[ai] + (vy >> 12i32)
+        let nz = world.actors.pos_z[ai] + (vz >> 8i32)
+        let fz = scene.get_floor_z_of_slope(world.geo, si, nx, ny)
+        let cz = scene.get_ceil_z_of_slope(world.geo, si, nx, ny)
+        if nz >= fz {
+            nz = fz
+            vz = -(vz >> 1i32)
+            vx = vx >> 1i32
+            vy = vy >> 1i32
+            if abs_i32(vz) < 4096i32 {
+                vz = 0i32
+            }
+        } else if nz <= cz {
+            nz = cz
+            vz = abs_i32(vz >> 1i32)
+        }
+        world.actors.pos_x[ai] = nx
+        world.actors.pos_y[ai] = ny
+        world.actors.pos_z[ai] = nz
+        world.actors.vel_x[ai] = vx - mulscale16(vx, 2048i32)
+        world.actors.vel_y[ai] = vy - mulscale16(vy, 2048i32)
+        world.actors.vel_z[ai] = vz
+    }
+}
+
+test "fx ring cap, breakable 328 drop_msg=109, invisible 416 guard, explosions, and CKillMgr counts" {
+    provide { std.sys.SystemFs } {
+        let m0 = load_real_e1m1()?
+        let w0 = World.from_map_skill(move m0.0, 0u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w0) == 10u16
+
+        let m1 = load_real_e1m1()?
+        let w1 = World.from_map_skill(move m1.0, 1u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w1) == 13u16
+
+        let m2 = load_real_e1m1()?
+        let w = World.from_map_skill(move m2.0, 2u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w) == 18u16
+
+        let m3 = load_real_e1m1()?
+        let w3 = World.from_map_skill(move m3.0, 3u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w3) == 25u16
+
+        let m4 = load_real_e1m1()?
+        let w4 = World.from_map_skill(move m4.0, 4u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w4) == 26u16
+
+        // Ring buffer caps STAT_FX pool at FX_MAX_ACTIVE (128).
+        init_fx_pool(mut w)
+        for _i in 0u32..160u32 {
+            let _f = fx_spawn(mut w, SectorId { raw: 0u16 }, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, FX_PIC_FIRE_SPARK, 16u8, 16u8, -128i8, 0u8, 0u16, 10u16, false)
+        }
+        let pool_n = 0u32
+        for ai in 0u64..w.actors.len() {
+            if w.actors.alive[ai] && w.actors.stat[ai] == STAT_FX && w.actors.init_type[ai] == FX_POOL_TAG {
+                pool_n = pool_n + 1u32
+            }
+        }
+        assert pool_n == FX_MAX_ACTIVE
+
+        // Breakable spr=328 (pic=0, invisible 0x8000, drop_msg=109) stays live and emits SpawnDrop(109).
+        assert (w.actors.cstat[328] & CSTAT_SPR_INVISIBLE) != 0u16
+        let bcmds: Vec<WorldCmd> = Vec.new()
+        act_activate_gib_object(mut w, 328u64, mut bcmds)
+        let saw_drop = false
+        let saw_despawn = false
+        for cmd in bcmds {
+            match cmd {
+                .SpawnDrop { kind, .. } => {
+                    if kind == ITEM_LIFE_ESSENCE { saw_drop = true }
+                }
+                .DespawnActor { target } => {
+                    if target.index == 328u16 { saw_despawn = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_drop
+        assert !saw_despawn
+
+        // EXPLOSION_FIREBALL uses SEQ 9 + SFX 306; EXPLOSION_SPRAY uses SFX 307.
+        let assets = SimAssets.empty()
+        let fb = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_PROJECTILE, MISSILE_FLARE_ALT, FLARE_PICNUM, 0u16, 0i8, 0u8, 4u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32)
+        let fcmds: Vec<WorldCmd> = Vec.new()
+        act_explode_sprite(mut w, assets, fb, w.player.sprite_id, mut fcmds)
+        assert w.actors.seq_id[fb.index.to_u64()] == SEQ_EXPL_FIREBALL
+        let saw_306 = false
+        for cmd in fcmds {
+            match cmd {
+                .PlaySfx { sfx_id, .. } => {
+                    if sfx_id == SFX_EXPLODE_FLARE { saw_306 = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_306
+
+        let sp = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_ARMED_SPRAY, 0i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 5i32)
+        let scmds: Vec<WorldCmd> = Vec.new()
+        act_explode_sprite(mut w, assets, sp, w.player.sprite_id, mut scmds)
+        let saw_307 = false
+        for cmd in scmds {
+            match cmd {
+                .PlaySfx { sfx_id, .. } => {
+                    if sfx_id == SFX_EXPLODE_SPRAY { saw_307 = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_307
+
+        // act_kill_dude increments kills_found once for killable dudes and ignores bats/rats/double-kills.
+        let c = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+        let r = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_RAT, 1745i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+        let kcmds: Vec<WorldCmd> = Vec.new()
+        act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        act_kill_dude(mut w, assets, r.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        assert w.kills_found == 1u16
+
+        // check_key_allowed records 1-indexed key ID in msg_item_kind.
+        w.player.keys_mask = 0u32
+        assert !check_key_allowed(mut w, 4u8, true)
+        assert w.player.msg_id == MSG_LOCKED
+        assert w.player.msg_item_kind == 4i32
+
+        // kill_wall_gib on E1M1 wall=180 (data=12) emits SFX_GLASS_HIT (300) and shatter FX.
+        w.pending_audio.clear()
+        kill_wall_gib(mut w, 180u64)
+        let saw_glass = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_GLASS_HIT { break true }
+        } else { false }
+        assert saw_glass
+    }
+}

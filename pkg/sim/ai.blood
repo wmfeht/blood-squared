@@ -34,6 +34,29 @@ pub fn is_burning_dude_kind(kind: i16) -> bool {
     kind == DUDE_BURNING_CULTIST || kind == DUDE_BURNING_ZOMBIE
 }
 
+pub fn is_killable_dude_kind(kind: i16) -> bool {
+    is_dude_kind(kind) && kind != DUDE_BAT && kind != DUDE_RAT
+}
+
+pub fn count_killable_dudes(world: World) -> u16 {
+    let count: u16 = 0u16
+    let na = world.actors.len()
+    let p_idx = world.player.sprite_id.index
+    let p_gen = world.player.sprite_id.gen
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE {
+            continue
+        }
+        if ai.to_u16() == p_idx && world.actors.gen[ai] == p_gen {
+            continue
+        }
+        if is_killable_dude_kind(world.actors.kind[ai]) {
+            count = count + 1u16
+        }
+    }
+    count
+}
+
 /// Exact NBlood dudeInfo[] entries (dude.cpp) for E1M1 cast + burning variants.
 pub fn dude_info(kind: i16) -> DudeInfo {
     if kind == DUDE_CULTIST_SHOTGUN {
@@ -409,6 +432,9 @@ pub fn act_kill_dude(mut world: World, assets: SimAssets, ai: u64, dmg_type: u8,
     if ai >= world.actors.len() || !world.actors.alive[ai] {
         return
     }
+    if world.actors.ai_state[ai] == AiState.Dead {
+        return
+    }
     let kind = world.actors.kind[ai]
     // Lethal burn only mutates 202 -> 240 in actKillDude (actor.cpp:2978-2988); zombies mutate in ai_damage_sprite.
     if kind == DUDE_CULTIST_SHOTGUN && dmg_type == DMG_BURN && world.actors.medium[ai] == MEDIUM_NORMAL {
@@ -472,6 +498,9 @@ pub fn act_kill_dude(mut world: World, assets: SimAssets, ai: u64, dmg_type: u8,
     }
     emit_audio(mut world, die_sfx, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
 
+    if world.actors.stat[ai] == STAT_DUDE && is_killable_dude_kind(kind) {
+        world.kills_found = world.kills_found + 1u16
+    }
     world.actors.hp[ai] = 0i32
     world.actors.ai_state[ai] = AiState.Dead
     world.actors.stat[ai] = STAT_DECORATION

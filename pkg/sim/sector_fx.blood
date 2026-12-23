@@ -1,0 +1,360 @@
+namespace sim
+
+// Exact NBlood flicker/strobe tables (sectorfx.cpp:36-72).
+const FLICKER1: [i32; 64] = [
+    0i32, 0i32, 1i32, 0i32, 1i32, 1i32, 1i32, 1i32, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32, 1i32, 0i32,
+    1i32, 1i32, 0i32, 1i32, 0i32, 0i32, 1i32, 1i32, 0i32, 1i32, 1i32, 0i32, 1i32, 0i32, 0i32, 1i32,
+    0i32, 0i32, 1i32, 1i32, 0i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 1i32, 0i32, 0i32, 1i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32, 1i32, 1i32, 0i32, 0i32, 1i32, 1i32, 0i32, 1i32,
+]
+
+const FLICKER2: [i32; 64] = [
+    1i32, 2i32, 4i32, 2i32, 3i32, 4i32, 3i32, 2i32, 0i32, 0i32, 1i32, 2i32, 4i32, 3i32, 2i32, 0i32,
+    2i32, 1i32, 0i32, 1i32, 0i32, 2i32, 3i32, 4i32, 3i32, 2i32, 1i32, 1i32, 2i32, 0i32, 0i32, 1i32,
+    1i32, 2i32, 3i32, 4i32, 4i32, 3i32, 2i32, 1i32, 2i32, 3i32, 4i32, 4i32, 2i32, 1i32, 0i32, 1i32,
+    0i32, 0i32, 0i32, 0i32, 1i32, 2i32, 3i32, 4i32, 3i32, 2i32, 1i32, 2i32, 3i32, 4i32, 3i32, 2i32,
+]
+
+const FLICKER3: [i32; 64] = [
+    4i32, 4i32, 4i32, 4i32, 3i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 2i32, 4i32, 3i32, 4i32, 4i32,
+    4i32, 4i32, 2i32, 1i32, 3i32, 3i32, 3i32, 4i32, 3i32, 4i32, 4i32, 4i32, 4i32, 4i32, 2i32, 4i32,
+    4i32, 4i32, 3i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 2i32, 1i32, 0i32, 1i32,
+    0i32, 1i32, 0i32, 1i32, 0i32, 2i32, 3i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 4i32, 3i32, 4i32,
+]
+
+const FLICKER4: [i32; 128] = [
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    4i32, 0i32, 0i32, 3i32, 0i32, 1i32, 0i32, 1i32, 0i32, 4i32, 4i32, 4i32, 4i32, 4i32, 2i32, 0i32,
+    0i32, 0i32, 0i32, 4i32, 4i32, 3i32, 2i32, 1i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 2i32, 1i32, 2i32, 1i32, 2i32, 1i32, 2i32, 1i32, 4i32, 3i32, 2i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+]
+
+const STROBE: [i32; 64] = [
+    64i32, 64i32, 64i32, 48i32, 36i32, 27i32, 20i32, 15i32, 11i32, 9i32, 6i32, 5i32, 4i32, 3i32, 2i32, 2i32,
+    1i32, 1i32, 1i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+]
+
+/// Exact NBlood GetWaveValue (sectorfx.cpp:74-111).
+pub fn get_sector_wave_value(wave: u8, b_in: i32, c: i32) -> i32 {
+    let b = b_in & 2047i32
+    if wave == 0u8 {
+        c
+    } else if wave == 1u8 {
+        (b >> 10i32) * c
+    } else if wave == 2u8 {
+        (abs_i32(128i32 - (b >> 3i32)) * c) >> 7i32
+    } else if wave == 3u8 {
+        ((b >> 3i32) * c) >> 8i32
+    } else if wave == 4u8 {
+        ((255i32 - (b >> 3i32)) * c) >> 8i32
+    } else if wave == 5u8 {
+        (c + mulscale30(c, sin_build(b))) >> 1i32
+    } else if wave == 6u8 {
+        FLICKER1[(b >> 5i32).to_u64()] * c
+    } else if wave == 7u8 {
+        (FLICKER2[(b >> 5i32).to_u64()] * c) >> 2i32
+    } else if wave == 8u8 {
+        (FLICKER3[(b >> 5i32).to_u64()] * c) >> 2i32
+    } else if wave == 9u8 {
+        (FLICKER4[(b >> 4i32).to_u64()] * c) >> 2i32
+    } else if wave == 10u8 {
+        (STROBE[(b >> 5i32).to_u64()] * c) >> 6i32
+    } else if wave == 11u8 {
+        if b * 4i32 > 2048i32 {
+            0i32
+        } else {
+            (c - mulscale30(c, cos_build(b * 4i32))) >> 1i32
+        }
+    } else {
+        0i32
+    }
+}
+
+fn picsiz_bits(dim: u32) -> i32 {
+    if dim <= 1u32 {
+        return 0i32
+    }
+    let b = 0i32
+    let v = 1u32
+    while v < dim && b < 15i32 {
+        v = v << 1u32
+        b = b + 1i32
+    }
+    b
+}
+
+fn tile_pan_bits(world: World, picnum: i16, stat: u16) -> (i32, i32) {
+    let w = 64u32
+    let h = 64u32
+    if picnum >= 0i16 {
+        let pi = picnum.to_u64()
+        if pi < world.tile_widths.len() && world.tile_widths[pi] > 0u16 {
+            w = world.tile_widths[pi].to_u32()
+        }
+        if pi < world.tile_heights.len() && world.tile_heights[pi] > 0u16 {
+            h = world.tile_heights[pi].to_u32()
+        }
+    }
+    let expand = if (stat & 8u16) != 0u16 { 1i32 } else { 0i32 }
+    let xb = clip_low_i32(picsiz_bits(w) - expand, 0i32)
+    let yb = clip_low_i32(picsiz_bits(h) - expand, 0i32)
+    (xb, yb)
+}
+
+@overflow(wrap)
+fn pan_delta_u8(cur: u8, base: u8) -> u8 {
+    cur - base
+}
+
+fn wall_angle_build(world: World, wall_idx: i16) -> i32 {
+    if wall_idx < 0i16 || wall_idx.to_u64() >= world.geo.walls.len() {
+        return 0i32
+    }
+    let w0 = world.geo.walls[wall_idx.to_u64()]
+    if w0.point2 < 0i16 || w0.point2.to_u64() >= world.geo.walls.len() {
+        return 0i32
+    }
+    let w1 = world.geo.walls[w0.point2.to_u64()]
+    get_angle(w1.x - w0.x, w1.y - w0.y)
+}
+
+fn apply_floor_pan_drag(mut world: World, sec_idx: u64, pan_angle: u16, pan_vel: u8, busy: u32, pan_always: bool, floor_stat: u16, wall_ptr: i16) {
+    let speed = pan_vel.to_i32() << 9i32
+    if !pan_always && busy != 0u32 {
+        speed = mulscale16(speed, busy.to_i32())
+    }
+    if speed == 0i32 {
+        return
+    }
+    let angle = pan_angle.to_i32()
+    if (floor_stat & 64u16) != 0u16 {
+        angle = (angle + wall_angle_build(world, wall_ptr) + 512i32) & 2047i32
+    }
+    // 30 Hz step = 4x 120 Hz tics (actor.cpp:5435-5444).
+    let dvx = mulscale30(speed, cos_build(angle)) * K_TICS_PER_FRAME.to_i32()
+    let dvy = mulscale30(speed, sin_build(angle)) * K_TICS_PER_FRAME.to_i32()
+    let target = sec_idx.to_u16()
+
+    if !world.player.dead && world.player.sect.raw == target && world.player.on_ground {
+        let fz = scene.get_floor_z_of_slope(world.geo, sec_idx, world.player.x, world.player.y)
+        if fz <= world.player.z {
+            world.player.vx = world.player.vx + dvx
+            world.player.vy = world.player.vy + dvy
+        }
+    }
+
+    let na = world.actors.len()
+    let p_idx = world.player.sprite_id.index
+    let p_gen = world.player.sprite_id.gen
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.sect[ai].raw != target {
+            continue
+        }
+        if ai.to_u16() == p_idx && world.actors.gen[ai] == p_gen {
+            continue
+        }
+        let st = world.actors.stat[ai]
+        if (st != STAT_DUDE && st != STAT_THING) || (world.actors.flags[ai] & PHYS_MOVE) == 0u8 {
+            continue
+        }
+        let fz = scene.get_floor_z_of_slope(world.geo, sec_idx, world.actors.pos_x[ai], world.actors.pos_y[ai])
+        let bottom = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
+        if fz <= bottom {
+            world.actors.vel_x[ai] = world.actors.vel_x[ai] + dvx
+            world.actors.vel_y[ai] = world.actors.vel_y[ai] + dvy
+        }
+    }
+}
+
+pub fn init_sector_fx(mut world: World) {
+    let nsec = world.geo.sectors.len()
+    world.sector_fx.clear()
+    world.base_floor_xpan.clear()
+    world.base_floor_ypan.clear()
+    world.base_ceil_xpan.clear()
+    world.base_ceil_ypan.clear()
+    world.sector_fx.reserve(nsec)
+    world.base_floor_xpan.reserve(nsec)
+    world.base_floor_ypan.reserve(nsec)
+    world.base_ceil_xpan.reserve(nsec)
+    world.base_ceil_ypan.reserve(nsec)
+    for si in 0u64..nsec {
+        let sec = world.geo.sectors[si]
+        let flags: u8 = 0u8
+        let xi_s = sec.extra
+        if xi_s > 0i16 && xi_s.to_u64() < world.geo.x_sectors.len() {
+            let xs = world.geo.x_sectors[xi_s.to_u64()]
+            if xs.pan_floor {
+                flags = flags | SECTOR_FX_PAN_FLOOR
+            }
+            if xs.pan_ceil {
+                flags = flags | SECTOR_FX_PAN_CEIL
+            }
+            if xs.shade_floor {
+                flags = flags | SECTOR_FX_SHADE_FLOOR
+            }
+            if xs.shade_ceil {
+                flags = flags | SECTOR_FX_SHADE_CEIL
+            }
+            if xs.shade_walls {
+                flags = flags | SECTOR_FX_SHADE_WALLS
+            }
+        }
+        world.sector_fx.push(SectorFxEntry {
+            shade_delta: 0i8,
+            fx_flags: flags,
+            pan_x: 0u8,
+            pan_y: 0u8,
+        })
+        world.base_floor_xpan.push(sec.floor_xpanning)
+        world.base_floor_ypan.push(sec.floor_ypanning)
+        world.base_ceil_xpan.push(sec.ceiling_xpanning)
+        world.base_ceil_ypan.push(sec.ceiling_ypanning)
+    }
+}
+
+pub fn step_sector_fx(mut world: World) {
+    let nsec = world.geo.sectors.len()
+    if world.sector_fx.len() != nsec {
+        init_sector_fx(mut world)
+    }
+    let clock = world.clock_120.to_i32()
+    for si in 0u64..nsec {
+        let sec = world.geo.sectors[si]
+        let xi_s = sec.extra
+        if xi_s <= 0i16 || xi_s.to_u64() >= world.geo.x_sectors.len() {
+            continue
+        }
+        let xi = xi_s.to_u64()
+        let xs = world.geo.x_sectors[xi]
+
+        if xs.amplitude != 0i8 {
+            if xs.shade_always || xs.busy != 0u32 {
+                let amp = xs.amplitude.to_i32()
+                if !xs.shade_always && xs.busy != 0u32 {
+                    amp = mulscale16(amp, xs.busy.to_i32())
+                }
+                let phase_arg = (xs.phase.to_i32() * 8i32) + (xs.freq.to_i32() * clock)
+                let delta = clip_range_i32(get_sector_wave_value(xs.wave, phase_arg, amp), -128i32, 127i32).to_i8()
+                world.sector_fx[si].shade_delta = delta
+                world.geo.x_sectors[xi].shade = delta
+            } else {
+                world.sector_fx[si].shade_delta = 0i8
+                world.geo.x_sectors[xi].shade = 0i8
+            }
+        }
+
+        if xs.pan_vel != 0u8 && (xs.pan_always || xs.busy != 0u32) {
+            let base_speed = xs.pan_vel.to_i32() << 10i32
+            if !xs.pan_always && (xs.busy & 0xFFFFu32) != 0u32 {
+                base_speed = mulscale16(base_speed, xs.busy.to_i32())
+            }
+            if xs.pan_floor {
+                let bits = tile_pan_bits(world, sec.floor_picnum, sec.floor_stat)
+                let angle = xs.pan_angle.to_i32() + 1024i32
+                if (sec.floor_stat & 64u16) != 0u16 {
+                    angle = angle - 512i32
+                }
+                let step_x = mulscale30(base_speed << 2i32, cos_build(angle)) >> bits.0
+                let step_y = mulscale30(base_speed << 2i32, sin_build(angle)) >> bits.1
+                let px = (world.geo.sectors[si].floor_xpanning.to_i32() << 8i32) + world.geo.x_sectors[xi].floor_xpan_frac.to_i32()
+                let py = (world.geo.sectors[si].floor_ypanning.to_i32() << 8i32) + world.geo.x_sectors[xi].floor_ypan_frac.to_i32()
+                for _t in 0u32..K_TICS_PER_FRAME {
+                    px = px + step_x
+                    py = py - step_y
+                }
+                let cur_x = ((px >> 8i32) & 255i32).to_u8()
+                let cur_y = ((py >> 8i32) & 255i32).to_u8()
+                world.geo.sectors[si].floor_xpanning = cur_x
+                world.geo.sectors[si].floor_ypanning = cur_y
+                world.geo.x_sectors[xi].floor_xpan_frac = (px & 255i32).to_u8()
+                world.geo.x_sectors[xi].floor_ypan_frac = (py & 255i32).to_u8()
+                world.sector_fx[si].pan_x = pan_delta_u8(cur_x, world.base_floor_xpan[si])
+                world.sector_fx[si].pan_y = pan_delta_u8(cur_y, world.base_floor_ypan[si])
+                if xs.drag {
+                    apply_floor_pan_drag(mut world, si, xs.pan_angle, xs.pan_vel, xs.busy, xs.pan_always, sec.floor_stat, sec.wall_ptr)
+                }
+            }
+            if xs.pan_ceil {
+                let bits = tile_pan_bits(world, sec.ceiling_picnum, sec.ceiling_stat)
+                let angle = xs.pan_angle.to_i32() + 1024i32
+                if (sec.ceiling_stat & 64u16) != 0u16 {
+                    angle = angle - 512i32
+                }
+                let step_x = mulscale30(base_speed << 2i32, cos_build(-angle)) >> bits.0
+                let step_y = mulscale30(base_speed << 2i32, sin_build(-angle)) >> bits.1
+                let px = (world.geo.sectors[si].ceiling_xpanning.to_i32() << 8i32) + world.geo.x_sectors[xi].ceil_xpan_frac.to_i32()
+                let py = (world.geo.sectors[si].ceiling_ypanning.to_i32() << 8i32) + world.geo.x_sectors[xi].ceil_ypan_frac.to_i32()
+                for _t in 0u32..K_TICS_PER_FRAME {
+                    px = px + step_x
+                    py = py - step_y
+                }
+                let cur_x = ((px >> 8i32) & 255i32).to_u8()
+                let cur_y = ((py >> 8i32) & 255i32).to_u8()
+                world.geo.sectors[si].ceiling_xpanning = cur_x
+                world.geo.sectors[si].ceiling_ypanning = cur_y
+                world.geo.x_sectors[xi].ceil_xpan_frac = (px & 255i32).to_u8()
+                world.geo.x_sectors[xi].ceil_ypan_frac = (py & 255i32).to_u8()
+                if !xs.pan_floor {
+                    world.sector_fx[si].pan_x = pan_delta_u8(cur_x, world.base_ceil_xpan[si])
+                    world.sector_fx[si].pan_y = pan_delta_u8(cur_y, world.base_ceil_ypan[si])
+                }
+            }
+        }
+    }
+}
+
+test "sector_fx wave table and real E1M1 panning/lighting/drag" {
+    assert get_sector_wave_value(0u8, 0i32, 42i32) == 42i32
+    assert get_sector_wave_value(1u8, 0i32, 42i32) == 0i32
+    assert get_sector_wave_value(1u8, 1024i32, 42i32) == 42i32
+    assert get_sector_wave_value(7u8, 2i32 << 5i32, 40i32) == 40i32
+    assert get_sector_wave_value(9u8, 16i32 << 4i32, 40i32) == 40i32
+    assert get_sector_wave_value(10u8, 0i32, 64i32) == 64i32
+
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        init_sector_fx(mut w)
+        assert (w.sector_fx[79].fx_flags & SECTOR_FX_PAN_FLOOR) != 0u8
+        assert (w.sector_fx[81].fx_flags & SECTOR_FX_PAN_FLOOR) != 0u8
+        assert w.sector_fx[79].pan_x == 0u8
+
+        // Step clock across wave=9 (sec=120) and verify pan_x delta + drag velocity.
+        w.player.sect = SectorId { raw: 79u16 }
+        w.player.x = w.geo.walls[w.geo.sectors[79].wall_ptr.to_u64()].x
+        w.player.y = w.geo.walls[w.geo.sectors[79].wall_ptr.to_u64()].y
+        w.player.z = w.geo.sectors[79].floor_z
+        w.player.on_ground = true
+        w.player.vx = 0i32
+        w.player.vy = 0i32
+
+        let x120 = w.geo.sectors[120].extra.to_u64()
+        assert w.geo.x_sectors[x120].amplitude == -42i8
+        assert w.geo.x_sectors[x120].wave == 9u8
+        if !w.geo.x_sectors[x120].shade_always && w.geo.x_sectors[x120].busy == 0u32 {
+            // Confirm gated sectors stay at 0 until activated, then flicker once busy > 0.
+            step_sector_fx(mut w)
+            assert w.sector_fx[120].shade_delta == 0i8
+            w.geo.x_sectors[x120].busy = 65536u32
+        }
+
+        let saw_shade_change = false
+        for _i in 0u32..80u32 {
+            w.clock_120 = w.clock_120 + K_TICS_PER_FRAME
+            step_sector_fx(mut w)
+            if w.sector_fx[120].shade_delta != 0i8 {
+                saw_shade_change = true
+            }
+        }
+        assert w.sector_fx[79].pan_x != 0u8 || w.sector_fx[79].pan_y != 0u8
+        assert w.player.vx != 0i32 || w.player.vy != 0i32
+        assert saw_shade_change
+    }
+}
