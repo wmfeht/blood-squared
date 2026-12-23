@@ -471,16 +471,26 @@ export function createGlRenderer(canvas) {
         const viewShifted = mat4LookDir(camShifted, cam.yaw, cam.pitch);
         const viewProjShifted = mat4Mul(proj, viewShifted);
         drawWorldStack(wasm, link.dstStack, camShifted, cam.yaw, viewShifted, viewProjShifted, true, clipPlane, true);
+
+        gl.stencilFunc(gl.EQUAL, link.linkId, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        gl.stencilMask(0x00);
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.depthFunc(gl.ALWAYS);
+        gl.enable(gl.CULL_FACE);
+        gl.useProgram(maskProg);
+        gl.uniformMatrix4fv(maskViewProjLoc, false, viewProj);
+        gl.bindVertexArray(passVaos[PASS_ROR_CAP]);
+        gl.drawArrays(gl.TRIANGLES, link.capStart, link.capCount);
+        gl.colorMask(true, true, true, true);
       }
-      gl.stencilFunc(gl.EQUAL, 0, 0xff);
-      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-      gl.stencilMask(0x00);
-      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, true);
       gl.disable(gl.STENCIL_TEST);
       gl.stencilMask(0xff);
       gl.colorMask(true, true, true, true);
       gl.depthFunc(gl.LESS);
       gl.depthMask(true);
+      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, true);
     } else {
       drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, false);
     }
