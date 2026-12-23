@@ -1,0 +1,251 @@
+namespace scene
+
+pub const XY_SCALE: f32 = 1.0f32 / 64.0f32
+// Preserves Build's exact 16:1 Z-to-XY ratio (1.0 / (64.0 * 16.0)).
+pub const Z_SCALE: f32 = 1.0f32 / 1024.0f32
+
+pub const PASS_OPAQUE: u32 = 0u32
+pub const PASS_TRANS: u32 = 1u32
+pub const PASS_ROR_CAP: u32 = 2u32
+pub const PASS_SKY: u32 = 3u32
+
+pub const SCENE_VERTEX_BYTES: u64 = 36u64
+pub const DRAW_RANGE_BYTES: u64 = 16u64
+pub const ROR_LINK_BYTES: u64 = 40u64
+
+pub const STACK_UNASSIGNED: u16 = 0xFFFFu16
+
+pub const CSTAT_SEC_PARALLAX: u16 = 1u16
+pub const CSTAT_SEC_SLOPED: u16 = 2u16
+pub const CSTAT_SEC_SWAPXY: u16 = 4u16
+pub const CSTAT_SEC_EXPAND: u16 = 8u16
+pub const CSTAT_SEC_XFLIP: u16 = 16u16
+pub const CSTAT_SEC_YFLIP: u16 = 32u16
+pub const CSTAT_SEC_REL_ALIGN: u16 = 64u16
+
+pub const CSTAT_WALL_BOTTOM_SWAP: u16 = 2u16
+pub const CSTAT_WALL_ALIGN_BOTTOM: u16 = 4u16
+pub const CSTAT_WALL_XFLIP: u16 = 8u16
+pub const CSTAT_WALL_MASKED: u16 = 16u16
+pub const CSTAT_WALL_1WAY: u16 = 32u16
+pub const CSTAT_WALL_TRANSLUCENT: u16 = 128u16
+pub const CSTAT_WALL_YFLIP: u16 = 256u16
+pub const CSTAT_WALL_TRANS_FLIP: u16 = 512u16
+
+pub const CSTAT_SPR_TRANSLUCENT: u16 = 2u16
+pub const CSTAT_SPR_XFLIP: u16 = 4u16
+pub const CSTAT_SPR_YFLIP: u16 = 8u16
+pub const CSTAT_SPR_ALIGN_MASK: u16 = 48u16
+pub const CSTAT_SPR_ALIGN_FACING: u16 = 0u16
+pub const CSTAT_SPR_ALIGN_WALL: u16 = 16u16
+pub const CSTAT_SPR_ALIGN_FLOOR: u16 = 32u16
+pub const CSTAT_SPR_ONE_SIDED: u16 = 64u16
+pub const CSTAT_SPR_YCENTER: u16 = 128u16
+pub const CSTAT_SPR_TRANS_INVERT: u16 = 512u16
+pub const CSTAT_SPR_INVISIBLE: u16 = 32768u16
+
+pub const MARKER_UP_STACK: i16 = 11i16
+pub const MARKER_LOW_STACK: i16 = 12i16
+
+pub const ROR_DIR_UP_TO_LOW: u32 = 0u32
+pub const ROR_DIR_LOW_TO_UP: u32 = 1u32
+
+@repr(C) @derive(Copy)
+pub struct SceneVertex {
+    pub pos: [f32; 3],
+    pub uv: [f32; 2],
+    pub tile_id: u32,
+    pub flags: u32,
+    pub shade: f32,
+    pub vis: f32,
+}
+
+@repr(C) @derive(Copy)
+pub struct DrawRange {
+    pub stack_id: u32,
+    pub pass: u32,
+    pub start_vert: u32,
+    pub count_vert: u32,
+}
+
+@repr(C) @derive(Copy)
+pub struct RorLinkRecord {
+    pub offset_gl: [f32; 3],
+    pub link_id: u32,
+    pub src_stack: u32,
+    pub dst_stack: u32,
+    pub direction: u32,
+    pub cap_start: u32,
+    pub cap_count: u32,
+    pub clip_y: f32,
+}
+
+@derive(Copy, Eq)
+pub struct PicAnm {
+    pub num_frames: u32,
+    pub anim_type: u32,
+    pub x_ofs: i8,
+    pub y_ofs: i8,
+    pub anim_speed: u32,
+    pub extra: u32,
+}
+
+pub struct SkyInfo {
+    pub parallax_type: u8,
+    pub sky_log_num_tiles: i16,
+    pub horiz_frac: i32,
+    pub base_sky_tile: i32,
+    pub sky_offsets: Vec<u16>,
+}
+
+@derive(Copy, Eq)
+pub struct SectorPassSpan {
+    pub start: u32,
+    pub count: u32,
+}
+
+@derive(Copy, Eq)
+pub struct SectorChunk {
+    pub stack_id: u16,
+    pub opaque: SectorPassSpan,
+    pub trans: SectorPassSpan,
+    pub ror_cap: SectorPassSpan,
+    pub sky: SectorPassSpan,
+}
+
+@derive(Copy, Eq)
+pub struct SpriteCounts {
+    pub opaque_verts: u32,
+    pub trans_verts: u32,
+}
+
+pub fn build_to_gl(bx: f32, by: f32, bz: f32) -> [f32; 3] {
+    [bx * XY_SCALE, -bz * Z_SCALE, by * XY_SCALE]
+}
+
+pub fn pack_flags(plu_id: u8, trans_mode: u32) -> u32 {
+    (plu_id.to_u32() & 15u32) | ((trans_mode & 3u32) << 4u32)
+}
+
+pub fn trans_mode_wall(cstat: u16) -> u32 {
+    if (cstat & CSTAT_WALL_TRANSLUCENT) == 0u16 {
+        0u32
+    } else if (cstat & CSTAT_WALL_TRANS_FLIP) != 0u16 {
+        1u32
+    } else {
+        2u32
+    }
+}
+
+pub fn trans_mode_sprite(cstat: u16) -> u32 {
+    if (cstat & CSTAT_SPR_TRANSLUCENT) == 0u16 {
+        0u32
+    } else if (cstat & CSTAT_SPR_TRANS_INVERT) != 0u16 {
+        1u32
+    } else {
+        2u32
+    }
+}
+
+pub fn new_vertex(
+    pos: [f32; 3],
+    u: f32,
+    v: f32,
+    tile_id: i16,
+    plu_id: u8,
+    trans_mode: u32,
+    shade: i8,
+    vis: u8,
+) -> SceneVertex {
+    let tid = if tile_id < 0i16 { 0u32 } else { tile_id.to_u32() }
+    SceneVertex {
+        pos: pos,
+        uv: [u, v],
+        tile_id: tid,
+        flags: pack_flags(plu_id, trans_mode),
+        shade: shade.to_f32(),
+        vis: vis.to_f32(),
+    }
+}
+
+// Local decode mirrors NBlood source/build/src/tiles.cpp:386-396 to stay decoupled from Wave 1a.
+pub fn decode_picanm(raw: u32) -> PicAnm {
+    let x_u8 = ((raw >> 8u32) & 255u32).to_u8()
+    let y_u8 = ((raw >> 16u32) & 255u32).to_u8()
+    PicAnm {
+        num_frames: raw & 63u32,
+        anim_type: raw & 192u32,
+        x_ofs: x_u8.to_i8(),
+        y_ofs: y_u8.to_i8(),
+        anim_speed: (raw >> 24u32) & 15u32,
+        extra: (raw >> 28u32) & 15u32,
+    }
+}
+
+pub fn tile_dims_safe(ts: formats.TileSet, picnum: i16) -> (f32, f32) {
+    if picnum < 0i16 {
+        return (1.0f32, 1.0f32)
+    }
+    let dims = ts.tile_dims(picnum.to_u32())
+    let w = if dims.0 == 0u32 { 64.0f32 } else { dims.0.to_f32() }
+    let h = if dims.1 == 0u32 { 64.0f32 } else { dims.1.to_f32() }
+    (w, h)
+}
+
+pub fn empty_span() -> SectorPassSpan {
+    SectorPassSpan { start: 0u32, count: 0u32 }
+}
+
+pub fn empty_chunk(stack_id: u16) -> SectorChunk {
+    SectorChunk {
+        stack_id: stack_id,
+        opaque: empty_span(),
+        trans: empty_span(),
+        ror_cap: empty_span(),
+        sky: empty_span(),
+    }
+}
+
+@overflow(wrap)
+pub fn write_u32_le(mut out: [u8], at: u64, val: u32) {
+    out[at] = (val & 255u32).to_u8()
+    out[at + 1u64] = ((val >> 8u32) & 255u32).to_u8()
+    out[at + 2u64] = ((val >> 16u32) & 255u32).to_u8()
+    out[at + 3u64] = ((val >> 24u32) & 255u32).to_u8()
+}
+
+pub fn write_f32_le(mut out: [u8], at: u64, val: f32) {
+    write_u32_le(mut out, at, std.f32.to_bits(val))
+}
+
+pub fn write_scene_vertex_bytes(v: SceneVertex, mut out: [u8], at: u64) {
+    write_f32_le(mut out, at, v.pos[0])
+    write_f32_le(mut out, at + 4u64, v.pos[1])
+    write_f32_le(mut out, at + 8u64, v.pos[2])
+    write_f32_le(mut out, at + 12u64, v.uv[0])
+    write_f32_le(mut out, at + 16u64, v.uv[1])
+    write_u32_le(mut out, at + 20u64, v.tile_id)
+    write_u32_le(mut out, at + 24u64, v.flags)
+    write_f32_le(mut out, at + 28u64, v.shade)
+    write_f32_le(mut out, at + 32u64, v.vis)
+}
+
+pub fn write_draw_range_bytes(d: DrawRange, mut out: [u8], at: u64) {
+    write_u32_le(mut out, at, d.stack_id)
+    write_u32_le(mut out, at + 4u64, d.pass)
+    write_u32_le(mut out, at + 8u64, d.start_vert)
+    write_u32_le(mut out, at + 12u64, d.count_vert)
+}
+
+pub fn write_ror_link_bytes(r: RorLinkRecord, mut out: [u8], at: u64) {
+    write_f32_le(mut out, at, r.offset_gl[0])
+    write_f32_le(mut out, at + 4u64, r.offset_gl[1])
+    write_f32_le(mut out, at + 8u64, r.offset_gl[2])
+    write_u32_le(mut out, at + 12u64, r.link_id)
+    write_u32_le(mut out, at + 16u64, r.src_stack)
+    write_u32_le(mut out, at + 20u64, r.dst_stack)
+    write_u32_le(mut out, at + 24u64, r.direction)
+    write_u32_le(mut out, at + 28u64, r.cap_start)
+    write_u32_le(mut out, at + 32u64, r.cap_count)
+    write_f32_le(mut out, at + 36u64, r.clip_y)
+}

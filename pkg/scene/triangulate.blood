@@ -1,0 +1,564 @@
+namespace scene
+
+@derive(Copy, Eq)
+pub struct Pt2i {
+    pub x: i32,
+    pub y: i32,
+}
+
+@derive(Copy, Eq)
+pub struct Tri2i {
+    pub a: Pt2i,
+    pub b: Pt2i,
+    pub c: Pt2i,
+}
+
+fn cross2d(a: Pt2i, b: Pt2i, c: Pt2i) -> f64 {
+    let abx = (b.x - a.x).to_f64()
+    let aby = (b.y - a.y).to_f64()
+    let acx = (c.x - a.x).to_f64()
+    let acy = (c.y - a.y).to_f64()
+    abx * acy - aby * acx
+}
+
+fn same_pt(a: Pt2i, b: Pt2i) -> bool {
+    a.x == b.x && a.y == b.y
+}
+
+pub fn signed_area_2x(pts: [Pt2i]) -> f64 {
+    let n = pts.len()
+    if n < 3u64 {
+        return 0.0f64
+    }
+    loop (i: u64 = 0u64, sum: f64 = 0.0f64) {
+        if i >= n {
+            break sum
+        }
+        let j = if i + 1u64 < n { i + 1u64 } else { 0u64 }
+        let p0 = pts[i]
+        let p1 = pts[j]
+        let term = p0.x.to_f64() * p1.y.to_f64() - p1.x.to_f64() * p0.y.to_f64()
+        continue(i + 1u64, sum + term)
+    }
+}
+
+fn reverse_loop(pts: [Pt2i]) -> Vec<Pt2i> {
+    let n = pts.len()
+    let out: Vec<Pt2i> = Vec.with_capacity(n)
+    loop (i: u64 = 0u64) {
+        if i >= n {
+            break
+        }
+        out.push(pts[n - 1u64 - i])
+        continue(i + 1u64)
+    }
+    out
+}
+
+fn remove_consecutive_dups(pts: [Pt2i]) -> Vec<Pt2i> {
+    let raw: Vec<Pt2i> = Vec.with_capacity(pts.len())
+    for p in pts {
+        if raw.len() == 0u64 || !same_pt(raw[raw.len() - 1u64], p) {
+            raw.push(p)
+        }
+    }
+    let end = raw.len()
+    while end > 1u64 && same_pt(raw[0], raw[end - 1u64]) {
+        end = end - 1u64
+    }
+    if end == raw.len() {
+        return raw
+    }
+    let out: Vec<Pt2i> = Vec.with_capacity(end)
+    for i in 0u64..end {
+        out.push(raw[i])
+    }
+    out
+}
+
+fn point_in_poly_ray(px: f64, py: f64, poly: [Pt2i]) -> bool {
+    let n = poly.len()
+    if n < 3u64 {
+        return false
+    }
+    loop (i: u64 = 0u64, inside: bool = false) {
+        if i >= n {
+            break inside
+        }
+        let j = if i + 1u64 < n { i + 1u64 } else { 0u64 }
+        let a = poly[i]
+        let b = poly[j]
+        let ay = a.y.to_f64()
+        let by = b.y.to_f64()
+        let crosses = (ay > py) != (by > py)
+        if crosses {
+            let ax = a.x.to_f64()
+            let bx = b.x.to_f64()
+            let hit_x = ax + ((py - ay) * (bx - ax)) / (by - ay)
+            if px < hit_x {
+                continue(i + 1u64, !inside)
+            }
+        }
+        continue(i + 1u64, inside)
+    }
+}
+
+fn loop_contains_loop(outer: [Pt2i], inner: [Pt2i]) -> bool {
+    if inner.len() == 0u64 || outer.len() < 3u64 {
+        return false
+    }
+    let test_pt = inner[0]
+    let px = test_pt.x.to_f64()
+    let py = test_pt.y.to_f64()
+    if point_in_poly_ray(px, py, outer) {
+        return true
+    }
+    let mid_x = (inner[0].x.to_f64() + inner[inner.len() / 2u64].x.to_f64()) * 0.5f64
+    let mid_y = (inner[0].y.to_f64() + inner[inner.len() / 2u64].y.to_f64()) * 0.5f64
+    if point_in_poly_ray(mid_x, mid_y, outer) {
+        return true
+    }
+    false
+}
+
+fn rightmost_vertex_idx(poly: [Pt2i]) -> u64 {
+    let n = poly.len()
+    loop (i: u64 = 1u64, best: u64 = 0u64) {
+        if i >= n {
+            break best
+        }
+        let pi = poly[i]
+        let pb = poly[best]
+        if pi.x > pb.x || (pi.x == pb.x && pi.y < pb.y) {
+            continue(i + 1u64, i)
+        }
+        continue(i + 1u64, best)
+    }
+}
+
+fn point_in_tri_cw(p: Pt2i, a: Pt2i, b: Pt2i, c: Pt2i, eps: f64) -> bool {
+    let c0 = cross2d(a, b, p)
+    let c1 = cross2d(b, c, p)
+    let c2 = cross2d(c, a, p)
+    c0 >= -eps && c1 >= -eps && c2 >= -eps
+}
+
+fn point_strictly_in_tri_cw(p: Pt2i, a: Pt2i, b: Pt2i, c: Pt2i, eps: f64) -> bool {
+    let c0 = cross2d(a, b, p)
+    let c1 = cross2d(b, c, p)
+    let c2 = cross2d(c, a, p)
+    c0 > eps && c1 > eps && c2 > eps
+}
+
+fn point_in_tri_any(p: Pt2i, a: Pt2i, b: Pt2i, c: Pt2i, eps: f64) -> bool {
+    let area = cross2d(a, b, c)
+    if area >= 0.0f64 {
+        point_in_tri_cw(p, a, b, c, eps)
+    } else {
+        point_in_tri_cw(p, a, c, b, eps)
+    }
+}
+
+fn find_bridge_vertex(outer: [Pt2i], m: Pt2i) -> u64 {
+    let n = outer.len()
+    let mx = m.x.to_f64()
+    let my = m.y.to_f64()
+
+    let found_edge = false
+    let best_ix = 0.0f64
+    let best_p_idx: u64 = 0u64
+    let exact_vertex = false
+    let exact_idx: u64 = 0u64
+
+    for i in 0u64..n {
+        let j = if i + 1u64 < n { i + 1u64 } else { 0u64 }
+        let a = outer[i]
+        let b = outer[j]
+        if a.y == m.y && a.x >= m.x {
+            let ax = a.x.to_f64()
+            if !found_edge || ax < best_ix {
+                found_edge = true
+                best_ix = ax
+                exact_vertex = true
+                exact_idx = i
+            }
+        }
+        if b.y == m.y && b.x >= m.x {
+            let bx = b.x.to_f64()
+            if !found_edge || bx < best_ix {
+                found_edge = true
+                best_ix = bx
+                exact_vertex = true
+                exact_idx = j
+            }
+        }
+        let min_y = if a.y < b.y { a.y } else { b.y }
+        let max_y = if a.y > b.y { a.y } else { b.y }
+        if a.y != b.y && m.y >= min_y && m.y <= max_y {
+            let t = (my - a.y.to_f64()) / (b.y - a.y).to_f64()
+            let ix = a.x.to_f64() + t * (b.x - a.x).to_f64()
+            if ix >= mx - 1e-6f64 {
+                if !found_edge || ix < best_ix - 1e-6f64 {
+                    found_edge = true
+                    best_ix = ix
+                    exact_vertex = false
+                    best_p_idx = if a.x >= b.x { i } else { j }
+                }
+            }
+        }
+    }
+
+    if !found_edge {
+        return loop (i: u64 = 0u64, best: u64 = 0u64, best_d2: f64 = 1e30f64) {
+            if i >= n {
+                break best
+            }
+            let dx = (outer[i].x - m.x).to_f64()
+            let dy = (outer[i].y - m.y).to_f64()
+            let d2 = dx * dx + dy * dy
+            if d2 < best_d2 {
+                continue(i + 1u64, i, d2)
+            }
+            continue(i + 1u64, best, best_d2)
+        }
+    }
+
+    if exact_vertex {
+        return exact_idx
+    }
+
+    let p_pt = outer[best_p_idx]
+    let i_pt = Pt2i { x: round_i32_f64(best_ix), y: m.y }
+    let cand_idx = best_p_idx
+    let best_slope = 1e30f64
+    let best_dist2 = 1e30f64
+    let has_cand = false
+
+    for i in 0u64..n {
+        if i == best_p_idx {
+            continue
+        }
+        let r = outer[i]
+        if r.x < m.x {
+            continue
+        }
+        let prev = outer[if i == 0u64 { n - 1u64 } else { i - 1u64 }]
+        let next = outer[if i + 1u64 < n { i + 1u64 } else { 0u64 }]
+        if cross2d(prev, r, next) >= 0.0f64 {
+            continue
+        }
+        if point_in_tri_any(r, m, i_pt, p_pt, 1.0f64) {
+            let dx = std.f64.abs((r.x - m.x).to_f64())
+            let dy = std.f64.abs((r.y - m.y).to_f64())
+            let slope = if dx < 1e-6f64 { 1e20f64 } else { dy / dx }
+            let d2 = dx * dx + dy * dy
+            if !has_cand || slope < best_slope - 1e-9f64 || (std.f64.abs(slope - best_slope) <= 1e-9f64 && d2 < best_dist2) {
+                has_cand = true
+                best_slope = slope
+                best_dist2 = d2
+                cand_idx = i
+            }
+        }
+    }
+
+    cand_idx
+}
+
+fn splice_hole(outer: [Pt2i], hole: [Pt2i]) -> Vec<Pt2i> {
+    let m_idx = rightmost_vertex_idx(hole)
+    let bridge_idx = find_bridge_vertex(outer, hole[m_idx])
+    let n_out = outer.len()
+    let n_hole = hole.len()
+    let merged: Vec<Pt2i> = Vec.with_capacity(n_out + n_hole + 2u64)
+
+    for i in 0u64..=bridge_idx {
+        merged.push(outer[i])
+    }
+    for k in 0u64..n_hole {
+        let idx = (m_idx + k) % n_hole
+        merged.push(hole[idx])
+    }
+    merged.push(hole[m_idx])
+    for i in bridge_idx..n_out {
+        merged.push(outer[i])
+    }
+    merged
+}
+
+fn remove_at_pt(pts: [Pt2i], drop_idx: u64) -> Vec<Pt2i> {
+    let n = pts.len()
+    let out: Vec<Pt2i> = Vec.with_capacity(if n > 0u64 { n - 1u64 } else { 0u64 })
+    for i in 0u64..n {
+        if i != drop_idx {
+            out.push(pts[i])
+        }
+    }
+    out
+}
+
+fn ear_is_valid(poly: [Pt2i], i: u64, strict: bool) -> bool {
+    let n = poly.len()
+    let prev = poly[if i == 0u64 { n - 1u64 } else { i - 1u64 }]
+    let curr = poly[i]
+    let next = poly[if i + 1u64 < n { i + 1u64 } else { 0u64 }]
+    let area = cross2d(prev, curr, next)
+    if strict {
+        if area <= 1e-6f64 {
+            return false
+        }
+    } else if area < -1e-6f64 {
+        return false
+    }
+    for k in 0u64..n {
+        let pk = poly[k]
+        if same_pt(pk, prev) || same_pt(pk, curr) || same_pt(pk, next) {
+            continue
+        }
+        if strict {
+            if point_in_tri_cw(pk, prev, curr, next, 1e-6f64) {
+                return false
+            }
+        } else if point_strictly_in_tri_cw(pk, prev, curr, next, 1e-6f64) {
+            return false
+        }
+    }
+    true
+}
+
+fn ear_clip_simple(input: [Pt2i], mut out_tris: Vec<Tri2i>) {
+    let poly: Vec<Pt2i> = Vec.with_capacity(input.len())
+    for p in input {
+        poly.push(p)
+    }
+    if poly.len() < 3u64 {
+        return
+    }
+    let init_n = poly.len()
+    let max_steps = init_n * init_n + 64u64
+    let step: u64 = 0u64
+    while poly.len() > 3u64 && step < max_steps {
+        step = step + 1u64
+        let n = poly.len()
+        let found = false
+        let ear_idx: u64 = 0u64
+
+        for i in 0u64..n {
+            if ear_is_valid(poly.view_of(), i, true) {
+                found = true
+                ear_idx = i
+                break
+            }
+        }
+        if !found {
+            for i in 0u64..n {
+                if ear_is_valid(poly.view_of(), i, false) {
+                    found = true
+                    ear_idx = i
+                    break
+                }
+            }
+        }
+        if !found {
+            // Degenerate fallback: drop the vertex with smallest |cross| to avoid stalling.
+            let best_i: u64 = 0u64
+            let best_abs: f64 = 1e30f64
+            for i in 0u64..n {
+                let prev = poly[if i == 0u64 { n - 1u64 } else { i - 1u64 }]
+                let curr = poly[i]
+                let next = poly[if i + 1u64 < n { i + 1u64 } else { 0u64 }]
+                let c = std.f64.abs(cross2d(prev, curr, next))
+                if c < best_abs {
+                    best_abs = c
+                    best_i = i
+                }
+            }
+            let next_poly = remove_at_pt(poly.view_of(), best_i)
+            poly.clear()
+            for p in next_poly {
+                poly.push(p)
+            }
+            continue
+        }
+
+        let prev = poly[if ear_idx == 0u64 { n - 1u64 } else { ear_idx - 1u64 }]
+        let curr = poly[ear_idx]
+        let next = poly[if ear_idx + 1u64 < n { ear_idx + 1u64 } else { 0u64 }]
+        if cross2d(prev, curr, next) > 1e-6f64 {
+            out_tris.push(Tri2i { a: prev, b: curr, c: next })
+        }
+        let next_poly = remove_at_pt(poly.view_of(), ear_idx)
+        poly.clear()
+        for p in next_poly {
+            poly.push(p)
+        }
+    }
+    if poly.len() == 3u64 && cross2d(poly[0], poly[1], poly[2]) > 1e-6f64 {
+        out_tris.push(Tri2i { a: poly[0], b: poly[1], c: poly[2] })
+    }
+}
+
+pub fn trace_sector_loops(map: formats.BloodMap, sec_idx: u64) -> Vec<Vec<Pt2i>> {
+    let loops: Vec<Vec<Pt2i>> = Vec.new()
+    if sec_idx >= map.sectors.len() {
+        return loops
+    }
+    let sec = map.sectors[sec_idx]
+    if sec.wall_ptr < 0i16 || sec.wall_num < 3i16 {
+        return loops
+    }
+    let start_w = sec.wall_ptr.to_u64()
+    let wn = sec.wall_num.to_u64()
+    let end_w = start_w + wn
+    if end_w > map.walls.len() {
+        return loops
+    }
+
+    let visited: Vec<bool> = Vec.with_capacity(wn)
+    for _i in 0u64..wn {
+        visited.push(false)
+    }
+
+    for i in 0u64..wn {
+        if visited[i] {
+            continue
+        }
+        let pts: Vec<Pt2i> = Vec.new()
+        let cur = start_w + i
+        let steps: u64 = 0u64
+        while steps < wn {
+            if cur < start_w || cur >= end_w {
+                break
+            }
+            let rel = cur - start_w
+            if visited[rel] {
+                break
+            }
+            visited[rel] = true
+            let w = map.walls[cur]
+            pts.push(Pt2i { x: w.x, y: w.y })
+            if w.point2 < 0i16 {
+                break
+            }
+            cur = w.point2.to_u64()
+            steps = steps + 1u64
+        }
+        let cleaned = remove_consecutive_dups(pts.view_of())
+        if cleaned.len() >= 3u64 && std.f64.abs(signed_area_2x(cleaned.view_of())) > 1e-6f64 {
+            loops.push(move cleaned)
+        }
+    }
+    loops
+}
+
+pub fn triangulate_loops(raw_loops: Vec<Vec<Pt2i>>) -> Vec<Tri2i> {
+    let tris: Vec<Tri2i> = Vec.new()
+    let nl = raw_loops.len()
+    if nl == 0u64 {
+        return tris
+    }
+
+    let abs_areas: Vec<f64> = Vec.with_capacity(nl)
+    let is_hole: Vec<bool> = Vec.with_capacity(nl)
+    let parent: Vec<i32> = Vec.with_capacity(nl)
+
+    for i in 0u64..nl {
+        abs_areas.push(std.f64.abs(signed_area_2x(raw_loops[i].view_of())))
+        is_hole.push(false)
+        parent.push(-1i32)
+    }
+
+    for i in 0u64..nl {
+        let depth: u32 = 0u32
+        let best_outer: i32 = -1i32
+        let best_outer_area: f64 = 1e30f64
+        for j in 0u64..nl {
+            if i == j {
+                continue
+            }
+            if abs_areas[j] > abs_areas[i] && loop_contains_loop(raw_loops[j].view_of(), raw_loops[i].view_of()) {
+                depth = depth + 1u32
+                if abs_areas[j] < best_outer_area {
+                    best_outer_area = abs_areas[j]
+                    best_outer = j.to_i32()
+                }
+            }
+        }
+        if (depth & 1u32) == 1u32 {
+            is_hole[i] = true
+            parent[i] = best_outer
+        }
+    }
+
+    for oi in 0u64..nl {
+        if is_hole[oi] {
+            continue
+        }
+        let outer_raw = raw_loops[oi].view_of()
+        let outer: Vec<Pt2i> = if signed_area_2x(outer_raw) < 0.0f64 {
+            reverse_loop(outer_raw)
+        } else {
+            let copy: Vec<Pt2i> = Vec.with_capacity(outer_raw.len())
+            for p in outer_raw {
+                copy.push(p)
+            }
+            move copy
+        }
+
+        let hole_indices: Vec<u64> = Vec.new()
+        let hole_max_x: Vec<i32> = Vec.new()
+        for hi in 0u64..nl {
+            if is_hole[hi] && parent[hi] == oi.to_i32() {
+                let hview = raw_loops[hi].view_of()
+                let mx_idx = rightmost_vertex_idx(hview)
+                hole_indices.push(hi)
+                hole_max_x.push(hview[mx_idx].x)
+            }
+        }
+
+        let nh = hole_indices.len()
+        for a in 0u64..nh {
+            let max_pos = a
+            for b in (a + 1u64)..nh {
+                if hole_max_x[b] > hole_max_x[max_pos] {
+                    max_pos = b
+                }
+            }
+            if max_pos != a {
+                let ti = hole_indices[a]
+                hole_indices[a] = hole_indices[max_pos]
+                hole_indices[max_pos] = ti
+                let tx = hole_max_x[a]
+                hole_max_x[a] = hole_max_x[max_pos]
+                hole_max_x[max_pos] = tx
+            }
+        }
+
+        for k in 0u64..nh {
+            let hi = hole_indices[k]
+            let hview = raw_loops[hi].view_of()
+            let hole_ccw: Vec<Pt2i> = if signed_area_2x(hview) > 0.0f64 {
+                reverse_loop(hview)
+            } else {
+                let copy: Vec<Pt2i> = Vec.with_capacity(hview.len())
+                for p in hview {
+                    copy.push(p)
+                }
+                move copy
+            }
+            let merged = splice_hole(outer.view_of(), hole_ccw.view_of())
+            outer.clear()
+            for p in merged {
+                outer.push(p)
+            }
+        }
+
+        ear_clip_simple(outer.view_of(), mut tris)
+    }
+
+    tris
+}
+
+pub fn triangulate_sector(map: formats.BloodMap, sec_idx: u64) -> Vec<Tri2i> {
+    let loops = trace_sector_loops(map, sec_idx)
+    triangulate_loops(loops)
+}

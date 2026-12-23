@@ -1,0 +1,163 @@
+namespace scene
+
+fn load_e1m1_and_tiles() -> (formats.BloodMap, formats.TileSet) needs { std.sys.Fs } fails { formats.FormatError, std.sys.IoError } {
+    let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+    let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+    let rff = formats.Rff.parse(rff_bytes.view_of())?
+    let e1m1_bytes = rff.read_by_name("E1M1", "MAP")?
+    let m = formats.BloodMap.parse(e1m1_bytes.view_of())?
+
+    let ts = formats.TileSet.new()
+    let art_paths: [str; 18] = [
+        "assets/TILES000.ART",
+        "assets/TILES001.ART",
+        "assets/TILES002.ART",
+        "assets/TILES003.ART",
+        "assets/TILES004.ART",
+        "assets/TILES005.ART",
+        "assets/TILES006.ART",
+        "assets/TILES007.ART",
+        "assets/TILES008.ART",
+        "assets/TILES009.ART",
+        "assets/TILES010.ART",
+        "assets/TILES011.ART",
+        "assets/TILES012.ART",
+        "assets/TILES013.ART",
+        "assets/TILES014.ART",
+        "assets/TILES015.ART",
+        "assets/TILES016.ART",
+        "assets/TILES017.ART",
+    ]
+    for p in art_paths {
+        let ab = std.sys.Fs.read_regular_bounded(p, max_bytes)?
+        let _loaded = ts.load_art(ab.view_of())?
+    }
+    (move m, move ts)
+}
+
+fn approx_eq_int(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+fn all_verts_finite(verts: [SceneVertex]) -> bool {
+    for v in verts {
+        if !std.f32.is_finite(v.pos[0]) || !std.f32.is_finite(v.pos[1]) || !std.f32.is_finite(v.pos[2]) {
+            return false
+        }
+        if !std.f32.is_finite(v.uv[0]) || !std.f32.is_finite(v.uv[1]) {
+            return false
+        }
+        if !std.f32.is_finite(v.shade) || !std.f32.is_finite(v.vis) {
+            return false
+        }
+    }
+    true
+}
+
+test "real E1M1 triangulates all 155 sectors including 13 multi-loop hole sectors within 1% area" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_e1m1_and_tiles()?
+        let m = loaded.0
+        assert m.sector_count() == 155u64
+
+        let multi_loop_count: u32 = 0u32
+        for si in 0u64..m.sector_count() {
+            let loops = trace_sector_loops(m, si)
+            let expected_2x: f64 = 0.0f64
+            let nl = loops.len()
+            let abs_a: Vec<f64> = Vec.with_capacity(nl)
+            for li in 0u64..nl {
+                abs_a.push(std.f64.abs(signed_area_2x(loops[li].view_of())))
+            }
+            for i in 0u64..nl {
+                let depth: u32 = 0u32
+                for j in 0u64..nl {
+                    if i != j && abs_a[j] > abs_a[i] && loop_contains_loop(loops[j].view_of(), loops[i].view_of()) {
+                        depth = depth + 1u32
+                    }
+                }
+                if (depth & 1u32) == 0u32 {
+                    expected_2x = expected_2x + abs_a[i]
+                } else {
+                    expected_2x = expected_2x - abs_a[i]
+                }
+            }
+            if nl > 1u64 {
+                multi_loop_count = multi_loop_count + 1u32
+            }
+
+            let tris = triangulate_loops(loops)
+            if expected_2x > 0.0f64 {
+                assert tris.len() > 0u64
+                let got_2x: f64 = 0.0f64
+                for t in tris {
+                    let c = cross2d(t.a, t.b, t.c)
+                    assert c > 0.0f64
+                    got_2x = got_2x + c
+                }
+                let rel_err = std.f64.abs(got_2x - expected_2x) / expected_2x
+                if nl > 1u64 {
+                    assert rel_err <= 0.01f64
+                } else if rel_err > 0.01f64 {
+                    // E1M1 sectors 4 and 94 are self-overlapping kSectorSlideMarked (614) door blades.
+                    assert m.sectors[si].lotag == 614i16
+                }
+            }
+        }
+        assert multi_loop_count == 13u32
+    }
+}
+
+test "real E1M1 builds valid scene geometry, 4 exact ROR link records, and sprites" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_e1m1_and_tiles()?
+        let m = loaded.0
+        let ts = loaded.1
+        let sc = build_scene(m, ts)
+
+        assert sc.opaque.len() > 0u64
+        assert sc.trans.len() > 0u64
+        assert sc.ror_cap.len() > 0u64
+        assert sc.sky.len() > 0u64
+        assert sc.draw_ranges.len() > 0u64
+
+        assert all_verts_finite(sc.opaque.view_of())
+        assert all_verts_finite(sc.trans.view_of())
+        assert all_verts_finite(sc.ror_cap.view_of())
+        assert all_verts_finite(sc.sky.view_of())
+
+        assert sc.ror_links.len() == 4u64
+        let found_pair_a = false
+        let found_pair_b = false
+        for i in 0u64..sc.ror_links.len() {
+            let l = sc.ror_links[i]
+            assert l.link_id >= 1u32 && l.link_id <= 255u32
+            assert l.cap_count > 0u32
+            assert l.cap_start.to_u64() + l.cap_count.to_u64() <= sc.ror_cap.len()
+            for j in (i + 1u64)..sc.ror_links.len() {
+                assert l.link_id != sc.ror_links[j].link_id
+            }
+            if approx_eq_int(l.offset_gl[0], 8.0f32, 1e-4f32)
+                && approx_eq_int(l.offset_gl[1], 4.0f32, 1e-4f32)
+                && approx_eq_int(l.offset_gl[2], 8.0f32, 1e-4f32)
+            {
+                found_pair_a = true
+            }
+            if approx_eq_int(l.offset_gl[0], 92.0f32, 1e-4f32)
+                && approx_eq_int(l.offset_gl[1], -32.0f32, 1e-4f32)
+                && approx_eq_int(l.offset_gl[2], -48.0f32, 1e-4f32)
+            {
+                found_pair_b = true
+            }
+        }
+        assert found_pair_a
+        assert found_pair_b
+
+        let cam_pos = build_to_gl(m.header.start_x.to_f32(), m.header.start_y.to_f32(), m.header.start_z.to_f32())
+        let sp_verts: Vec<SceneVertex> = Vec.new()
+        let counts = sc.build_sprites(m, ts, cam_pos[0], cam_pos[1], cam_pos[2], 0.0f32, -1i32, mut sp_verts)
+        assert counts.opaque_verts > 0u32
+        assert counts.trans_verts > 0u32
+        assert all_verts_finite(sp_verts.view_of())
+    }
+}
