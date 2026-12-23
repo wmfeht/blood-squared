@@ -357,9 +357,11 @@ test "wall XFLIP, BOTTOM_SWAP, MASKED translucent, and 1WAY semantics" {
 
     let sec0_op: Vec<SceneVertex> = Vec.new()
     let sec0_tr: Vec<SceneVertex> = Vec.new()
-    emit_sector_walls(m, ts, 0u64, mut sec0_op, mut sec0_tr)
+    let sec0_sk: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut sec0_op, mut sec0_tr, mut sec0_sk)
     assert sec0_op.len() == 30u64
     assert sec0_tr.len() == 12u64
+    assert sec0_sk.len() == 0u64
     assert sec0_tr[0].tile_id == 2u32
     assert ((sec0_tr[0].flags >> 4u32) & 3u32) == 2u32
 
@@ -375,8 +377,10 @@ test "wall XFLIP, BOTTOM_SWAP, MASKED translucent, and 1WAY semantics" {
 
     let sec1_op: Vec<SceneVertex> = Vec.new()
     let sec1_tr: Vec<SceneVertex> = Vec.new()
-    emit_sector_walls(m, ts, 1u64, mut sec1_op, mut sec1_tr)
+    let sec1_sk: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 1u64, mut sec1_op, mut sec1_tr, mut sec1_sk)
     assert sec1_tr.len() == 0u64
+    assert sec1_sk.len() == 0u64
     assert sec1_op.len() == 24u64
     assert sec1_op[0].tile_id == 2u32
     assert sc.trans.len() == 12u64
@@ -524,7 +528,8 @@ test "BOTTOM_SWAP reads CSTAT_WALL_YFLIP from next_wall, not wal" {
     let m = make_map(move sectors, move walls, Vec.new())
     let op_a: Vec<SceneVertex> = Vec.new()
     let tr_a: Vec<SceneVertex> = Vec.new()
-    emit_sector_walls(m, ts, 0u64, mut op_a, mut tr_a)
+    let sk_a: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut op_a, mut tr_a, mut sk_a)
     let bot_v_a = op_a[0].uv[1]
     assert bot_v_a < 0.0f32
 
@@ -532,7 +537,8 @@ test "BOTTOM_SWAP reads CSTAT_WALL_YFLIP from next_wall, not wal" {
     m.walls[4].cstat = 0u16
     let op_b: Vec<SceneVertex> = Vec.new()
     let tr_b: Vec<SceneVertex> = Vec.new()
-    emit_sector_walls(m, ts, 0u64, mut op_b, mut tr_b)
+    let sk_b: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m, ts, 0u64, mut op_b, mut tr_b, mut sk_b)
     let bot_v_b = op_b[0].uv[1]
     assert bot_v_b > 0.0f32
     assert approx_eq(bot_v_b, -bot_v_a, 1e-5f32)

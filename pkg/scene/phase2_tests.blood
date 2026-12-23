@@ -99,3 +99,133 @@ test "build_sprites_slice uses caller sprite slice instead of map.sprites" {
     assert counts.trans_verts == 0u32
     assert verts.len() == 12u64
 }
+
+fn build_two_sector_portal_map(s0: formats.Sector, s1: formats.Sector) -> formats.BloodMap {
+    let sectors: Vec<formats.Sector> = Vec.new()
+    sectors.push(s0)
+    sectors.push(s1)
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(default_wall(0i32, 0i32, 1i16, 4i16, 1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, 0i32, 5i16, 0i16, 0i16, 0u16))
+    walls.push(default_wall(0i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(0i32, -512i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(default_wall(1024i32, -512i32, 4i16, -1i16, -1i16, 0u16))
+
+    make_map(move sectors, move walls, Vec.new())
+}
+
+test "both_ceil_sky emits upper step into sky_out and clamps bottom to sector floor" {
+    let ts = make_art_tileset([64i16, 64i16], [64i16, 64i16], [0u32, 0u32])?
+
+    let s0 = default_sector(0i16, 4i16, -45056i32, -12288i32)
+    s0.ceiling_stat = CSTAT_SEC_PARALLAX
+    s0.ceiling_picnum = 1i16
+    s0.ceiling_pal = 3u8
+    s0.ceiling_shade = 5i8
+    let s1 = default_sector(4i16, 4i16, -24576i32, -12288i32)
+    s1.ceiling_stat = CSTAT_SEC_PARALLAX
+    let m_norm = build_two_sector_portal_map(s0, s1)
+
+    let op: Vec<SceneVertex> = Vec.new()
+    let tr: Vec<SceneVertex> = Vec.new()
+    let sk: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m_norm, ts, 0u64, mut op, mut tr, mut sk)
+    assert op.len() == 18u64
+    assert tr.len() == 0u64
+    assert sk.len() == 6u64
+    assert sk[0].tile_id == 1u32
+    assert (sk[0].flags & 15u32) == 3u32
+    assert ((sk[0].flags >> 4u32) & 3u32) == 0u32
+    assert approx_eq(sk[0].shade, 5.0f32, 1e-5f32)
+    assert approx_eq(sk[0].pos[1], 24.0f32, 1e-5f32)
+    assert approx_eq(sk[2].pos[1], 44.0f32, 1e-5f32)
+
+    let s0_c = default_sector(0i16, 4i16, -45056i32, -12288i32)
+    s0_c.ceiling_stat = CSTAT_SEC_PARALLAX
+    s0_c.ceiling_picnum = 1i16
+    let s1_c = default_sector(4i16, 4i16, 20480i32, 24576i32)
+    s1_c.ceiling_stat = CSTAT_SEC_PARALLAX
+    let m_clamp = build_two_sector_portal_map(s0_c, s1_c)
+
+    op.clear()
+    tr.clear()
+    sk.clear()
+    emit_sector_walls(m_clamp, ts, 0u64, mut op, mut tr, mut sk)
+    assert op.len() == 18u64
+    assert tr.len() == 0u64
+    assert sk.len() == 6u64
+    assert approx_eq(sk[0].pos[1], 12.0f32, 1e-5f32)
+    assert approx_eq(sk[2].pos[1], 44.0f32, 1e-5f32)
+
+    let s0_deg = default_sector(0i16, 4i16, -12288i32, -12288i32)
+    s0_deg.ceiling_stat = CSTAT_SEC_PARALLAX
+    let s1_deg = default_sector(4i16, 4i16, 20480i32, 24576i32)
+    s1_deg.ceiling_stat = CSTAT_SEC_PARALLAX
+    let m_deg = build_two_sector_portal_map(s0_deg, s1_deg)
+
+    op.clear()
+    tr.clear()
+    sk.clear()
+    emit_sector_walls(m_deg, ts, 0u64, mut op, mut tr, mut sk)
+    assert sk.len() == 0u64
+}
+
+test "both_floor_sky emits lower step into sky_out and clamps top to sector ceiling" {
+    let ts = make_art_tileset([64i16, 64i16], [64i16, 64i16], [0u32, 0u32])?
+
+    let s0 = default_sector(0i16, 4i16, -16384i32, 8192i32)
+    s0.floor_stat = CSTAT_SEC_PARALLAX
+    s0.floor_picnum = 1i16
+    s0.floor_pal = 2u8
+    s0.floor_shade = 7i8
+    let s1 = default_sector(4i16, 4i16, -16384i32, 0i32)
+    s1.floor_stat = CSTAT_SEC_PARALLAX
+    let m_norm = build_two_sector_portal_map(s0, s1)
+
+    let op: Vec<SceneVertex> = Vec.new()
+    let tr: Vec<SceneVertex> = Vec.new()
+    let sk: Vec<SceneVertex> = Vec.new()
+    emit_sector_walls(m_norm, ts, 0u64, mut op, mut tr, mut sk)
+    assert op.len() == 18u64
+    assert tr.len() == 0u64
+    assert sk.len() == 6u64
+    assert sk[0].tile_id == 1u32
+    assert (sk[0].flags & 15u32) == 2u32
+    assert ((sk[0].flags >> 4u32) & 3u32) == 0u32
+    assert approx_eq(sk[0].shade, 7.0f32, 1e-5f32)
+    assert approx_eq(sk[0].pos[1], -8.0f32, 1e-5f32)
+    assert approx_eq(sk[2].pos[1], 0.0f32, 1e-5f32)
+
+    let s0_c = default_sector(0i16, 4i16, -8192i32, 8192i32)
+    s0_c.floor_stat = CSTAT_SEC_PARALLAX
+    s0_c.floor_picnum = 1i16
+    let s1_c = default_sector(4i16, 4i16, -32768i32, -24576i32)
+    s1_c.floor_stat = CSTAT_SEC_PARALLAX
+    let m_clamp = build_two_sector_portal_map(s0_c, s1_c)
+
+    op.clear()
+    tr.clear()
+    sk.clear()
+    emit_sector_walls(m_clamp, ts, 0u64, mut op, mut tr, mut sk)
+    assert op.len() == 18u64
+    assert tr.len() == 0u64
+    assert sk.len() == 6u64
+    assert approx_eq(sk[0].pos[1], -8.0f32, 1e-5f32)
+    assert approx_eq(sk[2].pos[1], 8.0f32, 1e-5f32)
+
+    let s0_deg = default_sector(0i16, 4i16, 8192i32, 8192i32)
+    s0_deg.floor_stat = CSTAT_SEC_PARALLAX
+    let s1_deg = default_sector(4i16, 4i16, -32768i32, -24576i32)
+    s1_deg.floor_stat = CSTAT_SEC_PARALLAX
+    let m_deg = build_two_sector_portal_map(s0_deg, s1_deg)
+
+    op.clear()
+    tr.clear()
+    sk.clear()
+    emit_sector_walls(m_deg, ts, 0u64, mut op, mut tr, mut sk)
+    assert sk.len() == 0u64
+}

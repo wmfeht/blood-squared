@@ -127,7 +127,7 @@ fn rebuild_all_geometry(
                 low_cap_spans[si] = SectorPassSpan { start: ceil_rc0, count: ceil_rc1 - ceil_rc0 }
             }
 
-            emit_sector_walls(map, ts, si, mut opaque, mut trans)
+            emit_sector_walls(map, ts, si, mut opaque, mut trans, mut sky)
 
             sector_chunks[si] = SectorChunk {
                 stack_id: sector_stack[si],
@@ -337,7 +337,7 @@ pub fn Scene.rebuild_dirty(mut sc: Scene, map: formats.BloodMap, ts: formats.Til
             let tris = triangulate_sector(map, si)
             emit_sector_floor(map, ts, si, tris.view_of(), sc.is_up_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
             emit_sector_ceil(map, ts, si, tris.view_of(), sc.is_low_stack_sec[si], mut tmp_op, mut tmp_rc, mut tmp_sk)
-            emit_sector_walls(map, ts, si, mut tmp_op, mut tmp_tr)
+            emit_sector_walls(map, ts, si, mut tmp_op, mut tmp_tr, mut tmp_sk)
 
             let chunk = sc.sector_chunks[si]
             let ok_op = overwrite_span(mut sc.opaque, chunk.opaque, tmp_op.view_of(), PASS_OPAQUE, mut sc.dirty_ranges)
