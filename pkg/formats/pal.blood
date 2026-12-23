@@ -1,5 +1,32 @@
 namespace formats
 
+const PAL_BYTE_SIZE: u64 = 768u64
+const PAL_ENTRY_COUNT: u64 = 256u64
+const PAL_SET_COUNT: u64 = 5u64
+const PAL_ATLAS_BYTE_SIZE: u64 = 5120u64
+
+fn rff_lookup_id_or_name(rff: Rff, id: i32, name: str, ext: str) -> u64 fails { FormatError } {
+    match rff.lookup_id(id, ext) {
+        .Some(i) => i,
+        .None => {
+            let .Some(i) = rff.lookup_name(name, ext) else {
+                fail .NotFound
+            }
+            i
+        },
+    }
+}
+
+fn pal_name(pal_id: u64) -> str {
+    match pal_id {
+        0u64 => "BLOOD",
+        1u64 => "WATER",
+        2u64 => "BEAST",
+        3u64 => "SEWER",
+        _ => "INVULN1",
+    }
+}
+
 /// Blood 256-entry RGB8 palette (768 bytes, values 0..255).
 /// Verified against NBlood source/blood/src/screen.cpp and retail BLOOD.PAL:
 /// raw palette bytes are 8-bit 0..255, and index 255 is forced to (0, 0, 0).
@@ -8,14 +35,14 @@ pub struct Palette {
 }
 
 pub fn Palette.from_bytes(bytes: [u8]) -> Palette fails { FormatError } {
-    if bytes.len() < 768u64 {
+    if bytes.len() < PAL_BYTE_SIZE {
         fail .Truncated
     }
-    if bytes.len() > 768u64 {
+    if bytes.len() > PAL_BYTE_SIZE {
         fail .Corrupt
     }
-    let rgb: Vec<u8> = Vec.with_capacity(768u64)
-    rgb.push_bytes(bytes[0u64..768u64])
+    let rgb: Vec<u8> = Vec.with_capacity(PAL_BYTE_SIZE)
+    rgb.push_bytes(bytes[0u64..PAL_BYTE_SIZE])
     // Force color index 255 to black per NBlood scrLoadPalette (screen.cpp).
     rgb[765u64] = 0u8
     rgb[766u64] = 0u8
@@ -24,15 +51,7 @@ pub fn Palette.from_bytes(bytes: [u8]) -> Palette fails { FormatError } {
 }
 
 pub fn Palette.load_from_rff(rff: Rff) -> Palette fails { FormatError } {
-    let idx = match rff.lookup_id(0i32, "PAL") {
-        .Some(i) => i,
-        .None => {
-            let .Some(i) = rff.lookup_name("BLOOD", "PAL") else {
-                fail .NotFound
-            }
-            i
-        },
-    }
+    let idx = rff_lookup_id_or_name(rff, 0i32, "BLOOD", "PAL")?
     let raw = rff.read_lump(idx)?
     Palette.from_bytes(raw.view_of())?
 }
@@ -44,4 +63,43 @@ pub fn Palette.as_bytes(p: Palette) -> [u8] {
 pub fn Palette.rgb_at(p: Palette, idx: u8) -> (u8, u8, u8) {
     let base = idx.to_u64() * 3u64
     (p.rgb[base], p.rgb[base + 1u64], p.rgb[base + 2u64])
+}
+
+pub struct PaletteSet {
+    rgba_atlas: Vec<u8>,
+}
+
+pub fn PaletteSet.load_from_rff(rff: Rff) -> PaletteSet fails { FormatError } {
+    let atlas: Vec<u8> = Vec.with_capacity(PAL_ATLAS_BYTE_SIZE)
+    for pal_id in 0u64..PAL_SET_COUNT {
+        let idx = rff_lookup_id_or_name(rff, pal_id.to_i32(), pal_name(pal_id), "PAL")?
+        let raw = rff.read_lump(idx)?
+        let pal = Palette.from_bytes(raw.view_of())?
+        let rgb = pal.as_bytes()
+        for entry in 0u64..PAL_ENTRY_COUNT {
+            let base = entry * 3u64
+            atlas.push_byte(rgb[base])
+            atlas.push_byte(rgb[base + 1u64])
+            atlas.push_byte(rgb[base + 2u64])
+            let alpha = if entry == 255u64 { 0u8 } else { 255u8 }
+            atlas.push_byte(alpha)
+        }
+    }
+    PaletteSet { rgba_atlas: move atlas }
+}
+
+pub fn PaletteSet.rgba_atlas_bytes(ps: PaletteSet) -> [u8] {
+    ps.rgba_atlas.view_of()
+}
+
+pub fn PaletteSet.palette_count() -> u64 {
+    PAL_SET_COUNT
+}
+
+pub fn PaletteSet.rgb_at(ps: PaletteSet, pal_id: u64, idx: u8) -> (u8, u8, u8) {
+    if pal_id >= PAL_SET_COUNT {
+        return (0u8, 0u8, 0u8)
+    }
+    let base = (pal_id * PAL_ENTRY_COUNT + idx.to_u64()) * 4u64
+    (ps.rgba_atlas[base], ps.rgba_atlas[base + 1u64], ps.rgba_atlas[base + 2u64])
 }

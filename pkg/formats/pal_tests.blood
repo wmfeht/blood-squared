@@ -68,3 +68,133 @@ test "palette load_from_rff falls back to BLOOD.PAL by name" {
     assert pal.rgb_at(0u8) == (12u8, 34u8, 56u8)
     assert pal.rgb_at(255u8) == (0u8, 0u8, 0u8)
 }
+
+fn push_pal_rff_entry(mut rff: Vec<u8>, offset: u32, size: u32, ext: str, name: str, id: i32) {
+    rff.push_u32_le(offset)
+    rff.push_u32_le(size)
+    for _i in 0u64..8u64 { rff.push_byte(0u8) }
+    rff.push_byte(0u8)
+    let eb = std.bytes.of_str(ext)
+    for i in 0u64..3u64 {
+        rff.push_byte(if i < eb.len() { eb[i] } else { 0u8 })
+    }
+    let nb = std.bytes.of_str(name)
+    for i in 0u64..8u64 {
+        rff.push_byte(if i < nb.len() { nb[i] } else { 0u8 })
+    }
+    rff.push_u32_le(id.to_u32())
+}
+
+fn build_synthetic_palset_rff(pal_size: u64, force_name_fallback_idx: u64, omit_idx: i32) -> Vec<u8> {
+    let names = ["BLOOD", "WATER", "BEAST", "SEWER", "INVULN1"]
+    let count: u64 = if omit_idx >= 0i32 { 4u64 } else { 5u64 }
+    let dict_offset: u32 = (32u64 + count * pal_size).to_u32()
+
+    let rff: Vec<u8> = Vec.new()
+    rff.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    rff.push_u16_le(0x0200u16)
+    rff.push_u16_le(0u16)
+    rff.push_u32_le(dict_offset)
+    rff.push_u32_le(count.to_u32())
+    for _i in 0u64..16u64 { rff.push_byte(0u8) }
+
+    for i in 0u64..5u64 {
+        if i.to_i32() == omit_idx {
+            continue
+        }
+        let p: Vec<u8> = Vec.zeroed_u8(pal_size)
+        if pal_size >= 3u64 {
+            p[0] = (10u64 + i * 20u64).to_u8()
+            p[1] = (11u64 + i * 20u64).to_u8()
+            p[2] = (12u64 + i * 20u64).to_u8()
+        }
+        if pal_size >= 768u64 {
+            p[765] = 200u8
+            p[766] = 201u8
+            p[767] = 202u8
+        }
+        rff.push_bytes(p.view_of())
+    }
+
+    let cur_off: u64 = 32u64
+    for i in 0u64..5u64 {
+        if i.to_i32() == omit_idx {
+            continue
+        }
+        for _j in 0u64..16u64 { rff.push_byte(0u8) }
+        let id: i32 = if i == force_name_fallback_idx { 99i32 } else { i.to_i32() }
+        push_pal_rff_entry(mut rff, cur_off.to_u32(), pal_size.to_u32(), "PAL", names[i], id)
+        cur_off = cur_off + pal_size
+    }
+    rff
+}
+
+test "palette_set loads all 5 palettes with name fallback and index 255 alpha 0" {
+    let raw = build_synthetic_palset_rff(768u64, 2u64, -1i32)
+    let rff = Rff.parse(raw.view_of())?
+    let ps = PaletteSet.load_from_rff(rff)?
+    let atlas = ps.rgba_atlas_bytes()
+
+    assert PaletteSet.palette_count() == 5u64
+    assert atlas.len() == 5120u64
+
+    for pal_id in 0u64..5u64 {
+        let base_r = (10u64 + pal_id * 20u64).to_u8()
+        let base_g = (11u64 + pal_id * 20u64).to_u8()
+        let base_b = (12u64 + pal_id * 20u64).to_u8()
+        assert ps.rgb_at(pal_id, 0u8) == (base_r, base_g, base_b)
+        assert ps.rgb_at(pal_id, 255u8) == (0u8, 0u8, 0u8)
+
+        let off0 = (pal_id * 256u64) * 4u64
+        assert atlas[off0] == base_r
+        assert atlas[off0 + 1u64] == base_g
+        assert atlas[off0 + 2u64] == base_b
+        assert atlas[off0 + 3u64] == 255u8
+
+        let off254 = (pal_id * 256u64 + 254u64) * 4u64
+        assert atlas[off254 + 3u64] == 255u8
+
+        let off255 = (pal_id * 256u64 + 255u64) * 4u64
+        assert atlas[off255] == 0u8
+        assert atlas[off255 + 1u64] == 0u8
+        assert atlas[off255 + 2u64] == 0u8
+        assert atlas[off255 + 3u64] == 0u8
+    }
+
+    assert ps.rgb_at(5u64, 0u8) == (0u8, 0u8, 0u8)
+}
+
+test "palette_set rejects bad size and missing palette" {
+    let raw_short = build_synthetic_palset_rff(767u64, 99u64, -1i32)
+    let rff_short = Rff.parse(raw_short.view_of())?
+    let e1 = try {
+        let _ps = PaletteSet.load_from_rff(rff_short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e1
+
+    let raw_long = build_synthetic_palset_rff(769u64, 99u64, -1i32)
+    let rff_long = Rff.parse(raw_long.view_of())?
+    let e2 = try {
+        let _ps = PaletteSet.load_from_rff(rff_long)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e2
+
+    let raw_missing = build_synthetic_palset_rff(768u64, 99u64, 3i32)
+    let rff_missing = Rff.parse(raw_missing.view_of())?
+    let e3 = try {
+        let _ps = PaletteSet.load_from_rff(rff_missing)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert e3
+}

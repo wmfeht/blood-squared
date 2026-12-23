@@ -166,3 +166,67 @@ test "tileset rejects invalid ranges and negative dimensions" {
     }
     assert e3
 }
+
+test "decode_picanm extracts all bitfields including signed offsets" {
+    let raw: u32 = 15u32 | 128u32 | (0xFEu32 << 8u32) | (0x80u32 << 16u32) | (5u32 << 24u32) | (9u32 << 28u32)
+    let pa = decode_picanm(raw)
+    assert pa.num_frames == 15u8
+    assert pa.anim_type == 128u8
+    assert pa.x_ofs == -2i8
+    assert pa.y_ofs == -128i8
+    assert pa.anim_speed == 5u8
+    assert pa.extra == 9u8
+
+    let raw_pos: u32 = 63u32 | 192u32 | (0x7Fu32 << 8u32) | (0x01u32 << 16u32) | (15u32 << 24u32) | (15u32 << 28u32)
+    let pa_pos = decode_picanm(raw_pos)
+    assert pa_pos.num_frames == 63u8
+    assert pa_pos.anim_type == 192u8
+    assert pa_pos.x_ofs == 127i8
+    assert pa_pos.y_ofs == 1i8
+    assert pa_pos.anim_speed == 15u8
+    assert pa_pos.extra == 15u8
+}
+
+test "copy_tile_pixels_rowmajor transposes 2x3 tile and handles errors" {
+    let art: Vec<u8> = Vec.new()
+    art.push_u32_le(1u32)
+    art.push_u32_le(2u32)
+    art.push_u32_le(10u32)
+    art.push_u32_le(11u32)
+    art.push_u16_le(2u16)
+    art.push_u16_le(0u16)
+    art.push_u16_le(3u16)
+    art.push_u16_le(0u16)
+    let anim_raw: u32 = 3u32 | 64u32 | (0xFFu32 << 8u32) | (4u32 << 16u32) | (2u32 << 24u32)
+    art.push_u32_le(anim_raw)
+    art.push_u32_le(0u32)
+    // Column-major 2x3: col0=[10,20,30], col1=[40,50,60].
+    art.push_bytes([10u8, 20u8, 30u8, 40u8, 50u8, 60u8])
+
+    let ts = TileSet.new()
+    let _n = ts.load_art(art.view_of())?
+
+    let pa = ts.tile_picanm_decoded(10u32)
+    assert pa.num_frames == 3u8
+    assert pa.anim_type == 64u8
+    assert pa.x_ofs == -1i8
+    assert pa.y_ofs == 4i8
+    assert pa.anim_speed == 2u8
+    assert pa.extra == 0u8
+    assert ts.tile_picanm_decoded(99u32) == decode_picanm(0u32)
+
+    let out: Vec<u8> = Vec.zeroed_u8(6u64)
+    let written = ts.copy_tile_pixels_rowmajor(10u32, mut out.view_of_mut())
+    assert written == 6i32
+    assert out[0] == 10u8
+    assert out[1] == 40u8
+    assert out[2] == 20u8
+    assert out[3] == 50u8
+    assert out[4] == 30u8
+    assert out[5] == 60u8
+
+    let small: Vec<u8> = Vec.zeroed_u8(5u64)
+    assert ts.copy_tile_pixels_rowmajor(10u32, mut small.view_of_mut()) < 0i32
+    assert ts.copy_tile_pixels_rowmajor(11u32, mut out.view_of_mut()) == 0i32
+    assert ts.copy_tile_pixels_rowmajor(99u32, mut out.view_of_mut()) == 0i32
+}
