@@ -1,0 +1,118 @@
+namespace wasm
+
+const SFX_META_LEN: u64 = 5u64
+
+fn load_sounds_rff_into(mut s: Session, data: [u8]) -> i32 {
+    let sb = formats.SoundBank.parse(data) catch {
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.NotFound
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    let count = sb.lump_count()
+    if count > I32_MAX_U64 {
+        return B2_ERR_PARSE
+    }
+    // Keep world/scene intact so SOUNDS.RFF can be loaded independently mid-session.
+    s.sounds = .Some(move sb)
+    count.to_i32()
+}
+
+fn sfx_pcm_len_from(s: Session, sfx_id: i32) -> i32 {
+    let sb = match s.sounds {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_RFF,
+    }
+    let n = sb.read_sfx_pcm_len(sfx_id) catch {
+        formats.FormatError.NotFound => return B2_ERR_NOT_FOUND,
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    if n > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    n.to_i32()
+}
+
+fn sfx_pcm_from(s: Session, sfx_id: i32, mut out_meta: [i32], mut out_pcm: [u8]) -> i32 {
+    if out_meta.len() < SFX_META_LEN {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    let sb = match s.sounds {
+        .Some(v) => v,
+        .None => return B2_ERR_NO_RFF,
+    }
+    let pair = sb.read_sfx_pcm(sfx_id) catch {
+        formats.FormatError.NotFound => return B2_ERR_NOT_FOUND,
+        formats.FormatError.BadMagic
+        | formats.FormatError.UnsupportedVersion
+        | formats.FormatError.Truncated
+        | formats.FormatError.Corrupt
+        | formats.FormatError.Overflow => return B2_ERR_PARSE,
+    }
+    let (hdr, pcm) = move pair
+    let n = pcm.len()
+    if n > I32_MAX_U64 {
+        return B2_ERR_OVERFLOW
+    }
+    if out_pcm.len() < n {
+        return B2_ERR_BUFFER_TOO_SMALL
+    }
+    out_meta[0u64] = formats.snd_get_rate(hdr.format).to_i32()
+    out_meta[1u64] = hdr.rel_vol
+    out_meta[2u64] = hdr.pitch
+    out_meta[3u64] = hdr.loop_start
+    out_meta[4u64] = hdr.pitch_range
+    for i in 0u64..n {
+        out_pcm[i] = pcm[i]
+    }
+    n.to_i32()
+}
+
+@export("b2_load_sounds_rff")
+pub fn b2_load_sounds_rff(handle: u64, data: [u8]) -> i32 {
+    match std.hot.try_with_box_mut<Session, i32>(handle, { mut s => load_sounds_rff_into(mut s, data) }) {
+        .Some(rc) => rc,
+        .None => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_sfx_pcm_len")
+pub fn b2_sfx_pcm_len(handle: u64, sfx_id: i32) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = sfx_pcm_len_from(session, sfx_id)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}
+
+@export("b2_sfx_pcm")
+pub fn b2_sfx_pcm(
+    handle: u64,
+    sfx_id: i32,
+    mut out_meta: [i32],
+    mut out_pcm: [u8],
+) -> i32 {
+    let key = std.hot.box_key<Session>()
+    match std.hot.try_box_lease<Session>(handle, key) {
+        .Claimed(pair) => {
+            let (lease, session) = move pair
+            let rc = sfx_pcm_from(session, sfx_id, mut out_meta, mut out_pcm)
+            std.hot.box_restore<Session>(move lease, move session)
+            rc
+        },
+        .Invalid => B2_ERR_BAD_HANDLE,
+        .Busy => B2_ERR_BAD_HANDLE,
+    }
+}

@@ -309,6 +309,27 @@ void main() {
 }
 `;
 
+export const TINT_VERT_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_ndc;
+
+void main() {
+    gl_Position = vec4(a_ndc, 0.0, 1.0);
+}
+`;
+
+export const TINT_FRAG_SRC = `#version 300 es
+precision highp float;
+
+uniform vec3 u_tint_rgb;
+out vec4 frag_color;
+
+void main() {
+    frag_color = vec4(u_tint_rgb, 1.0);
+}
+`;
+
 export function compileShader(gl, type, source, label) {
   const shader = gl.createShader(type);
   if (!shader) throw new Error(`Failed to allocate shader (${label}).`);

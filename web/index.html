@@ -11,7 +11,7 @@
     <header class="topbar">
       <div class="brand">
         <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
-        <span class="brand-sub">Phase 2 · Playable E1M1</span>
+        <span class="brand-sub">Phase 3 · Playable E1M1</span>
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
@@ -83,7 +83,7 @@
 
           <div id="play-hud" class="play-hud mono" hidden aria-live="polite">
             <div id="hud-msg" class="play-hud-msg" hidden></div>
-            <div class="play-hud-bar">
+            <div id="play-hud-bar" class="play-hud-bar">
               <span id="hud-hp">HP —</span>
               <span id="hud-weapon">—</span>
               <span id="hud-ammo">AMMO —</span>
@@ -97,8 +97,8 @@
               <div class="drop-icon" aria-hidden="true">▲</div>
               <h2 class="drop-title">Drop Blood 1.21 Assets</h2>
               <p class="drop-desc">
-                Drop <code>BLOOD.RFF</code> and any <code>TILES*.ART</code> files here.
-                Files stay local in your browser and are cached in IndexedDB.
+                Drop <code>BLOOD.RFF</code>, <code>TILES*.ART</code>, optional <code>SOUNDS.RFF</code>,
+                and <code>blood02-09.ogg</code> here. Files stay local in your browser and are cached in IndexedDB.
               </p>
               <button id="overlay-pick-btn" class="btn btn-primary" type="button">
                 Choose Files
@@ -127,7 +127,7 @@
             class="visually-hidden"
             type="file"
             multiple
-            accept=".rff,.art,.RFF,.ART"
+            accept=".rff,.art,.ogg,.RFF,.ART,.OGG"
           >
 
           <div class="btn-row">
@@ -137,12 +137,33 @@
 
           <div id="asset-chips" class="chip-list" aria-live="polite">
             <span class="chip is-missing">BLOOD.RFF</span>
+            <span class="chip is-missing">SOUNDS.RFF</span>
             <span class="chip is-missing">TILES*.ART (0)</span>
           </div>
 
           <p id="asset-summary" class="panel-note">
             No files loaded yet. Drop files anywhere on the window.
           </p>
+
+          <div class="divider"></div>
+
+          <div class="audio-controls">
+            <div class="slider-row">
+              <label for="sfx-volume" class="field-label">SFX</label>
+              <input id="sfx-volume" class="volume-slider" type="range" min="0" max="100" value="80">
+              <span id="sfx-readout" class="mono slider-readout">80%</span>
+              <button id="sfx-mute-btn" class="btn btn-small btn-ghost mute-btn" type="button">Mute</button>
+            </div>
+            <div class="slider-row">
+              <label for="music-volume" class="field-label">Music</label>
+              <input id="music-volume" class="volume-slider" type="range" min="0" max="100" value="45">
+              <span id="music-readout" class="mono slider-readout">45%</span>
+              <button id="music-mute-btn" class="btn btn-small btn-ghost mute-btn" type="button">Mute</button>
+            </div>
+            <select id="music-track-select" class="text-input mono track-select" aria-label="Music track" disabled>
+              <option value="">No .ogg loaded</option>
+            </select>
+          </div>
         </section>
 
         <section id="panel-play" class="panel" role="tabpanel" aria-labelledby="tab-play" hidden>
