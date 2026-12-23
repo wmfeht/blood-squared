@@ -56,6 +56,10 @@ Already present on this machine:
 - `/usr/bin/wasm-ld` — ready for `wasm32-unknown-unknown` linking
 - `node` and `python3` — available for local static serving and headless checks
 
+### Verified Local Blood 1.21 Assets
+- Path: `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (symlinked at `assets`, gitignored)
+- Contains uppercase v1.21 *One Unit Whole Blood* dataset: `BLOOD.RFF`, `SOUNDS.RFF`, `GUI.RFF`, `TILES000.ART`–`TILES017.ART`, `BLOOD.INI`, `SURFACE.DAT`, `TABLES.DAT`, `VOXEL.DAT`, `BLOOD000.DEM`–`BLOOD003.DEM`, and `blood02.ogg`–`blood09.ogg`
+
 Needed once this plan is approved:
 - Install `anomalyco/blood` via its official installer:
   ```sh
@@ -208,7 +212,7 @@ All offsets/integers are **little-endian**.
 
 ## 8. Open Decisions for Review
 
-1. **Path to Blood 1.21 assets:** Where are your Steam/GOG Blood files (`BLOOD.RFF`, `TILES*.ART`, etc.) located so we can symlink or copy them into gitignored `assets/` for native `blood test` runs?
-2. **Target version:** Confirm we're targeting standard Blood v1.21 (*One Unit Whole Blood* / *Fresh Supply* data files).
+1. ~~**Path to Blood 1.21 assets:**~~ **Resolved** — symlinked `assets` to `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (gitignored).
+2. ~~**Target version:**~~ **Resolved** — Blood v1.21 *One Unit Whole Blood* uppercase dataset (`BLOOD.RFF`, `TILES000.ART`–`TILES017.ART`, `E1M1.MAP`).
 3. **Toolchain install:** Confirm you're okay running `anomalyco/blood`'s installer script into `~/.blood/bin`.
 4. **Framebuffer resolution:** Start at authentic `320×200` (faster blit & software 3D later) or crisp `640×400` (both CSS-scaled with `image-rendering: pixelated`)?
