@@ -485,26 +485,47 @@ fn clip_move_single(
                 continue
             }
             let sz = world.actors.pos_z[ai]
-            if sz < z_top || sz - 0x2000i32 > z_feet {
+            let th = world.actors.tile_h[ai].to_i32()
+            let yr = world.actors.yrepeat[ai].to_i32()
+            let spr_h_z = if th > 0i32 && yr > 0i32 { th * yr * 4i32 } else { 0x2000i32 }
+            let ycenter = (world.actors.cstat[ai] & 128u16) != 0u16
+            let spr_top = if ycenter { sz - (spr_h_z >> 1i32) } else { sz - spr_h_z }
+            let spr_bot = if ycenter { sz + (spr_h_z >> 1i32) } else { sz }
+            if spr_bot <= z_top || spr_top >= z_feet {
                 continue
             }
-            let sr = (world.actors.clipdist[ai].to_i32() << 2i32).to_f64()
-            let combined = rf + sr
-            let sdx = cur_x - world.actors.pos_x[ai].to_f64()
-            let sdy = cur_y - world.actors.pos_y[ai].to_f64()
-            let dist2 = sdx * sdx + sdy * sdy
-            if dist2 < combined * combined {
-                let dist = std.f64.sqrt(dist2)
-                let nx = if dist > 0.0001f64 { sdx / dist } else { 1.0f64 }
-                let ny = if dist > 0.0001f64 { sdy / dist } else { 0.0f64 }
-                let pen = combined - dist
-                let pen2 = pen * pen
+            let sx = world.actors.pos_x[ai].to_f64()
+            let sy = world.actors.pos_y[ai].to_f64()
+            let hit = if (world.actors.cstat[ai] & CSTAT_SPR_ALIGN_MASK) == 16u16 {
+                let hw = (world.actors.tile_w[ai].to_i32() * world.actors.xrepeat[ai].to_i32()).to_f64() * 0.125f64
+                let ang_rad = (world.actors.ang[ai].to_f64() * 6.283185307179586f64) / 2048.0f64
+                let rx = std.f64.sin(ang_rad)
+                let ry = -std.f64.cos(ang_rad)
+                resolve_wall_circle(cur_x, cur_y, rf, sx - rx * hw, sy - ry * hw, sx + rx * hw, sy + ry * hw)
+            } else {
+                let sr = (world.actors.clipdist[ai].to_i32() << 2i32).to_f64()
+                let combined = rf + sr
+                let sdx = cur_x - sx
+                let sdy = cur_y - sy
+                let dist2 = sdx * sdx + sdy * sdy
+                if dist2 < combined * combined {
+                    let dist = std.f64.sqrt(dist2)
+                    let nx = if dist > 0.0001f64 { sdx / dist } else { 1.0f64 }
+                    let ny = if dist > 0.0001f64 { sdy / dist } else { 0.0f64 }
+                    let pen = combined - dist
+                    (true, nx * pen, ny * pen, nx, ny)
+                } else {
+                    (false, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+                }
+            }
+            if hit.0 {
+                let pen2 = hit.1 * hit.1 + hit.2 * hit.2
                 if pen2 > best_pen2 {
                     best_pen2 = pen2
-                    best_px = nx * pen
-                    best_py = ny * pen
-                    best_nx = nx
-                    best_ny = ny
+                    best_px = hit.1
+                    best_py = hit.2
+                    best_nx = hit.3
+                    best_ny = hit.4
                     best_kind = HIT_SPRITE
                     best_wall = -1i32
                     best_spr = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }

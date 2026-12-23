@@ -481,4 +481,46 @@ test "repeated jumping while running does not stack horizontal speed" {
     assert max_dx <= 215i32
 }
 
+test "wall-aligned YCENTER fence blocks full segment span including crouch and opens past ends" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -32768i32, 28672i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(8192i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(8192i32, 8192i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 8192i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+    // ang = 0 -> tangent (sin 0, -cos 0) = (0, -1), so span is y in [3072..5120] at x = 4096.
+    let fence = w.actors.spawn(
+        4096i32, 4096i32, 12288i32, 0i16, SectorId { raw: 0u16 },
+        STAT_DECORATION, 0i16, 1044i16, 0x91u16, 0i8, 0u8, 32u8, 64u8, 64u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32,
+    )
+    let fi = fence.index.to_u64()
+    w.actors.tile_w[fi] = 128u16
+    w.actors.tile_h[fi] = 128u16
+
+    let cm_pos = clip_move(w, 3900i32, 4896i32, 28672i32, 300i32, 0i32, SectorId { raw: 0u16 }, PLAYER_RADIUS, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert cm_pos.hit_type == HIT_SPRITE
+    assert cm_pos.x < 4096i32
+
+    let cm_neg = clip_move(w, 3900i32, 3296i32, 28672i32, 300i32, 0i32, SectorId { raw: 0u16 }, PLAYER_RADIUS, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_CROUCH, 3u32, w.player.sprite_id)
+    assert cm_neg.hit_type == HIT_SPRITE
+    assert cm_neg.x < 4096i32
+
+    let cm_out_pos = clip_move(w, 3900i32, 5396i32, 28672i32, 300i32, 0i32, SectorId { raw: 0u16 }, PLAYER_RADIUS, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert cm_out_pos.hit_type == HIT_NONE
+    assert cm_out_pos.x == 4200i32
+
+    let cm_out_neg = clip_move(w, 3900i32, 2796i32, 28672i32, 300i32, 0i32, SectorId { raw: 0u16 }, PLAYER_RADIUS, PLAYER_STEP_UP_Z, PLAYER_HEIGHT_STAND, 3u32, w.player.sprite_id)
+    assert cm_out_neg.hit_type == HIT_NONE
+    assert cm_out_neg.x == 4200i32
+}
+
 

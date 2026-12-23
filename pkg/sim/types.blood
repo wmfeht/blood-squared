@@ -419,6 +419,8 @@ pub struct ActorStore {
     pub seq_id: Vec<i16>,
     pub seq_frame: Vec<u8>,
     pub seq_timer: Vec<u16>,
+    pub tile_w: Vec<u16>,
+    pub tile_h: Vec<u16>,
     free_list: Vec<u16>,
 }
 
@@ -461,6 +463,8 @@ pub fn ActorStore.new() -> ActorStore {
         seq_id: Vec.new(),
         seq_frame: Vec.new(),
         seq_timer: Vec.new(),
+        tile_w: Vec.new(),
+        tile_h: Vec.new(),
         free_list: Vec.new(),
     }
 }
@@ -534,6 +538,8 @@ pub fn ActorStore.spawn(
         store.seq_id[i] = -1i16
         store.seq_frame[i] = 0u8
         store.seq_timer[i] = 0u16
+        store.tile_w[i] = 64u16
+        store.tile_h[i] = 64u16
         return SpriteId { index: idx, gen: g }
     }
     let idx = store.alive.len().to_u16()
@@ -568,6 +574,8 @@ pub fn ActorStore.spawn(
     store.seq_id.push(-1i16)
     store.seq_frame.push(0u8)
     store.seq_timer.push(0u16)
+    store.tile_w.push(64u16)
+    store.tile_h.push(64u16)
     SpriteId { index: idx, gen: 1u16 }
 }
 
@@ -749,6 +757,31 @@ pub fn player_weapon_above(posture: u8) -> i32 {
         WPN_ABOVE_SWIM
     } else {
         WPN_ABOVE_STAND
+    }
+}
+
+pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
+    let tc = ts.tile_count()
+    let na = world.actors.len()
+    for i in 0u64..na {
+        if !world.actors.alive[i] {
+            continue
+        }
+        let pic = world.actors.picnum[i]
+        if pic < 0i16 {
+            continue
+        }
+        let pi = pic.to_u32()
+        if pi >= tc {
+            continue
+        }
+        let dims = ts.tile_dims(pi)
+        if dims.0 > 0u32 {
+            world.actors.tile_w[i] = dims.0.to_u16()
+        }
+        if dims.1 > 0u32 {
+            world.actors.tile_h[i] = dims.1.to_u16()
+        }
     }
 }
 

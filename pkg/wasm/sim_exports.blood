@@ -85,6 +85,7 @@ fn sim_reset_into(mut s: Session) -> i32 {
         return assets_rc
     }
     let w = sim.World.from_map(move map_clone)
+    w.apply_tileset_dims(s.tiles)
     w.pending_audio.clear()
     w.dirty_sectors.clear()
     let sc = scene.build_scene(w.geo, s.tiles)
