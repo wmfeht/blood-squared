@@ -1,0 +1,346 @@
+namespace formats
+
+struct SynthLump {
+    ext: [u8; 3],
+    name: [u8; 8],
+    id: i32,
+    flags: u8,
+    data: Vec<u8>,
+}
+
+fn push_sfx_lump(
+    mut lumps: Vec<SynthLump>,
+    id: i32,
+    rel_vol: i32,
+    pitch: i32,
+    pitch_range: i32,
+    format: i32,
+    loop_start: i32,
+    raw_name: [u8],
+) {
+    let data: Vec<u8> = Vec.new()
+    data.push_u32_le(rel_vol.to_u32())
+    data.push_u32_le(pitch.to_u32())
+    data.push_u32_le(pitch_range.to_u32())
+    data.push_u32_le(format.to_u32())
+    data.push_u32_le(loop_start.to_u32())
+    data.push_bytes(raw_name)
+    lumps.push(SynthLump {
+        ext: [0x53u8, 0x46u8, 0x58u8],
+        name: [0x53u8, 0x46u8, 0x58u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        id: id,
+        flags: 0x01u8,
+        data: move data,
+    })
+}
+
+fn push_raw_lump(
+    mut lumps: Vec<SynthLump>,
+    name: [u8; 8],
+    id: i32,
+    payload: [u8],
+    crypt: bool,
+) {
+    let data: Vec<u8> = Vec.new()
+    data.push_bytes(payload)
+    let flags: u8 = if crypt {
+        let n = if data.len() > 256u64 { 256u64 } else { data.len() }
+        crypt_rff(mut data.slice_mut(0u64, n), 0u16)
+        DICT_CRYPT
+    } else {
+        0u8
+    }
+    lumps.push(SynthLump {
+        ext: [0x52u8, 0x41u8, 0x57u8],
+        name: name,
+        id: id,
+        flags: flags,
+        data: move data,
+    })
+}
+
+fn build_synth_sound_rff(version: i16, lumps: Vec<SynthLump>) -> Vec<u8> {
+    let body: Vec<u8> = Vec.new()
+    let dict: Vec<u8> = Vec.new()
+    let cur_offset: u32 = 32u32
+
+    for i in 0u64..lumps.len() {
+        let sz = lumps[i].data.len().to_u32()
+        for _j in 0u64..16u64 { dict.push_byte(0u8) }
+        dict.push_u32_le(cur_offset)
+        dict.push_u32_le(sz)
+        for _j in 0u64..8u64 { dict.push_byte(0u8) }
+        dict.push_byte(lumps[i].flags)
+        dict.push_bytes(lumps[i].ext)
+        dict.push_bytes(lumps[i].name)
+        dict.push_u32_le(lumps[i].id.to_u32())
+        body.push_bytes(lumps[i].data.view_of())
+        cur_offset = cur_offset + sz
+    }
+
+    let dict_offset = cur_offset
+    if (version.to_u16() & 0xff00u16) == 0x0300u16 {
+        let key = rff_dict_key(dict_offset, version)
+        crypt_rff(mut dict.view_of_mut(), key)
+    }
+
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    out.push_u16_le(version.to_u16())
+    out.push_u16_le(0u16)
+    out.push_u32_le(dict_offset)
+    out.push_u32_le(lumps.len().to_u32())
+    for _i in 0u64..16u64 { out.push_byte(0u8) }
+    out.push_bytes(body.view_of())
+    out.push_bytes(dict.view_of())
+    out
+}
+
+test "snd_get_rate matches NBlood table and guards negatives" {
+    assert snd_get_rate(-100i32) == 11025u32
+    assert snd_get_rate(-1i32) == 11025u32
+    assert snd_get_rate(0i32) == 11025u32
+    assert snd_get_rate(1i32) == 11025u32
+    assert snd_get_rate(4i32) == 11025u32
+    assert snd_get_rate(5i32) == 22050u32
+    assert snd_get_rate(8i32) == 22050u32
+    assert snd_get_rate(9i32) == 44100u32
+    assert snd_get_rate(12i32) == 44100u32
+    assert snd_get_rate(13i32) == 11025u32
+    assert snd_get_rate(999i32) == 11025u32
+}
+
+test "SfxHeader.parse handles truncation, empty, trailing bytes, and 9-char cap" {
+    let short: [u8; 19] = [0u8; 19]
+    let e_trunc = try {
+        let _h = SfxHeader.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e_trunc
+
+    let empty_buf: Vec<u8> = Vec.new()
+    empty_buf.push_u32_le(350u32)
+    empty_buf.push_u32_le(65536u32)
+    empty_buf.push_u32_le(4096u32)
+    empty_buf.push_u32_le(5u32)
+    empty_buf.push_u32_le((-1i32).to_u32())
+    let h_empty = SfxHeader.parse(empty_buf.view_of())?
+    assert h_empty.rel_vol == 350i32
+    assert h_empty.pitch == 65536i32
+    assert h_empty.pitch_range == 4096i32
+    assert h_empty.format == 5i32
+    assert h_empty.loop_start == -1i32
+    assert h_empty.raw_name_len == 0u8
+
+    let pod_buf: Vec<u8> = Vec.new()
+    pod_buf.push_u32_le(80u32)
+    pod_buf.push_u32_le(65536u32)
+    pod_buf.push_u32_le(0u32)
+    pod_buf.push_u32_le(1u32)
+    pod_buf.push_u32_le((-1i32).to_u32())
+    pod_buf.push_bytes(std.bytes.of_str("podsquish"))
+    pod_buf.push_byte(0u8)
+    let h_pod = SfxHeader.parse(pod_buf.view_of())?
+    assert h_pod.raw_name_len == 8u8
+    let expected_pod: [u8; 8] = [
+        0x70u8, 0x6fu8, 0x64u8, 0x73u8, 0x71u8, 0x75u8, 0x69u8, 0x73u8,
+    ]
+    for i in 0u64..8u64 {
+        assert h_pod.raw_name[i] == expected_pod[i]
+    }
+
+    let nul_buf: Vec<u8> = Vec.new()
+    nul_buf.push_u32_le(100u32)
+    nul_buf.push_u32_le(65536u32)
+    nul_buf.push_u32_le(0u32)
+    nul_buf.push_u32_le(1u32)
+    nul_buf.push_u32_le(123i32.to_u32())
+    nul_buf.push_bytes([0x68u8, 0x69u8, 0x74u8, 0u8, 0x78u8, 0x79u8])
+    let h_nul = SfxHeader.parse(nul_buf.view_of())?
+    assert h_nul.raw_name_len == 3u8
+    assert h_nul.raw_name[0] == 0x68u8
+    assert h_nul.raw_name[1] == 0x69u8
+    assert h_nul.raw_name[2] == 0x74u8
+    assert h_nul.raw_name[3] == 0u8
+    assert h_nul.loop_start == 123i32
+}
+
+test "SoundBank.parse rejects bad magic, version, and truncation" {
+    let bad_magic: [u8; 32] = [0u8; 32]
+    let e1 = try {
+        let _sb = SoundBank.parse(bad_magic)?
+        false
+    } catch {
+        FormatError.BadMagic => true,
+        _ => ?,
+    }
+    assert e1
+
+    let short: [u8; 12] = [0u8; 12]
+    let e2 = try {
+        let _sb = SoundBank.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e2
+
+    let bad_ver: Vec<u8> = Vec.new()
+    bad_ver.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    bad_ver.push_u16_le(0x0400u16)
+    for _i in 0u64..26u64 { bad_ver.push_byte(0u8) }
+    let e3 = try {
+        let _sb = SoundBank.parse(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e3
+}
+
+test "SoundBank synthetic v3 encrypted RAW decrypts and reports errors" {
+    let payload: Vec<u8> = Vec.new()
+    for i in 0u64..300u64 {
+        payload.push_byte(((i * 13u64 + 7u64) & 0xffu64).to_u8())
+    }
+    let short_payload: [u8; 16] = [
+        0x80u8, 0x90u8, 0xa0u8, 0xb0u8, 0xc0u8, 0xd0u8, 0xe0u8, 0xf0u8,
+        0x70u8, 0x60u8, 0x50u8, 0x40u8, 0x30u8, 0x20u8, 0x10u8, 0x00u8,
+    ]
+
+    let lumps: Vec<SynthLump> = Vec.new()
+    push_sfx_lump(mut lumps, 10i32, 120i32, 65536i32, 4096i32, 5i32, -1i32, [0x62u8, 0x6fu8, 0x6fu8, 0x6du8, 0u8])
+    push_sfx_lump(mut lumps, 11i32, 90i32, 65536i32, 0i32, 1i32, 4i32, [0x74u8, 0x69u8, 0x6eu8, 0x79u8, 0u8])
+    push_sfx_lump(mut lumps, 12i32, 80i32, 65536i32, 0i32, 1i32, -1i32, [0u8])
+    push_sfx_lump(mut lumps, 13i32, 80i32, 65536i32, 0i32, 1i32, -1i32, [0x6eu8, 0x6fu8, 0x70u8, 0x65u8, 0u8])
+    push_sfx_lump(mut lumps, 14i32, 80i32, 65536i32, 0i32, 1i32, -1i32, [0xffu8, 0xfeu8, 0u8])
+    push_raw_lump(mut lumps, [0x42u8, 0x4fu8, 0x4fu8, 0x4du8, 0u8, 0u8, 0u8, 0u8], 1i32, payload.view_of(), true)
+    push_raw_lump(mut lumps, [0x54u8, 0x49u8, 0x4eu8, 0x59u8, 0u8, 0u8, 0u8, 0u8], 2i32, short_payload, true)
+
+    let raw_rff = build_synth_sound_rff(0x0301i16, lumps)
+    let sb = SoundBank.parse(raw_rff.view_of())?
+    assert sb.lump_count() == 7u64
+
+    let pcm_len = sb.read_sfx_pcm_len(10i32)?
+    assert pcm_len == 300u64
+    let (hdr, pcm) = sb.read_sfx_pcm(10i32)?
+    assert hdr.rel_vol == 120i32
+    assert hdr.format == 5i32
+    assert snd_get_rate(hdr.format) == 22050u32
+    assert pcm.len() == 300u64
+    for i in 0u64..300u64 {
+        assert pcm[i] == payload[i]
+    }
+
+    let short_len = sb.read_sfx_pcm_len(11i32)?
+    assert short_len == 16u64
+    let (shdr, spcm) = sb.read_sfx_pcm(11i32)?
+    assert shdr.loop_start == 4i32
+    assert snd_get_rate(shdr.format) == 11025u32
+    assert spcm.len() == 16u64
+    for i in 0u64..16u64 {
+        assert spcm[i] == short_payload[i]
+    }
+
+    let missing_sfx = try {
+        let _r = sb.read_sfx_pcm(9999i32)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert missing_sfx
+
+    let empty_name = try {
+        let _l = sb.read_sfx_pcm_len(12i32)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert empty_name
+
+    let dangling_name = try {
+        let _r = sb.read_sfx_pcm(13i32)?
+        false
+    } catch {
+        FormatError.NotFound => true,
+        _ => ?,
+    }
+    assert dangling_name
+
+    let non_ascii = try {
+        let _r = sb.read_sfx_pcm(14i32)?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert non_ascii
+}
+
+test "real SOUNDS.RFF parses, decodes key SFX, and handles dangling refs" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 64u64 * 1024u64 * 1024u64
+        let raw = std.sys.Fs.read_regular_bounded("assets/SOUNDS.RFF", max_bytes)?
+        let sb = SoundBank.parse(raw.view_of())?
+        assert sb.lump_count() == 1747u64
+
+        let required_ids: [i32; 17] = [
+            410i32, 411i32, 412i32, 420i32, 422i32, 304i32, 305i32,
+            777i32, 778i32, 779i32, 780i32, 781i32, 782i32,
+            1001i32, 1002i32, 1100i32, 1101i32,
+        ]
+        for i in 0u64..17u64 {
+            let id = required_ids[i]
+            let expected_len = sb.read_sfx_pcm_len(id)?
+            assert expected_len > 0u64
+            let (hdr, pcm) = sb.read_sfx_pcm(id)?
+            assert pcm.len() == expected_len
+            let rate = snd_get_rate(hdr.format)
+            assert rate == 11025u32 || rate == 22050u32
+        }
+
+        let pod_hdr = sb.lookup_sfx(2202i32)?
+        assert pod_hdr.raw_name_len == 8u8
+        let expected_pod: [u8; 8] = [
+            0x70u8, 0x6fu8, 0x64u8, 0x73u8, 0x71u8, 0x75u8, 0x69u8, 0x73u8,
+        ]
+        for i in 0u64..8u64 {
+            assert pod_hdr.raw_name[i] == expected_pod[i]
+        }
+
+        let empty_hdr = sb.lookup_sfx(800i32)?
+        assert empty_hdr.raw_name_len == 0u8
+
+        let dangling_ids: [i32; 14] = [
+            23i32, 108i32, 109i32, 154i32, 204i32, 205i32, 264i32,
+            800i32, 801i32, 1301i32, 2202i32, 4023i32, 4024i32, 7009i32,
+        ]
+        for i in 0u64..14u64 {
+            let id = dangling_ids[i]
+            let len_not_found = try {
+                let _n = sb.read_sfx_pcm_len(id)?
+                false
+            } catch {
+                FormatError.NotFound => true,
+                _ => ?,
+            }
+            assert len_not_found
+
+            let pcm_not_found = try {
+                let _r = sb.read_sfx_pcm(id)?
+                false
+            } catch {
+                FormatError.NotFound => true,
+                _ => ?,
+            }
+            assert pcm_not_found
+        }
+    }
+}

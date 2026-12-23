@@ -1,0 +1,115 @@
+namespace formats
+
+/// Matches NBlood sound.cpp:54-77, guarding negative formats to the 11025 Hz default.
+pub fn snd_get_rate(format: i32) -> u32 {
+    if format < 0i32 || format >= 13i32 {
+        11025u32
+    } else if format <= 4i32 {
+        11025u32
+    } else if format <= 8i32 {
+        22050u32
+    } else {
+        44100u32
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SfxHeader {
+    pub rel_vol: i32,
+    pub pitch: i32,
+    pub pitch_range: i32,
+    pub format: i32,
+    pub loop_start: i32,
+    pub raw_name: [u8; 8],
+    pub raw_name_len: u8,
+}
+
+pub fn SfxHeader.parse(data: [u8]) -> SfxHeader fails { FormatError } {
+    if data.len() < 20u64 {
+        fail .Truncated
+    }
+
+    let r = std.bytes.Reader.new(data[0u64..20u64])
+    let rel_vol = r.i32_le() ?? fail .Truncated
+    let pitch = r.i32_le() ?? fail .Truncated
+    let pitch_range = r.i32_le() ?? fail .Truncated
+    let format = r.i32_le() ?? fail .Truncated
+    let loop_start = r.i32_le() ?? fail .Truncated
+
+    // Retail SFX 2202 has a 9-char rawName ("podsquish\0"); RFF names are capped at 8 bytes.
+    let raw_name: [u8; 8] = [0u8; 8]
+    let rem = data.len() - 20u64
+    let max_len = if rem < 8u64 { rem } else { 8u64 }
+    let raw_name_len = loop (i: u64 = 0u64) {
+        if i >= max_len {
+            break i
+        }
+        let b = data[20u64 + i]
+        if b == 0u8 {
+            break i
+        }
+        raw_name[i] = b
+        continue(i + 1u64)
+    }
+
+    SfxHeader {
+        rel_vol: rel_vol,
+        pitch: pitch,
+        pitch_range: pitch_range,
+        format: format,
+        loop_start: loop_start,
+        raw_name: raw_name,
+        raw_name_len: raw_name_len.to_u8(),
+    }
+}
+
+pub struct SoundBank {
+    rff: Rff,
+}
+
+pub fn SoundBank.parse(data: [u8]) -> SoundBank fails { FormatError } {
+    let rff = Rff.parse(data)?
+    SoundBank { rff: move rff }
+}
+
+pub fn SoundBank.lump_count(sb: SoundBank) -> u64 {
+    sb.rff.lump_count()
+}
+
+pub fn SoundBank.lookup_sfx(sb: SoundBank, sfx_id: i32) -> SfxHeader fails { FormatError } {
+    let raw = sb.rff.read_by_id(sfx_id, "SFX")?
+    SfxHeader.parse(raw.view_of())?
+}
+
+pub fn SoundBank.read_sfx_pcm_len(sb: SoundBank, sfx_id: i32) -> u64 fails { FormatError } {
+    let hdr = sb.lookup_sfx(sfx_id)?
+    if hdr.raw_name_len == 0u8 {
+        fail .NotFound
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(hdr.raw_name[0u64..hdr.raw_name_len.to_u64()])
+    let name = buf.to_str_ascii() catch {
+        std.Malformed { .. } => fail .Corrupt,
+    }
+    let .Some(idx) = sb.rff.lookup_name(name, "RAW") else {
+        fail .NotFound
+    }
+    let .Some(entry) = sb.rff.entry(idx) else {
+        fail .NotFound
+    }
+    entry.size.to_u64()
+}
+
+pub fn SoundBank.read_sfx_pcm(sb: SoundBank, sfx_id: i32) -> (SfxHeader, Vec<u8>) fails { FormatError } {
+    let hdr = sb.lookup_sfx(sfx_id)?
+    if hdr.raw_name_len == 0u8 {
+        fail .NotFound
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(hdr.raw_name[0u64..hdr.raw_name_len.to_u64()])
+    let name = buf.to_str_ascii() catch {
+        std.Malformed { .. } => fail .Corrupt,
+    }
+    let pcm = sb.rff.read_by_name(name, "RAW")?
+    (hdr, move pcm)
+}
