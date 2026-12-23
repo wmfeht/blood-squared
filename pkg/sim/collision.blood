@@ -120,12 +120,20 @@ pub fn update_sector(geo: formats.BloodMap, x: i32, y: i32, z: i32, hint_sect: S
         queue.push(hi)
         let head: u64 = 0u64
         let popped: u32 = 0u32
+        let has_xy_fallback = false
+        let xy_fallback: u64 = 0u64
         while head < queue.len() && popped < 255u32 {
             let s = queue[head]
             head = head + 1u64
             popped = popped + 1u32
-            if s != hi && inside(geo, x, y, s) {
-                return SectorId { raw: s.to_u16() }
+            if s != hi {
+                if inside_with_z(geo, x, y, z, s) {
+                    return SectorId { raw: s.to_u16() }
+                }
+                if !has_xy_fallback && inside(geo, x, y, s) {
+                    has_xy_fallback = true
+                    xy_fallback = s
+                }
             }
             let sc = geo.sectors[s]
             if sc.wall_ptr >= 0i16 && sc.wall_num > 0i16 {
@@ -144,6 +152,14 @@ pub fn update_sector(geo: formats.BloodMap, x: i32, y: i32, z: i32, hint_sect: S
                     }
                 }
             }
+        }
+        for si in 0u64..ns {
+            if inside_with_z(geo, x, y, z, si) {
+                return SectorId { raw: si.to_u16() }
+            }
+        }
+        if has_xy_fallback {
+            return SectorId { raw: xy_fallback.to_u16() }
         }
     }
 

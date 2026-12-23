@@ -244,3 +244,58 @@ test "thrown impact TNT does not self-collide on tick 1 and explodes on floor/wa
     }
     assert hit_explode
 }
+
+test "E1M1 raycast_world and cansee_geom block walls, closed door, ROR floors, and grazing corners" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map_skill(move loaded.0, 4u8, GAME_SINGLE_PLAYER)
+
+        // Cultist spr=540 in sec=65 (ROR lower) cannot see sec=59 / sec=22 / sec=23 through ROR floor/walls.
+        let c540x = w.actors.pos_x[540]
+        let c540y = w.actors.pos_y[540]
+        let c540z = w.actors.pos_z[540] - dude_eye_above(w, 540u64)
+        let c540s = w.actors.sect[540]
+        assert !cansee_geom(w, c540x, c540y, c540z, c540s, 7552i32, 38016i32, -22528i32, SectorId { raw: 59u16 })
+        assert !cansee_geom(w, c540x, c540y, c540z, c540s, 7296i32, 38272i32, -30720i32, SectorId { raw: 22u16 })
+
+        // Cultist spr=544 in sec=145 cannot see sec=59 through ROR/walls.
+        let c544x = w.actors.pos_x[544]
+        let c544y = w.actors.pos_y[544]
+        let c544z = w.actors.pos_z[544] - dude_eye_above(w, 544u64)
+        let c544s = w.actors.sect[544]
+        assert !cansee_geom(w, c544x, c544y, c544z, c544s, 16512i32, 38016i32, -22528i32, SectorId { raw: 59u16 })
+
+        // Cultist spr=398 in sec=58 cannot see sec=59 through solid wall, but can see open hall sec=120.
+        let c398x = w.actors.pos_x[398]
+        let c398y = w.actors.pos_y[398]
+        let c398z = w.actors.pos_z[398] - dude_eye_above(w, 398u64)
+        let c398s = w.actors.sect[398]
+        assert !cansee_geom(w, c398x, c398y, c398z, c398s, 11904i32, 34432i32, -22528i32, SectorId { raw: 59u16 })
+        assert cansee_geom(w, c398x, c398y, c398z, c398s, 3500i32, 30000i32, -22528i32, SectorId { raw: 120u16 })
+
+        // Cultist spr=400 in sec=122 cannot see sec=66 or corner-grazed sec=58 (4480, 26240) around pillar.
+        let c400x = w.actors.pos_x[400]
+        let c400y = w.actors.pos_y[400]
+        let c400z = w.actors.pos_z[400] - dude_eye_above(w, 400u64)
+        let c400s = w.actors.sect[400]
+        assert !cansee_geom(w, c400x, c400y, c400z, c400s, 21120i32, 32640i32, -22528i32, SectorId { raw: 66u16 })
+        let d1x = (4480i32 - c400x).to_f64()
+        let d1y = (26240i32 - c400y).to_f64()
+        let l1 = std.f64.sqrt(d1x * d1x + d1y * d1y)
+        let r1 = raycast_world(w, c400x, c400y, c400z, c400s, d1x / l1, d1y / l1, 0.0f64, l1, SPRITE_NONE, false)
+        assert r1.hit_type == HIT_WALL
+
+        // Cultist spr=402 in sec=82 corner-grazing ray to sec=87 (7040, 32512) hits a wall, while open sec=85 is visible.
+        let c402x = w.actors.pos_x[402]
+        let c402y = w.actors.pos_y[402]
+        let c402z = w.actors.pos_z[402] - dude_eye_above(w, 402u64)
+        let c402s = w.actors.sect[402]
+        let d2x = (7040i32 - c402x).to_f64()
+        let d2y = (32512i32 - c402y).to_f64()
+        let l2 = std.f64.sqrt(d2x * d2x + d2y * d2y)
+        let r2 = raycast_world(w, c402x, c402y, c402z, c402s, d2x / l2, d2y / l2, 0.0f64, l2, SPRITE_NONE, false)
+        assert r2.hit_type == HIT_WALL
+        assert !cansee_geom(w, c402x, c402y, c402z, c402s, 7040i32, 32512i32, -22528i32, SectorId { raw: 87u16 })
+        assert cansee_geom(w, c402x, c402y, c402z, c402s, 9500i32, 32000i32, -22528i32, SectorId { raw: 85u16 })
+    }
+}
