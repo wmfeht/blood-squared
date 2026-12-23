@@ -60,12 +60,8 @@ Already present on this machine:
 - Path: `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (symlinked at `assets`, gitignored)
 - Contains uppercase v1.21 *One Unit Whole Blood* dataset: `BLOOD.RFF`, `SOUNDS.RFF`, `GUI.RFF`, `TILES000.ART`–`TILES017.ART`, `BLOOD.INI`, `SURFACE.DAT`, `TABLES.DAT`, `VOXEL.DAT`, `BLOOD000.DEM`–`BLOOD003.DEM`, and `blood02.ogg`–`blood09.ogg`
 
-Needed once this plan is approved:
-- Install `anomalyco/blood` via its official installer:
-  ```sh
-  curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
-  export PATH="$HOME/.blood/bin:$PATH"
-  ```
+Installed toolchain:
+- `anomalyco/blood` installed in `~/.blood/bin` (add `export PATH="$HOME/.blood/bin:$PATH"` in shells)
 - Note: if targeting CPUs older than Haswell/Zen (or disabling SIMD128 for debugging), Blood supports `BLOOD_CPU=generic` / `BLOOD_CPU=-mno-simd128`.
 
 ---
@@ -102,16 +98,18 @@ Mirror `anomalyco/blood`'s freestanding `bench/wasm` and `pkg/ui/web` patterns:
   ```
 - Zero host imports; `--export-memory` is enabled automatically by `--emit cdylib`.
 - JS transfers dropped/cached asset bytes into WASM linear memory using the runtime-exported `blood_alloc(n, 16) >>> 0` (returning `0` on failure) and `blood_free(ptr, n)`.
-- Exported `b2_*` entry points (using explicit `ptr, len` pairs; no slice return types):
-  - `b2_init(width: u32, height: u32) -> i32` — initializes engine state & RGBA32 framebuffer
-  - `b2_load_rff(data: [u8]) -> i32` — parses `BLOOD.RFF` and loads `BLOOD.PAL`
-  - `b2_load_art(data: [u8]) -> i32` — registers a `TILES*.ART` chunk into tile table
-  - `b2_load_map(name: [u8]) -> i32` — extracts & parses a `.MAP` lump from the loaded RFF (or add `b2_load_map_bytes` for standalone `.MAP` files)
-  - `b2_tile_count() -> u32` — returns loaded tile count for the tile browser UI
-  - `b2_render_tile(tile_idx: u32, scale: u32) -> i32` — renders a single tile centered on the framebuffer
-  - `b2_render_map2d(cam_x: i32, cam_y: i32, zoom: i32) -> i32` — renders E1M1 top-down walls/sectors/player start
-  - `b2_fb_ptr() -> u32` / `b2_fb_len() -> u32` — framebuffer base offset & byte length in linear memory
-- JS builds a `Uint8ClampedArray(memory.buffer, ptr, len)` view for `ImageData` and **rebuilds views whenever `memory.buffer` changes** (after `memory.grow`).
+- JS allocates a `640 * 480 * 4` (`1,228,800` byte) framebuffer buffer once via `blood_alloc(bytes, 16) >>> 0`, passes `(fbPtr, fbBytes)` as `mut fb_out: [u8]`, and constructs `new Uint8ClampedArray(e.memory.buffer, fbPtr, fbBytes)` immediately before `ctx.putImageData` (so `memory.grow` never leaves a stale detached view).
+- Exported `b2_*` entry points (handle + caller-allocated slice pattern; no slice return types):
+  - `b2_open(width: u32, height: u32) -> u64` — initializes session state and returns a non-zero opaque handle (`0` on failure)
+  - `b2_close(handle: u64)` — frees session state associated with `handle`
+  - `b2_load_rff(handle: u64, data: [u8]) -> i32` — parses `BLOOD.RFF` and extracts `BLOOD.PAL` palette; returns lump count `>= 0` or negative error code
+  - `b2_load_art(handle: u64, data: [u8]) -> i32` — registers tiles from a `TILES*.ART` buffer; returns tiles loaded `>= 0` or negative error code
+  - `b2_load_map(handle: u64, name: [u8]) -> i32` — extracts & parses a `.MAP` lump by name (e.g. `"E1M1"`) from the loaded RFF; returns sector count `>= 0` or negative error code
+  - `b2_tile_count(handle: u64) -> u32` — returns highest tile index + 1 (total tile table span)
+  - `b2_tile_dims(handle: u64, tile_idx: u32) -> u32` — packs `(width << 16) | height`, or `0` if empty/missing
+  - `b2_map_stats(handle: u64, mut out: [i32]) -> i32` — writes 7 `i32` values `[num_sectors, num_walls, num_sprites, start_x, start_y, start_z, start_ang]`; returns `7` on success or negative error code
+  - `b2_render_tile(handle: u64, tile_idx: u32, scale: u32, mut fb_out: [u8]) -> i32` — renders a single tile centered on the `width * height * 4` RGBA buffer `fb_out`
+  - `b2_render_map2d(handle: u64, cam_x: i32, cam_y: i32, zoom_q8: i32, mut fb_out: [u8]) -> i32` — renders top-down walls/sectors/player start directly into `fb_out`
 - Call `__wasm_call_ctors()` once on instantiation if exported.
 - Note: Blood sees `u32` values as signed JS numbers (`x >>> 0`) and `u64` as `BigInt`.
 
@@ -214,5 +212,5 @@ All offsets/integers are **little-endian**.
 
 1. ~~**Path to Blood 1.21 assets:**~~ **Resolved** — symlinked `assets` to `/home/wmfeht/.local/share/Steam/steamapps/common/Blood/DOS/C/BLOOD` (gitignored).
 2. ~~**Target version:**~~ **Resolved** — Blood v1.21 *One Unit Whole Blood* uppercase dataset (`BLOOD.RFF`, `TILES000.ART`–`TILES017.ART`, `E1M1.MAP`).
-3. **Toolchain install:** Confirm you're okay running `anomalyco/blood`'s installer script into `~/.blood/bin`.
-4. **Framebuffer resolution:** Start at authentic `320×200` (faster blit & software 3D later) or crisp `640×400` (both CSS-scaled with `image-rendering: pixelated`)?
+3. ~~**Toolchain install:**~~ **Resolved** — `anomalyco/blood` installed in `~/.blood/bin`.
+4. ~~**Framebuffer resolution:**~~ **Resolved** — crisp `640×480` (CSS-scaled with `image-rendering: pixelated`).
