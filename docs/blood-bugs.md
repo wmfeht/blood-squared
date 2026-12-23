@@ -51,20 +51,26 @@ Running log of confirmed compiler, ownership-checker, stdlib, or toolchain bugs 
 - **Workaround:** Use the layer name `provide { std.sys.SystemFs } { ... }` instead of the service name `std.sys.Fs`.
 - **Status:** logged (not yet filed)
 
-### BUG-002: `i32 << u32` evaluates to `u32` instead of preserving LHS type `i32`
+### BUG-002: Shift operator `lhs << rhs` / `>>` adopts RHS type instead of preserving LHS type
 - **Component:** compiler / typecheck
 - **Severity:** bug
-- **Found in:** `feat/formats` (`pkg/formats/bitreader.blood:84`)
+- **Found in:** `feat/formats` (`pkg/formats/bitreader.blood:84`, `pkg/formats/map_tests.blood:101`)
 - **Command:** `blood check pkg/formats/`
 - **Minimal repro:**
   ```blood
   fn sign_extend(s: i32, shift: u32) -> i32 {
-      (s << shift) >> shift
+      (s << shift) >> shift  // yields u32!
+  }
+  fn bit_mask(bit_idx: u32) -> u8 {
+      1u8 << bit_idx        // yields u32!
   }
   ```
-- **Expected:** Shifting a signed `i32` left by a `u32` shift count preserves `i32` (or clearly documents/rejects mixed-signedness shift operands).
-- **Actual:** `[check] rejected type_mismatch: expected i32, found u32` at `(s << shift) >> shift`.
-- **Workaround:** Compute two's-complement sign extension in `u32` under `@overflow(wrap)`: `((masked ^ sign_bit) - sign_bit).to_i32()`.
+- **Expected:** Bitwise shift preserves the LHS operand's type (`i32` / `u8`).
+- **Actual:**
+  - `i32 << u32`: `[check] rejected type_mismatch: expected i32, found u32`
+  - `u8 << u32`: `[check] rejected type_mismatch: expected u8, found u32`
+  The shift expression appears to adopt the RHS type (or coerce LHS to RHS).
+- **Workaround:** Cast the shift count to match LHS (`1u8 << bit_idx.to_u8()`), or for sign extension compute `((masked ^ sign_bit) - sign_bit).to_i32()` in `u32` under `@overflow(wrap)`.
 - **Status:** logged (not yet filed)
 
 ### BUG-003: `mut` slice range indexing (`v.view_of_mut()[a..b]`) produces immutable borrow / `invalid_inout_argument`
