@@ -292,12 +292,12 @@ Verified against `NBlood/source/blood/src/qav.h` & `qav.cpp`, and validated acro
   - `+4..12`: `SOUNDINFO` (`8` B): `sound: i32`, `priority: u8`, `snd_flags: u8`, `snd_range: u8`, `reserved: u8`
   - `+12..204`: `TILE_FRAME[8]` (`8 × 24 = 192` B):
     - `picnum: i32`, `x: i32`, `y: i32`, `z: i32` (Q16 scale, `65536 = 1.0`), `stat: i32`, `shade: i8`, `palnum: u8`, `angle: u16` (Build angle `0..2047`)
-- **Constants (`qav.h`):**
+- **Constants (`qav.h:27-28`, `build.h:235-248`):**
   - `QAV_ORIENT_LEFT: i32 = 16384`
   - `QAV_ORIENT_Q16: i32 = 32768`
-  - `QAV_STAT_TRANS1: i32 = 0x1` (33%/67% translucent), `QAV_STAT_XFLIP: i32 = 0x4`, `QAV_STAT_TRANS2: i32 = 0x20`, `QAV_STAT_ROT180_XFLIP: i32 = 0x100`
+  - `QAV_STAT_TRANS1: i32 = 0x1` (`RS_TRANS1`, enables blending), `QAV_STAT_YFLIP: i32 = 0x4` (**`RS_YFLIP` — NOT `xflip`!**), `QAV_STAT_TRANS2: i32 = 0x20` (`RS_TRANS2`, selects `def[1]` = `2/3` when combined with `0x1`), `QAV_STAT_TRANS_MASK: i32 = 0x21` (`RS_TRANS1 | RS_TRANS2`), `QAV_STAT_ROT180_XFLIP: i32 = 0x100` (adds `1024` to angle and toggles `RS_YFLIP (0x4)` — rotating `180°` + flipping Y produces an X-flip!).
 - **Verified `TILE_FRAME.stat` histogram across ALL `134` retail `QAV` lumps:**
-  `0x0` (`9,967`), `0x1` (`97`), `0x4` (`71`), `0x5` (`2`), `0x21` (`2,119`), `0x25` (`19`), `0x100` (`1,175`), `0x101` (`23`), `0x104` (`11`), `0x121` (`218`), `0x125` (`11`).
+  `0x0` (`9,967`), `0x1` (`97`), `0x4` (`71`), `0x5` (`2`), `0x21` (`2,119`), `0x25` (`19`), `0x100` (`1,175`), `0x101` (`23`), `0x104` (`11`), `0x121` (`218`), `0x125` (`11`). (`0x20` alone occurs **`0`** times.)
 
 #### Verified Retail `BLOOD.RFF` QAV Table for Phase 2 Weapons
 
@@ -432,7 +432,7 @@ All `12` sectors start with `state=0`, `restState=0`, `key=0`, `locked=0`, `crus
   - Pushable in-world switches (`push=1`): `spr=163` (`tx=112`), `spr=275/276` (`tx=123`), `spr=277/278` (`tx=124`), `spr=537` (`tx=4` exit).
   - Shootable in-world switches (`vec=1, imp=1`, `t1=1`): `spr=132` (`tx=114`), `spr=279` (`tx=144`), `spr=280` (`tx=129`), `spr=281` (`tx=127`), `spr=282` (`tx=130`), `spr=283` (`tx=131`), `spr=503` (`tx=128`), `spr=505` (`tx=147`).
   - Invisible logic relays (`pic=0`, `sec=31`/`153`): `spr=51` (`rx=7 → tx=102`), `spr=54` (`rx=7 → tx=104`), `spr=214` (`rx=120 → tx=119`), `spr=320..322` (combo `22`), `spr=363..371`, `spr=539` (`rx=8 → tx=122`), `spr=541/542` (`rx=105 → tx=166 → tx=169`).
-  - **All** `20` (Toggle), `21` (OneWay), and `22` (Combo, checking `data2` bit slot vs `data3` target mask) should work uniformly via `trTriggerSprite` / `OperateSprite`.
+  - **All** `20` (Toggle), `21` (OneWay), and `22` (Combo modulo counter dial, `triggers.cpp:475-499`) work via `trTriggerSprite` / `OperateSprite`.
 
 ---
 
@@ -495,11 +495,11 @@ pub struct ActorStore {
 }
 
 pub struct SectorMotion {
-    pub base_wall_x: Vec<i32>,     // snapshot at map load (prevents Slide/Rotate drift!)
+    pub base_wall_x: Vec<i32>,     // snapshot AFTER trInit() -65536 pre-shift (triggers.cpp:2222-2251!)
     pub base_wall_y: Vec<i32>,
     pub base_ceil_z: Vec<i32>,
     pub base_floor_z: Vec<i32>,
-    pub base_sprite_x: Vec<i32>,   // indexed by initial map sprite index
+    pub base_sprite_x: Vec<i32>,   // snapshot AFTER trInit() -65536 pre-shift
     pub base_sprite_y: Vec<i32>,
     pub base_sprite_z: Vec<i32>,
     pub vertex_groups: Vec<Vec<u16>>, // coincident (x, y) wall indices for safe DragPoint moves
@@ -563,6 +563,12 @@ pub struct World {
 
 - `ActorStore.is_live(id: SpriteId) -> bool`: returns `id.gen != 0u16 && id.index.to_u64() < alive.len() && alive[i] && gen[i] == id.gen`.
 - On despawn: `alive[i] = false`, `gen[i] = next_gen(gen[i])` (`@overflow(wrap)`: `g + 1u16`, skipping `0u16` → `1u16`), push `i` to `free_list`.
+- **`trInit()` `-65536` pre-shift (CRITICAL, `triggers.cpp:2205-2258`):** When initializing `SectorMotion` on `b2_sim_reset`, **before** capturing `base_wall_x/y` and `base_sprite_x/y/z`, set `xsec.busy = xsec.state << 16` and for **every** `614`/`616`/`617` sector (both `state == 0` and `state == 1`!):
+  1. Call `TranslateSector(i, 0, -65536, ...)` using its marker(s) (`m0` & `m1` for `614`/`616`; `m0` only for `617`; `bAllWalls = (type == 616 || type == 617)`).
+  2. Snapshot `base_wall_x/y` and `base_sprite_x/y/z` for that sector's walls/sprites (capturing the true `busy = 0` "off" geometry even for `sec=26, 70, 87` which start authored at `state = 1`!).
+  3. Reapply `TranslateSector(i, 0, xsec.busy, ...)` to restore `state = 1` sectors to their authored positions.
+  4. Fall through to **`ZTranslateSector(i, xsec, xsec.busy, 1)`** (also run for `600`/`602`, line `2250`).
+  *(Guard `marker1 == 65535` on `617` since `617` ignores `marker1`; skipping step 1 shifts `sec=26, 70, 87` by double their authored travel on the very first toggle!)*
 
 ### 4.2 Three Critical Integration Seams (`World` ↔ `Scene` ↔ `Session`)
 
@@ -587,14 +593,15 @@ In Phase 1, `Scene.build_sprites` iterates `map.sprites`. In Phase 2, **flares, 
   ) -> SpriteCounts
   ```
   - `World.export_render_sprites(mut out: Vec<formats.Sprite>)` copies only live, visible, non-player actors (skipping `player.sprite_id` so the player never clips their own camera!) into a reusable `render_sprites_scratch: Vec<formats.Sprite>` buffer on `Session` (`~559` × `44` B ≈ `24 KB`, zero heap alloc per frame!).
+  - **CRITICAL:** In Play mode (`Session.world` is `.Some(w)`), `b2_scene_build_sprites` **must pass `w.geo` (NOT stale `Session.map`!)** as the `map` argument so sector `visibility` and moved geometry match the live simulation!
   - **Bonus:** Zero circular dependency (`pkg/sim` depends on `pkg/formats` and `pkg/scene`; `pkg/scene` never imports `pkg/sim`).
 
-#### Seam #3 — `Scene.rebuild_dirty` Resize & `B2_ERR_OVERFLOW (-10)` Handshake
-Inspecting `pkg/scene/scene.blood:260-367` revealed an exact Phase 2 trap:
-- When a closed door opens from flush (`cz == ncz` → `0` upper-wall verts to `6` verts) or finishes opening flush (`6` → `0`), `overwrite_span` returns `false`, triggering **`needs_full = true`**.
-- `rebuild_dirty` calls `rebuild_all_geometry(...)` — **which also mutates `sc.draw_ranges`, `sc.ror_links`, and total vertex counts** — and clears/repopulates `sc.dirty_ranges` with `(pass, 0, pass.len())`.
+#### Seam #3 — `Scene.rebuild_dirty` Resize, `ror_pairs` Refresh & `B2_ERR_OVERFLOW (-10)` Handshake
+Inspecting `pkg/scene/scene.blood:260-367` revealed two exact Phase 2 traps:
+1. **Flush door vertex-count changes:** When a closed door opens from flush (`cz == ncz` → `0` upper-wall verts to `6` verts) or finishes opening flush (`6` → `0`), `overwrite_span` returns `false`, triggering **`needs_full = true`**. `rebuild_dirty` calls `rebuild_all_geometry(...)` — **which also mutates `sc.draw_ranges`, `sc.ror_links`, and total vertex counts** — and clears/repopulates `sc.dirty_ranges` with `(pass, 0, pass.len())`.
+2. **Dynamic `ror_pairs` (`offset_gl`, `clip_y`) updates:** In `E1M1`, Pair `data1 = 10` (`sec=28` / `sec=30`) is **both an ROR pair and a moving `614` sector**! Whenever a dirty sector is an `UpStack` or `LowStack` sector (`sc.is_up_stack_sec[si] || sc.is_low_stack_sec[si]`), `Scene.rebuild_dirty` must recompute that pair's snapped `up.snap_z` / `low.snap_z` from the live marker sectors' `floor_z`/`ceil_z`, update `sc.ror_pairs` (`offset_gl`, `up_clip_y`, `low_clip_y`), regenerate `sc.ror_links`, and set `sc.full_rebuild_pending = true` so JS refreshes `rorLinks`!
 - **Two-part fix (Wave 2b/2c):**
-  1. In `pkg/scene/scene.blood`, track `pub full_rebuild_pending: bool` on `Scene` (set when `needs_full == true`, cleared when `take_dirty_ranges` drains). Also check `sc.dirty_ranges.len() > cap_triples` in `b2_scene_dirty_ranges` — **if `full_rebuild_pending` is true OR `dirty_ranges` overflows `out.len() / 3`, return `B2_ERR_OVERFLOW (-10)`** (and clear `full_rebuild_pending` + `dirty_ranges`).
+  1. In `pkg/scene/scene.blood`, track `pub full_rebuild_pending: bool` on `Scene` (set when `needs_full == true` OR any `ror_pair` endpoint moved, cleared when `take_dirty_ranges` drains). Also check `sc.dirty_ranges.len() > cap_triples` in `b2_scene_dirty_ranges` — **if `full_rebuild_pending` is true OR `dirty_ranges` overflows `out.len() / 3`, return `B2_ERR_OVERFLOW (-10)`** (and clear `full_rebuild_pending` + `dirty_ranges`).
   2. In `web/gl_renderer.js` (`syncDirtyScene(wasm)`):
      - Call `wasm.sceneDirtyRanges()` once per frame after `simTick`.
      - If `{ overflow: true }` → call `reuploadSceneGeometry(wasm)` (fetches fresh `sceneStats()`, `sceneDrawRanges()`, `rorLinks()`, and calls `gl.bufferData` on all 4 pass VBOs — **no** `b2_scene_build()` call needed because `Scene` is already rebuilt!).
@@ -691,9 +698,12 @@ pub enum WorldCmd {
    - Blocking walls: 1-sided (`next_sector < 0`), `CSTAT_WALL_BLOCK (1)` on 2-sided walls, or portal where neighbor `floor_z - step_up_z > z_feet` or `neighbor floor_z - neighbor ceil_z < headroom_z` or `ceil_z` blocks step.
    - Blocking sprites: live actors with `CSTAT_SPRITE_BLOCK (1)` (cylinder radius = `clipdist << 2`, Z extents overlap `[z_top, z_bot]`).
    - Segment-vs-circle pushback with **normal projection sliding** and **corner-snag prevention** (when two blocking walls meet at an acute corner and pushback alternates, clamp displacement to zero rather than oscillating or tunneling).
-5. **`pushmove` & Crush (`player.cpp:1980-1999`):**
-   - Called after `step_sector_motions` whenever the player's sector (or a neighbor) moved.
-   - Attempts to push the player out of intersecting walls/sprites; if squeezed between ceiling and floor (`floor_z - ceil_z < min_height`) or push fails (`-1` / invalid sector): emit **`DamagePlayer { dmg: crush_dmg, dmg_type: 0 /* kDamageFall */ }`** where `crush_dmg = (if xsec.data > 0 { xsec.data } else { 500 }) << 4` (**`8,000` raw HP = `500` HP** per `player.cpp:1989` & `triggers.cpp:1286-1289`, clamped cleanly to `player.hp`).
+5. **Two Separate Crush Paths — `pushmove` vs `VDoorBusy`:**
+   - **Path A — `pushmove` squeeze (`player.cpp:1988-1995`, `actor.cpp:4470-4484`):** Called after `step_sector_motions` whenever the player's sector (or a neighbor) moved. Attempts to push the actor out of intersecting walls/sprites. If `pushmove` returns `-1` or leaves `sect == -1`, apply unconditional `kDamageFall (0)` crush damage: **`500 << 4` (`8,000` raw HP)** for player (`player.cpp:1989, 1995`), **`1000 << 4` (`16,000` raw HP)** for dudes/things (`actor.cpp:4474, 4481`) — clamped cleanly to `hp`.
+   - **Path B — `VDoorBusy` moving-plane crush (`triggers.cpp:1270-1338`):** Checked inside `VDoorBusy` when `busy` moves to close (`onCeilZ > offCeilZ` / `onFloorZ < offFloorZ`, or reverse) onto the highest sprite in `sec`:
+     - If `xsec.crush` is set and `sprite.hp > 0`: deal `kDamageFall` **`(xsec.data == 0 ? 500 : xsec.data) << 4`**.
+     - If `xsec.interruptable` is set (or `xsec.crush && hp > 0`): **reverse/bounce `busy`** by `±(delta / 2) * 4` clamped to `[0, 65536]`! (If `xsec.interruptable && xsec.crush && hp <= 0`, return status `2` to flip busy velocity.)
+     - Note: in `actor.cpp:5000-5001`, missile movement temporarily sets `clipmoveboxtracenum = 1` (single hit, no wall sliding!) and restores `clipmoveboxtracenum = 3` immediately afterward — mirror this in `pkg/sim` by passing `max_iters = 1` for projectiles vs `3` for actors/player.
 
 ### 6.2 Exact `30 Hz` Player `POSTURE` Physics (`player.cpp:129-145`, `actor.cpp:4306-4310`)
 
@@ -712,10 +722,12 @@ Verified from `NBlood/source/blood/src/player.h:90-106` and `player.cpp:129-137`
 
 Per-tick (`30 Hz`) integration:
 - **Horizontal velocity:** Apply forward/strafe input rotated by `ang` (`run` doubles input accel). Apply Blood-style exponential ground damping (`vx -= vx >> 3` ≈ `0.875/tick` when grounded, softer in air/water). Move via `clip_move` with `step_up_z = 4096` (`16 << 8`) and `headroom_z = (posture == 2 ? 0x2000 : 0x3800)` (player bounding height tuned cleanly against E1M1 doorways).
-- **Vertical velocity & gravity (`actor.cpp:4308-4309`):**
-  - If `feet_z < floor_z` (airborne): `feet_z += 455; vz += 58254; feet_z += vz >> 8`.
-  - Clamp `feet_z` to `[ceil_z + player_height, floor_z]`; landing zeroes `vz` and sets `on_ground = true`.
-  - Jump input when `on_ground`: `vz = posture.normalJumpZ`, `on_ground = false`.
+- **Vertical velocity & gravity (exact `actor.cpp:4592-4632` order!):**
+  1. If `vz != 0`: apply **`feet_z += vz >> 8` BEFORE calling `get_z_range`** (and add **`+16`** to query radius `wd` for the player per `actor.cpp:4592-4593`!).
+  2. Call `get_z_range(geo, x, y, feet_z, sect, wd)` and compute sprite extents `[top, bottom]`.
+  3. If airborne (`bottom < floor_z`, non-underwater): apply **`feet_z += 455; vz += 58254`** (`((58254 * 4) / 2) >> 8 == 455`, exact match to `actor.cpp:4629-4630`!).
+  4. Clamp `feet_z` to `[ceil_z + player_height, floor_z]`; landing zeroes `vz` and sets `on_ground = true`.
+  5. Jump input when `on_ground`: `vz = posture.normalJumpZ`, `on_ground = false`.
 - **View bob / pitch / death / restart:**
   - `bob_phase` advances by `pace[run]` scaled by speed; small sine vertical bob applied to eye Z and weapon `(x, y)` sway.
   - Pitch clamped to `±80°` (Build slope units converted to radians for `HudSnapshot.pitch_rad`).
@@ -760,8 +772,9 @@ Exact `check_link(world, mut x, mut y, mut z, mut sect) -> bool` rule (run after
   - `locked`: ignore all commands except `kCmdUnlock` and `kCmdToggleLock`.
   - `trigger_once` & `is_triggered`: ignore subsequent triggers after firing once.
   - `interruptable`: reverse `busy` velocity mid-flight when re-triggered.
-  - `wait_time_a` / `wait_time_b`: schedule auto-return delayed event `(wait_time * 3)` ticks (`wait_time` is in tenths of a second → `0.1 s × 30 Hz = 3 ticks`!).
-  - `rest_state`: target state (`0` or `1`) on auto-return.
+  - `wait_time_a` / `wait_time_b` & **distinct auto-return rules (`triggers.cpp:98-99, 119-120, 142-161`):**
+    - **`XSector` (`SetSectorState`, lines `142-161`):** Does **NOT** use `rest_state`! On transition to `state = 1`: if `stop_on` is set, clear `stop_on` & `stop_off`; else if `re_trigger_a` is set, post `kCmdOff` delayed by `(wait_time_a * 3)` ticks (`(wait_time_a * 120) / 10` @ `120 Hz`). On transition to `state = 0`: if `stop_off` is set, clear `stop_on` & `stop_off`; else if `re_trigger_b` is set, post `kCmdOn` delayed by `(wait_time_b * 3)` ticks.
+    - **`XWall` / `XSprite` (`SetWallState` / `SetSpriteState`, lines `98-99, 119-120`):** Uses **`rest_state`**: if `rest_state != nState && wait_time > 0`, post `(rest_state != 0 ? kCmdOn : kCmdOff)` delayed by `(wait_time * 3)` ticks.
   - `busy_time_a` / `busy_time_b`: `delta_busy = 65536 / max(busy_time * 12, 1)` per `120 Hz` tic; advance by **`delta_busy * 4`** per `30 Hz` sim tick (matches `trProcessBusy`, `triggers.cpp:2099`).
 
 ### 7.2 `GetWaveValue` (`triggers.cpp:69-83`)
@@ -776,19 +789,19 @@ Using fixed-point/float trig matching NBlood (`phase` in `0..65536`):
 
 | Type | NBlood Name | Motion Formula (`t = GetWaveValue(busy, wave) / 65536.0`) | Dirty Marking & Special Rules |
 |---:|---|---|---|
-| `600` | `kSectorZMotion` | `ceil_z = off_ceil_z + mulscale16(on_ceil_z - off_ceil_z, w)` (if delta != 0); same for `floor_z`. | Mark `sec` + all `next_sector` portal neighbors dirty. Push/crush actors via `pushmove`. |
+| `600` | `kSectorZMotion` | **`VDoorBusy` (`triggers.cpp:1258-1355`):** `ceil_z = off_ceil_z + mulscale16(on_ceil_z - off_ceil_z, w)` (if delta != 0); same for `floor_z`. | Mark `sec` + all `next_sector` portal neighbors dirty. Run `VDoorBusy` moving-plane crush/bounce (§6.1 Path B) and post-motion `pushmove` squeeze (§6.1 Path A). |
 | `602` | `kSectorZMotionSprite` | For sprites inside `sec`: if `cstat & 8192`, `z = base_z + mulscale16(on_floor_z - off_floor_z, w)`; if `cstat & 16384`, `z = base_z + mulscale16(on_ceil_z - off_ceil_z, w)`. | Also runs `ZTranslateSector` when `on_ceil_z/on_floor_z` differs? (No, `VSpriteBusy` only moves flagged sprites!) |
-| `614` | `kSectorSlideMarked` | Lerp `m0 → m1` by `w`: `(dx, dy) = (lerp(m0.x, m1.x, w) - m0.x, lerp(m0.y, m1.y, w) - m0.y)`. Move only walls with `cstat & 16384` by `+(dx, dy)` and `cstat & 32768` by `-(dx, dy)` (plus their `point2` if `(p2.cstat & 49152) == 0`). Compute **strictly from `base_wall_x/y`**! | Move coincident vertices in `motion.vertex_groups[wi]` across neighbor sectors! Mark `sec` + every moved vertex's owning sector + their portal neighbors dirty! Also rotate/translate `8192`/`16384` sprites (handles `sec=65`/`90`!). |
-| `616` | `kSectorSlide` | Identical to `614` with **`bAllWalls = true`** (moves ALL walls of `sec` from `base_wall_x/y`). | Same `vertex_groups` + neighbor dirty marking (handles `sec=99` inside hole sector `122`!). |
-| `617` | `kSectorRotate` | Pivot `(px, py) = (m0.x, m0.y)`. `ang = lerp(0, m0.ang, w)`. Rotate ALL walls (`bAllWalls = true`) around `(px, py)` from **`base_wall_x/y`** using Build cos/sin. Guard `m1 == 65535` (unused). | Same `vertex_groups` + neighbor dirty marking (handles `sec=26` and linked double doors `50`↔`51`!). |
+| `614` | `kSectorSlideMarked` | **`HDoorBusy` (`triggers.cpp:1357-1383`):** Lerp `m0 → m1` position **AND `m0.ang → m1.ang` angle** by `w` (`(dx, dy) = lerp_xy - m0.xy`, `ang = lerp(m0.ang, m1.ang, w)`). Move only walls with `cstat & 16384` by `+(dx, dy)` / `+ang` and `cstat & 32768` by `-(dx, dy)` / `-ang` (plus their `point2` if `(p2.cstat & 49152) == 0`). Compute **strictly from `base_wall_x/y`** (pre-shifted per `trInit()`)! **Also call `ZTranslateSector(sec, xsec, busy, nWave)`** (line `1372`). | Move coincident vertices in `motion.vertex_groups[wi]` across neighbor sectors! Mark `sec` + every moved vertex's owning sector + their portal neighbors dirty! Also rotate/translate `8192`/`16384` sprites (handles `sec=65`/`90`!). |
+| `616` | `kSectorSlide` | Identical to `614` (`HDoorBusy`) with **`bAllWalls = true`** (moves ALL walls from `base_wall_x/y`, interpolates `m0.ang → m1.ang`, AND runs `ZTranslateSector`). | Same `vertex_groups` + neighbor dirty marking (handles `sec=99` inside hole sector `122`!). |
+| `617` | `kSectorRotate` | **`RDoorBusy` (`triggers.cpp:1385-1410`):** Pivot `(px, py) = (m0.x, m0.y)`. `ang = lerp(0, m0.ang, w)`. Rotate ALL walls (`bAllWalls = true`) around `(px, py)` from **`base_wall_x/y`** (pre-shifted per `trInit()`) using Build cos/sin. Guard `m1 == 65535` (unused). **Also call `ZTranslateSector(sec, xsec, busy, nWave)`** (line `1399`). | Same `vertex_groups` + neighbor dirty marking (handles `sec=26` and linked double doors `50`↔`51`!). |
 | `604` | `kSectorTeleport` | On `OperateTeleport` (`enter=1`): move entering player/dude to `m0 = (dest.x, dest.y)`, `z += dest_sec.floor_z - src_sec.floor_z`, `ang = dest.ang`, `sect = dest.sectnum`. | Check `m0 < sprites.len()` and valid `dest.sectnum`. No geometry dirty mark needed. |
 
 **`kWallGib (511)` (`triggers.cpp:662-690`):** On `kCmdOn` / `kCmdWallImpact`, set `xwall.state = 1`, clear `cstat &= ~(1 | 16 | 64)` on **both** `wall` and `next_wall`, mark both owning sectors dirty (`needs_full` rebuild removes the masked quad!).
 
 **Switches (`20` Toggle, `21` OneWay, `22` Combo):**
-- `20`: toggles `state` `0↔1`, fires `tx_id` with `command`.
-- `21`: flips `state` `0→1` once (resets only if `wait_time > 0` returns to `rest_state`).
-- `22`: stores/checks combo value (`data2` bit slot, `data3` target mask) before firing `tx_id`.
+- `20` (`kSwitchToggle`): toggles `state` `0↔1`, fires `tx_id` with `command`.
+- `21` (`kSwitchOneWay`, `triggers.cpp:458-474`): `kCmdOff → 0` (SFX `data2`), `kCmdOn → 1` (SFX `data1`), **default → `rest_state ^ 1`** (plays `data1` if new `state == 1`, else `data2`).
+- `22` (`kSwitchCombo`, `triggers.cpp:475-499`): **modulo counter dial**! On `kCmdOff`, `data1 -= 1` (if `< 0`, wrap `+= data3`); on default, `data1 += 1` (if `>= data3`, wrap `-= data3`). **Guard `data3 <= 0`** to avoid invalid modulo/infinite wrap. Emit SFX `data4` (`-1` channel), forward `kCmdLink` if `command == kCmdLink && tx_id > 0`, and set **`state = (data1 == data2 ? 1 : 0)`** (`SetSpriteState`).
 - On state change, advance switch `picnum` by `+1` / `-1` if `busy_time == 0` (classic Blood lever visual flip!).
 
 ---
@@ -802,7 +815,7 @@ Player starts `E1M1` with **Pitchfork (`1`)** equipped (`has_weapon = [false, tr
 | Slot | Weapon | Ammo Idx | Raise QAV | Idle QAV | Fire QAV(s) | Lower QAV | Callback Action (`cb > 0` only!) | SFX IDs (emitted) |
 |---:|---|---:|---|---|---|---|---|---|
 | `1` | Pitchfork | `-1` (inf) | `0` `FORKUP` | `1` `FORKIDLE` | `2` `PFORK` (fire & alt) | `3` `FORKDOWN` | `cb=1` (`f=2`): 4× `kVectorTine` rays, offsets `(-120,-40,+40,+120)`, `dmg=17<<3` (136) dudes / `17<<4` (272) props, `maxDist=1152` | — |
-| `2` | Flare Gun | `1` (flares) | `41` `FLARUP` | `42` `FLARIDLE` | `43` `FLARFIR2` | `44` `FLARDOWN` | `cb=1` (`f=1`): spawn `kMissileFlareRegular (301)`, consume `1` flare (**ignore `cb=-1`!**) | `420` (fire), `422` (flight) |
+| `2` | Flare Gun | `1` (flares) | `41` `FLARUP` | `42` `FLARIDLE` | `43` `FLARFIR2` | `44` `FLARDOWN` | `cb=1` (`f=1`): spawn `kMissileFlareRegular (301)`, consume `1` flare (**ignore `cb=-1`!**) | `420` (fire only in `FireFlare`, `weapon.cpp:1413`; `422` is emitted on missile spawn in `actor.cpp:6301`) |
 | `3` | Sawed-Off Shotgun | `2` (shells) | `50` `SHOTUP` | `51` `SHOTI3` (`st=1`), `52` `SHOTI2` (`st=2`), `53` `SHOTI1` (`st=3`) | `54` `SHOTF1` (`st=3→2`), `55` `SHOTF2` (`st=2→1`), `56` `SHOTF3` (`st=3→1` alt), `57` `SHOTL1` (reload) | `58` `SHOTDOWN` | `SHOTF1/2` `cb=1`: `16× kVectorShell` (`dmg=4<<4`), `-1` shell. `SHOTF3` `cb=2`: `32× kVectorShellAP` (`dmg=6<<4`), `-2` shells. `SHOTL1` `cb=1`: shell eject FX | `410` (reload), `411` (single), `412` (alt double) |
 
 Shotgun `weapon_state` transitions (verified `weapon.cpp:560-586, 945-979, 2446-2462, 2587-2603`):
@@ -811,19 +824,29 @@ Shotgun `weapon_state` transitions (verified `weapon.cpp:560-586, 945-979, 2446-
 - Alt fire: `st=3 → st=1, SHOTF3` (both barrels!); `st=2 → st=1, SHOTF2`.
 - Idle update when `st=1` and `ammo >= 1`: play `57 SHOTL1`, SFX `410`, then transition to `st=3` (`ammo > 1`) or `st=2` (`ammo == 1`).
 
-### 8.2 `QAV` Playback & `DrawFrame` Rules (`qav.cpp:44-90`)
+### 8.2 `QAV` Playback & `DrawFrame` Rules (`weapon.cpp:290-311`, `qav.cpp:44-140`)
 
-- Advance `weapon_timer` by **`-4` (`-kTicsPerFrame`)** per `30 Hz` tick.
-- `tick_cursor = qav.duration - weapon_timer`. Evaluate frames crossed in `[tick_cursor - 4, tick_cursor]` (strictly matching `QAV::Play`): fire `callback_id` **only when `callback_id > 0`**.
-- Render `frame_idx = clamp(tick_cursor / qav.ticks_per_frame, 0, qav.n_frames - 1)`.
+- **`StartQAV` order (CRITICAL for frame-0 callbacks like `SHOTF1`, `SHOTF2`, `SHOTF3`!):**
+  1. Set `weapon_qav = qav_id`, `weapon_timer = qav.duration`, `qav_callback = cb_kind`.
+  2. Call `QAV::Play(start = -4, end = 0)` **BEFORE** decrementing `weapon_timer`! (In `qav.cpp:96-102`, `start < 0` yields `frame = (start + 1) / tpf = 0`, firing `frame[0]` callbacks immediately!)
+  3. Decrement `weapon_timer -= 4` (`kTicsPerFrame`).
+- **Subsequent `30 Hz` ticks (`WeaponProcess` → `WeaponPlay`):**
+  1. Compute `nTicks = qav.duration - weapon_timer`.
+  2. Call `QAV::Play(start = nTicks - 4, end = nTicks)` (when `start >= 0`, `frame = start / tpf + 1`, stepping every frame crossed in `(start, end]`, firing `callback_id` **strictly when `callback_id > 0`**).
+  3. Decrement `weapon_timer -= 4`.
+- Render `frame_idx = clamp((qav.duration - weapon_timer) / qav.ticks_per_frame, 0, qav.n_frames - 1)` (guard `ticks_per_frame > 0`).
 - Emit up to `8` `QavQuad` structs for `TILE_FRAME` entries with `picnum > 0`:
   - Base screen origin from `WeaponDraw`: `(160 + sway_x, 200 + sway_y)` (virtual `320×200`).
-  - If `(stat & 0x100) != 0`: `angle = (angle + 1024) & 2047; stat &= ~0x100; stat ^= 0x4`.
+  - If `(stat & 0x100) != 0`: `angle = (angle + 1024) & 2047; stat &= ~0x100; stat ^= 0x4` (180° + **`RS_YFLIP`** = X-flip!).
   - If `(stat & 16384) != 0`: set `stat_flags |= bit4` (`origin_left`).
   - `scale = tile.z / 65536.0` (handles `SHOTF3`'s `77824 = 1.1875×` zoom!).
   - `angle_rad = (angle * 2π) / 2048.0` (handles `SHOTL1`'s `1920 = -22.5°` tilt!).
   - `shade = clamp(sector_shade + tile.shade, -128, 127)` (preserves `SHOTF3`'s `-128` fullbright!).
-  - Pack `stat_flags`: `bit0=xflip (0x4)`, `bit1=yflip`, `bit2=trans33 (0x1)`, `bit3=trans67 (0x20)`, `bit4=origin_left`.
+  - **Exact `RS_TRANS_MASK (0x21)` precedence (`screen.cpp:196-203`, `palette.cpp:556-580`):**
+    - `(stat & 0x21) == 0x00` or `0x20` (`RS_TRANS1` clear) → opaque (`alpha = 1.0`).
+    - `(stat & 0x21) == 0x01` (`RS_TRANS1` only) → set `bit2` (`def[0]`, `alpha = 1.0 / 3.0`).
+    - `(stat & 0x21) == 0x21` (`RS_TRANS1 | RS_TRANS2`) → set `bit3` (`def[1]`, `alpha = 2.0 / 3.0`).
+  - Pack `stat_flags`: `bit0=xflip` (unused by raw `TILE_FRAME.stat`, kept for symmetry), **`bit1=yflip (RS_YFLIP = 0x4)`**, `bit2=trans33 (0x01)`, `bit3=trans67 (0x21)`, `bit4=origin_left (16384)`.
 
 ### 8.3 `raycast_world` (Hitscan & Use-Ray)
 
@@ -839,9 +862,10 @@ Used by Pitchfork (`max_dist = 1152`), Shotgun (`16`/`32` pellets), and player `
 
 ### 8.4 Flare Projectile (`kMissileFlareRegular = 301`)
 
-Verified from `NBlood/source/blood/src/actor.cpp:1517-1525, 3743-3777`:
-- `picnum = 2424`, `velocity = 3145728` (`Q16/sec`? In Build tick displacement: scale along normalized aim vector `~1024` XY units/tick @ `30 Hz`, tuned to match NBlood's travel speed), `xrepeat = 32`, `yrepeat = 32`, `shade = -128` (fullbright!), `clipdist = 32`.
-- Each tick: ray-sweep from `old_pos → new_pos` (handles ROR crossing via `check_link` so flares fly through portals!).
+Verified from `NBlood/source/blood/src/actor.cpp:1517-1525, 3743-3777, 4987-5048`:
+- `picnum = 2424`, `velocity = 3145728` → **`3145728 >> 12 = 768` Build XY units/tick @ `30 Hz`** (`actor.cpp:4987-4988`, NOT `~1024`!), `xrepeat = 32`, `yrepeat = 32`, `shade = -128` (fullbright!), `clipdist = 32`.
+- Each tick: ray-sweep / `clip_move(..., max_iters = 1)` from `old_pos → new_pos` (handles ROR crossing via `check_link` so flares fly through portals!).
+- **2-sided `triggerVector` wall check (`actor.cpp:5032-5048`):** If a flare hits a 2-sided wall (`vdi == 4`, `z` between neighbor `cz..fz`) whose `XWall.trigger_vector` is set, trigger **`kCmdWallImpact`** (so flares break **`kWallGib (511)`** portals!). If `CSTAT_WALL_BLOCK_HITSCAN (64)` is cleared by breaking the wall, allow the flare to continue moving across (`i-- > 0` retry).
 - On wall/plane hit: stop, emit impact sparks/audio, despawn (Phase 2) — or on prop/actor hit: deal `(20 + rng % 10) << 4` damage + trigger `Vector`/`Impact` `XSPRITE`s (including `WallCrack` `408` switches `spr=79, 80, 87, 410`!).
 - On flesh actor hit (Phase 3 AI): change `picnum = 2123`, `stat = kStatFlare (10)`, attach via `target`, `target_z`, `goal_ang`, burn timer `480` ticks (`120 Hz` → `120` ticks @ `30 Hz`).
 - Lifetime safety cap: despawn after `300` ticks (`10 s`).
@@ -856,13 +880,13 @@ All Phase 0 and Phase 1 `24` exports remain unchanged. Phase 2 adds **`4` export
 
 | Export | Signature | Contract & Return Value |
 |---|---|---|
-| `b2_sim_reset` | `(h: u64) -> i32` | Initializes `World` from `Session.map` (keeps baseline copy for reset), rebuilds `Scene`, fires `kChannelLevelStart (7)` queued for tick 1, clears `pending_audio` & dirty queue. Returns `0` (`B2_OK`) or `B2_ERR_NO_MAP (-7)` / `B2_ERR_BAD_HANDLE (-1)`. |
+| `b2_sim_reset` | `(h: u64) -> i32` | Initializes `World` from `Session.map` (keeps baseline copy for reset), runs `trInit()` `-65536` pre-shift, rebuilds `Scene`, fires `kChannelLevelStart (7)` queued for tick 1, clears `pending_audio` & dirty queue. Returns `0` (`B2_OK`), `B2_ERR_NO_RFF (-4)` if `BLOOD.RFF` is not loaded (needed for `QAV`/`SEQ` lumps), `B2_ERR_NO_MAP (-7)` if no map is loaded, or `B2_ERR_BAD_HANDLE (-1)`. |
 | `b2_sim_tick` | `(h: u64, input_bits: u32, move_fwd: i32, move_side: i32, yaw_delta: i32, pitch_delta: i32, mut hud_out: [u8]) -> i32` | Runs one `30 Hz` tick, syncs `World.dirty_sectors` → `Scene.rebuild_dirty`, writes `64`-byte `HudSnapshot` into `hud_out`. `input_bits`: `bit0=fire`, `bit1=alt_fire`, `bit2=use`, `bit3=jump`, `bit4=crouch`, `bit5=run`, `bit6=prev_wpn`, `bit7=next_wpn`, `bits8..11=weapon_slot (1..3)`, `bit12=grant_test_weapons (debug)`. `move_fwd`/`move_side`: `-127..127`. `yaw_delta`/`pitch_delta`: Build angle units (`2048 = 360°`). Returns pending `AudioEvent` count `>= 0` or `B2_ERR_BUFFER_TOO_SMALL (-8)` if `hud_out.len() < 64`. |
 | `b2_sim_pop_audio` | `(h: u64, mut out: [u8]) -> i32` | Drains up to `out.len() / 28` `AudioEvent` structs (`28` B each). Returns count drained `>= 0`. |
 | `b2_qav_quads` | `(h: u64, mut out: [u8]) -> i32` | Writes up to `8` `QavQuad` structs (`32` B each; requires `out.len() >= 256` or returns `B2_ERR_BUFFER_TOO_SMALL (-8)`). Returns quad count `0..8`. |
 
 **Updated Phase 1 export behavior in Play mode:**
-- `b2_scene_build_sprites`: when `Session.world` is `.Some(w)`, reads live visible non-player actors from `w.actors` via `Scene.build_sprites_slice` (Seam #2).
+- `b2_scene_build_sprites`: when `Session.world` is `.Some(w)`, reads live visible non-player actors from `w.actors` **and passes `w.geo` (NOT stale `Session.map`!)** via `Scene.build_sprites_slice` (Seam #2).
 - `b2_scene_dirty_ranges`: returns `B2_ERR_OVERFLOW (-10)` if `sc.full_rebuild_pending` is set **or** `sc.dirty_ranges.len() > out.len() / 3` (clearing `full_rebuild_pending` and `dirty_ranges`), signaling JS to refresh `sceneStats`, `drawRanges`, `rorLinks`, and re-upload all 4 pass VBOs (Seam #3).
 - `b2_scene_copy_verts`: already accepts `(pass, start, out)` — used directly for both full re-upload (`start=0`) and `gl.bufferSubData` partial patches (`start=start_vert`).
 
@@ -883,7 +907,7 @@ Serialized with explicit little-endian writers (verified by `std.mem.size_of` un
 | `20` | `4` | `f32` | `angle_rad` | `(angle * 2π) / 2048.0` |
 | `24` | `1` | `i8` | `shade` | Clamped `-128..127` |
 | `25` | `1` | `u8` | `pal_id` | PLU layer `0..14` |
-| `26` | `2` | `u16` | `stat_flags` | `bit0=xflip`, `bit1=yflip`, `bit2=trans33`, `bit3=trans67`, `bit4=origin_left` |
+| `26` | `2` | `u16` | `stat_flags` | `bit0=xflip`, **`bit1=yflip (0x4 RS_YFLIP)`**, `bit2=trans33 (0x01)`, `bit3=trans67 (0x21)`, `bit4=origin_left (16384)` |
 | `28` | `4` | `u32` | `_pad` | Zero |
 
 #### `AudioEvent` — **`28` bytes** (align `4`)
@@ -930,9 +954,9 @@ Serialized with explicit little-endian writers (verified by `std.mem.size_of` un
 - Reuses `u_atlas`, `u_tile_meta`, `u_plu`, and `u_pal` (zero duplicate textures!).
 - For each `QavQuad` (up to `8`):
   - Read tile dims `(w_px, h_px)` and `picanm` `(x_ofs, y_ofs)` (cached in JS from `b2_tile_info` during `buildAtlas`!).
-  - Virtual `320×200` quad corners centered at tile pivot shifted by `(-x_ofs, -y_ofs)` (if `origin_left`, anchor left edge instead of center), scaled by `(scale_x, scale_y)`, **rotated by `angle_rad`** (for `SHOTL1`'s `-22.5°` reload tilt!).
-  - Map virtual `320×200` → NDC: `ndc_x = (vx / 160.0) - 1.0`, `ndc_y = 1.0 - (vy / 100.0)` (scales cleanly to both `640×480` via `sx=2.0, sy=2.4` and native resolution!).
-  - Fragment shader samples `u_atlas` with `xflip`/`yflip`, discards index `255`, shades via `u_plu[clamp(shade, 0, 63), pal_id]` (negative `shade` like `SHOTF3`'s `-128` clamps to row `0` = fullbright!), resolves `u_pal[u_cur_pal]`, applies alpha `1/3` (`trans33`) or `2/3` (`trans67`).
+  - Virtual `320×200` quad corners centered at tile pivot shifted by `(-x_ofs, -y_ofs)` (if `origin_left`, anchor left edge instead of center), scaled by `(scale_x, scale_y)`, **rotated by `angle_rad`** (for `SHOTL1`'s `1920 = -22.5°` reload tilt!).
+  - Map virtual `320×200` → NDC: `ndc_x = (vx / 160.0) - 1.0`, `ndc_y = 1.0 - (vy / 100.0)` (scales cleanly to both `640×480` via `sx=2.0, sy=2.4` and native resolution!). **CRT aspect & rotation sign note:** Rotate in virtual `320×200` space (Y-down clockwise = positive Build angle!) **before** multiplying by `(sx = 2.0, sy = 2.4)` — matching classic Build's intentional `1.2` non-square pixel-aspect shear on `SHOTL1`.
+  - Fragment shader samples `u_atlas` with `xflip` (`bit0`) / `yflip` (`bit1`, from `RS_YFLIP = 0x4`), discards index `255`, shades via `u_plu[clamp(shade, 0, 63), pal_id]` (negative `shade` like `SHOTF3`'s `-128` clamps to row `0` = fullbright!), resolves `u_pal[u_cur_pal]`, applies alpha `1/3` (`bit2`: `stat & 0x21 == 0x01`) or `2/3` (`bit3`: `stat & 0x21 == 0x21`).
 
 ### 9.5 Code-File `< 1,000` Line Split Plan
 
@@ -960,7 +984,7 @@ Waves execute **strictly sequentially** where files overlap (`pkg/formats/map.bl
 |---|---|---|---|
 | **Wave 2a** | `feat/formats-qav-seq` | `pkg/formats/map.blood`, `pkg/formats/map_xtypes.blood`, `pkg/formats/qav.blood`, `pkg/formats/seq.blood`, `pkg/formats/*_tests.blood` | Full 480 b `XSector` / 192 b `XWall` / 448 b `XSprite` (12-bit `health`), `validate_map_crc32`, `QAV` & `SEQ` parsers (tolerating 8 trailing bytes), zero breaking changes. |
 | **Wave 2b** | `feat/sim-core` | `pkg/sim/package.blood`, `pkg/sim/{types,world,collision,triggers,motion,weapons,raycast}.blood`, `pkg/sim/*_tests.blood`, `pkg/scene/sprites.blood` (`build_sprites_slice`), `pkg/scene/scene.blood` (`full_rebuild_pending`) | Generational `SpriteId` SoA `World`, two-phase `30 Hz` `WorldCmd` tick, Build collision + `POSTURE` + `pushmove` crush + ROR `CheckLink`, `eventq` + all 6 E1M1 sector types (`vertex_groups`!) + `kWallGib` + switches `20`/`21`/`22` + exit `4`, Pitchfork/Flare/Shotgun FSMs & `raycast_world`. |
-| **Wave 2c** | `feat/phase2-wire` | `pkg/wasm/{package,exports,scene_exports,sim_exports}.blood`, `pkg/wasm/exports_tests.blood`, `web/{gl_atlas,gl_qav,gl_renderer,gl_shaders,input,play_loop,wasm_client,host,index.html}`, `web/e2e_wasm_test.mjs` | Split oversized JS files first, wire `4` new `b2_*` exports (`28` total), `bufferSubData` vs `B2_ERR_OVERFLOW` full re-upload, `qav_prog` 2D overlay, fixed `30 Hz` `Play E1M1` mode. |
+| **Wave 2c** | `feat/phase2-wire` | `pkg/wasm/{package,exports,scene_exports,sim_exports}.blood` (adding `Dep { name: "sim", caps: [] }` to `pkg/wasm/package.blood`), `pkg/wasm/exports_tests.blood`, `web/{gl_atlas,gl_qav,gl_renderer,gl_shaders,input,play_loop,wasm_client,host,index.html}`, `web/e2e_wasm_test.mjs` | Split oversized JS files first, wire `sim` dep & `4` new `b2_*` exports (`28` total), `bufferSubData` vs `B2_ERR_OVERFLOW` full re-upload, `qav_prog` 2D overlay, fixed `30 Hz` `Play E1M1` mode. |
 
 ### 10.2 Verification Gates
 
@@ -971,10 +995,11 @@ Waves execute **strictly sequentially** where files overlap (`pkg/formats/map.bl
   - `std.mem.size_of` asserts: `QavQuad == 32`, `AudioEvent == 28`, `HudSnapshot == 64`.
   - Generational `SpriteId` ABA protection (`gen` starts `1`, skips `0` on wrap).
   - Cascade depth cap `8` drops infinite `txID ↔ rxID` cycles cleanly.
-  - Collision: wall slide (`3` iters), acute corner snag guard, multi-loop hole `sec=122`, step-up `<= 4096`, `pushmove` crush (`500 << 4`).
-  - ROR `CheckLink` round-trip teleportation across **both** real E1M1 pairs (`90↔65` and `28↔30`).
-  - Motion on real `E1M1`: `600` (`sec=6`), `602` (`sec=85`), `614` (`sec=4`, `sec=94`), `616` (`sec=99` inside hole `sec=122`!), `617` (`sec=50→51` linked double doors!), `604` (`sec=146 → m0=543`), zero vertex drift after 100 open/close cycles, `kWallGib` (`180↔784`), `key=1`/`key=4` locked checks, `spr=537` triggers `kChannelLevelExitNormal (4)`.
-  - Weapons: Pitchfork `PFORK` `cb=1`, Flare Gun `FLARFIR2` ignores `cb=-1` & spawns `301`, Shotgun `SHOTF1`/`SHOTF2`/`SHOTF3` (`cb=2` double barrel) & `SHOTL1` reload.
+  - Collision: wall slide (`3` iters), acute corner snag guard, multi-loop hole `sec=122`, step-up `<= 4096`, `pushmove` squeeze (`500 << 4` player / `1000 << 4` dude/thing), `VDoorBusy` crush + `interruptable` bounce, missile `clip_move(..., max_iters = 1)`.
+  - `trInit()` pre-shift: `sec=26, 70, 87` (`state=1`) captured at true `busy=0` via `-65536` pre-shift, restored to `busy=65536`, zero double-shift on first toggle.
+  - ROR `CheckLink` round-trip teleportation across **both** real E1M1 pairs (`90↔65` and `28↔30`), plus live `sc.ror_pairs` refresh when `sec=28`/`30` move.
+  - Motion on real `E1M1`: `600` (`sec=6`), `602` (`sec=85`), `614` (`sec=4`, `sec=94`), `616` (`sec=99` inside hole `sec=122`!), `617` (`sec=50→51` linked double doors!), `604` (`sec=146 → m0=543`), `HDoorBusy`/`RDoorBusy` marker angle lerp + `ZTranslateSector`, zero vertex drift after 100 open/close cycles, `kWallGib` (`180↔784` via hitscan AND flare!), `key=1`/`key=4` locked checks, `kSwitchCombo (22)` modulo dial (`data3 <= 0` guarded), `spr=537` triggers `kChannelLevelExitNormal (4)`.
+  - Weapons: Pitchfork `PFORK` `cb=1`, Flare Gun `FLARFIR2` ignores `cb=-1`, emits SFX `420` only on fire & spawns `301` (`vel = 768`), Shotgun `SHOTF1`/`SHOTF2`/`SHOTF3` **frame-0 callback fires inside `StartQAV Play(-4, 0)`** (`cb=2` double barrel) & `SHOTL1` reload; `QAV` `RS_YFLIP (0x4)` and `RS_TRANS_MASK (0x21)` unit tests.
 - **Wave 2c (`mise run ci`):**
   - `web/blood2.wasm` gzipped size **`< 200 KB`** (budget headroom before Phase 3's `250 KB` ceiling).
   - `web/e2e_wasm_test.mjs`: verifies `0` imports, `3` runtime + **`28` `b2_*` exports**, `b2_sim_reset` returns `0`, `b2_sim_tick` moves player forward from E1M1 start without NaN/trap, weapon fire emits `QavQuad`s (`> 0`) and `AudioEvent`s (`b2_sim_pop_audio` drains SFX `420`/`411`/`412`), door/gib trigger flips `b2_scene_dirty_ranges` (both partial range and `B2_ERR_OVERFLOW` path).
@@ -998,7 +1023,8 @@ Waves execute **strictly sequentially** where files overlap (`pkg/formats/map.bl
 | Wall tearing during Slide/Rotate doors | `E1M1` `sec=28,30,70,87,99,125,26,50,51` share vertices (`nextwall`/coincident XY) with neighbors (`sec=99` sits inside hole `sec=122`) | Precompute `motion.vertex_groups` at reset; compute transforms strictly from `base_wall_x/y`; mark every touching sector + portal neighbor dirty |
 | Door flush Z triggers vertex count change | `0 ↔ 6` upper/lower wall quads cause `overwrite_span` failure in `Scene.rebuild_dirty` | Track `full_rebuild_pending` and return `B2_ERR_OVERFLOW (-10)` from `b2_scene_dirty_ranges` so JS cleanly re-fetches `drawRanges`/`rorLinks` and re-uploads VBOs |
 | ROR `CheckLink` & `get_z_range` interaction | Solid portal cap floor/ceiling would block falling through `UpStack`/`LowStack` | Ignore portal floor/ceiling in `get_z_range` when the sector owns an `UpStack`/`LowStack` marker |
-| `QAV` negative callbacks & rotations | `FLARFIR2` stores `callback_id = -1`; `SHOTF3` zooms `1.1875×` with `shade=-128`; `SHOTL1` tilts `-22.5°` | Trigger callbacks strictly on `cb > 0`; support per-quad scale, rotation, fullbright clamp, and `0x100` flag in `qav_prog` |
+| `trInit()` double-shift on `state=1` sectors | `E1M1` `sec=26, 70, 87` start at `state=1`; snapshotting raw map coords as `base_wall` shifts them 2× on first toggle | Unconditionally run `TranslateSector(i, 0, -65536, ...)` before snapshotting `base_wall`/`base_sprite`, reapply `busy = state << 16`, and fall through to `ZTranslateSector` (`triggers.cpp:2222-2251`) |
+| `QAV` `RS_YFLIP`, `0x21` trans & frame-0 callbacks | `stat & 0x4` is `RS_YFLIP` (NOT `xflip`); `0x21` (`2,119` frames) is `2/3` alpha; `SHOTF1..3` fire `cb` on frame `0` | Rename `0x4` → `QAV_STAT_YFLIP` (`bit1`), decode `stat & 0x21` per `screen.cpp:196-203`, run `QAV::Play(-4, 0)` inside `StartQAV` before `weapon_timer -= 4`, ignore `cb <= 0`, rotate in `320×200` space before `1.2` pixel-aspect scale |
 | `SEQ` trailing bytes | `57 / 396` retail `SEQ` lumps carry `8` extra bytes (`SKULL.SEQ` = `88` vs `80`) | Require `len >= 16 + n_frames * 8` and ignore trailing bytes |
 | `blood 0.0.19` constraints | `BUG-001` (`SystemFs`), `BUG-002` (shift adopts RHS type), `BUG-003` (`slice_mut`), single-writer `.blood/` lock, `abi.C` external | Follow documented workarounds; use `@repr(C) @derive(Copy)` + LE writers; run `blood` commands sequentially |
 | JS/Blood file approaching 1,000-line cap | `map.blood` (`742`), `gl_renderer.js` (`822`), `host.js` (`859`) | Split per §9.5 before adding Phase 2 logic |
