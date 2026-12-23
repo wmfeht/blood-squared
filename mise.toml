@@ -48,7 +48,8 @@ run = "node web/e2e_wasm_test.mjs"
 
 [tasks.ci]
 description = "Run full check, lint, test, and WASM e2e verification pipeline"
-depends = ["check", "lint", "test", "e2e"]
+# Run sequentially because blood holds a single-writer lock on .blood/.
+run = "mise run check && mise run lint && mise run test && mise run e2e"
 
 [tasks.serve]
 description = "Build WASM and serve web/ at http://127.0.0.1:8080"
