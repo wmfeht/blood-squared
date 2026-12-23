@@ -1,0 +1,226 @@
+namespace render2d
+
+// Overflow-safe check that fb holds at least w * h * 4 RGBA32 bytes.
+fn fb_has_size(fb_len: u64, w: u32, h: u32) -> bool {
+    let pixels = w.to_u64() * h.to_u64()
+    pixels <= fb_len / 4u64
+}
+
+// Writes one RGBA pixel assuming caller verified 0 <= x < w, 0 <= y < h, and fb_has_size.
+fn write_pixel_raw(mut fb: [u8], w: u32, x: u64, y: u64, r: u8, g: u8, b: u8, a: u8) {
+    let off = (y * w.to_u64() + x) * 4u64
+    fb[off] = r
+    fb[off + 1u64] = g
+    fb[off + 2u64] = b
+    fb[off + 3u64] = a
+}
+
+// Clears the entire w x h RGBA32 framebuffer to (r, g, b, a).
+// Returns cleanly without trapping if w == 0, h == 0, or fb is too small.
+pub fn clear(mut fb: [u8], w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) {
+    if w == 0u32 || h == 0u32 || !fb_has_size(fb.len(), w, h) {
+        return
+    }
+    let total_bytes = w.to_u64() * h.to_u64() * 4u64
+    loop (i: u64 = 0u64) {
+        if i >= total_bytes {
+            break
+        }
+        fb[i] = r
+        fb[i + 1u64] = g
+        fb[i + 2u64] = b
+        fb[i + 3u64] = a
+        continue(i + 4u64)
+    }
+}
+
+// Plots a single pixel at (x, y), safely clipping out-of-bounds coordinates.
+pub fn put_pixel(mut fb: [u8], w: u32, h: u32, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+    if w == 0u32 || h == 0u32 || !fb_has_size(fb.len(), w, h) {
+        return
+    }
+    if x < 0i32 || y < 0i32 {
+        return
+    }
+    let xu = x.to_u64()
+    let yu = y.to_u64()
+    if xu >= w.to_u64() || yu >= h.to_u64() {
+        return
+    }
+    write_pixel_raw(mut fb, w, xu, yu, r, g, b, a)
+}
+
+// Fills an axis-aligned rectangle [x, x + rw) x [y, y + rh), clipped to [0, w) x [0, h).
+pub fn fill_rect(mut fb: [u8], w: u32, h: u32, x: i32, y: i32, rw: i32, rh: i32, r: u8, g: u8, b: u8, a: u8) {
+    if w == 0u32 || h == 0u32 || rw <= 0i32 || rh <= 0i32 || !fb_has_size(fb.len(), w, h) {
+        return
+    }
+    let wi = w.to_i64()
+    let hi = h.to_i64()
+    let x0_raw = x.to_i64()
+    let y0_raw = y.to_i64()
+    let x1_raw = x0_raw + rw.to_i64()
+    let y1_raw = y0_raw + rh.to_i64()
+
+    let x0 = if x0_raw < 0i64 { 0i64 } else { x0_raw }
+    let y0 = if y0_raw < 0i64 { 0i64 } else { y0_raw }
+    let x1 = if x1_raw > wi { wi } else { x1_raw }
+    let y1 = if y1_raw > hi { hi } else { y1_raw }
+
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+
+    let x0u = x0.to_u64()
+    let y0u = y0.to_u64()
+    let x1u = x1.to_u64()
+    let y1u = y1.to_u64()
+    let stride = w.to_u64() * 4u64
+
+    loop (py: u64 = y0u) {
+        if py >= y1u {
+            break
+        }
+        let row_off = py * stride
+        loop (px: u64 = x0u) {
+            if px >= x1u {
+                break
+            }
+            let off = row_off + px * 4u64
+            fb[off] = r
+            fb[off + 1u64] = g
+            fb[off + 2u64] = b
+            fb[off + 3u64] = a
+            continue(px + 1u64)
+        }
+        continue(py + 1u64)
+    }
+}
+
+struct ClippedLine {
+    ok: bool
+    x0: i64
+    y0: i64
+    x1: i64
+    y1: i64
+}
+
+fn round_clamp_i64(v: f64, max_v: i64) -> i64 {
+    if v <= 0.0 {
+        0i64
+    } else if v >= max_v.to_f64() {
+        max_v
+    } else {
+        (v + 0.5).to_i64()
+    }
+}
+
+fn clip_edge(p: f64, q: f64, t0: f64, t1: f64) -> (bool, f64, f64) {
+    if p == 0.0 {
+        if q < 0.0 {
+            return (false, t0, t1)
+        }
+        return (true, t0, t1)
+    }
+    let ratio = q / p
+    if p < 0.0 {
+        if ratio > t1 {
+            return (false, t0, t1)
+        }
+        let nt0 = if ratio > t0 { ratio } else { t0 }
+        (true, nt0, t1)
+    } else {
+        if ratio < t0 {
+            return (false, t0, t1)
+        }
+        let nt1 = if ratio < t1 { ratio } else { t1 }
+        (true, t0, nt1)
+    }
+}
+
+// Clips a line segment with i64 endpoints to the closed rectangle [0, max_x] x [0, max_y]
+// using Liang-Barsky in f64 so extreme offscreen coordinates never overflow or hang.
+// Precondition: |x0|, |y0|, |x1|, |y1| <= 2^52 (f64 significand precision limit).
+// Above 2^52, f64 rounding can collapse or shift clipped intersections; callers in this
+// package stay well within range (`draw_line` takes i32; `render_map2d` stays <= ~2^40).
+fn clip_line_i64(x0: i64, y0: i64, x1: i64, y1: i64, max_x: i64, max_y: i64) -> ClippedLine {
+    // Fast path: both endpoints already inside bounds; skip floating-point math.
+    if x0 >= 0i64 && x0 <= max_x && y0 >= 0i64 && y0 <= max_y
+        && x1 >= 0i64 && x1 <= max_x && y1 >= 0i64 && y1 <= max_y {
+        return ClippedLine { ok: true, x0, y0, x1, y1 }
+    }
+
+    let fx0 = x0.to_f64()
+    let fy0 = y0.to_f64()
+    let fx1 = x1.to_f64()
+    let fy1 = y1.to_f64()
+    let dx = fx1 - fx0
+    let dy = fy1 - fy0
+    let fmax_x = max_x.to_f64()
+    let fmax_y = max_y.to_f64()
+
+    let (ok0, t0a, t1a) = clip_edge(0.0 - dx, fx0, 0.0, 1.0)
+    if !ok0 {
+        return ClippedLine { ok: false, x0: 0i64, y0: 0i64, x1: 0i64, y1: 0i64 }
+    }
+    let (ok1, t0b, t1b) = clip_edge(dx, fmax_x - fx0, t0a, t1a)
+    if !ok1 {
+        return ClippedLine { ok: false, x0: 0i64, y0: 0i64, x1: 0i64, y1: 0i64 }
+    }
+    let (ok2, t0c, t1c) = clip_edge(0.0 - dy, fy0, t0b, t1b)
+    if !ok2 {
+        return ClippedLine { ok: false, x0: 0i64, y0: 0i64, x1: 0i64, y1: 0i64 }
+    }
+    let (ok3, t0, t1) = clip_edge(dy, fmax_y - fy0, t0c, t1c)
+    if !ok3 {
+        return ClippedLine { ok: false, x0: 0i64, y0: 0i64, x1: 0i64, y1: 0i64 }
+    }
+
+    let cx0 = round_clamp_i64(fx0 + t0 * dx, max_x)
+    let cy0 = round_clamp_i64(fy0 + t0 * dy, max_y)
+    let cx1 = round_clamp_i64(fx0 + t1 * dx, max_x)
+    let cy1 = round_clamp_i64(fy0 + t1 * dy, max_y)
+    ClippedLine { ok: true, x0: cx0, y0: cy0, x1: cx1, y1: cy1 }
+}
+
+// Internal i64 line rasterizer using Liang-Barsky clipping + integer Bresenham.
+// Precondition: |x0|, |y0|, |x1|, |y1| <= 2^52 (see `clip_line_i64`).
+fn draw_line_i64(mut fb: [u8], w: u32, h: u32, x0: i64, y0: i64, x1: i64, y1: i64, r: u8, g: u8, b: u8, a: u8) {
+    if w == 0u32 || h == 0u32 || !fb_has_size(fb.len(), w, h) {
+        return
+    }
+    let max_x = w.to_i64() - 1i64
+    let max_y = h.to_i64() - 1i64
+    let seg = clip_line_i64(x0, y0, x1, y1, max_x, max_y)
+    if !seg.ok {
+        return
+    }
+
+    let dx = if seg.x1 >= seg.x0 { seg.x1 - seg.x0 } else { seg.x0 - seg.x1 }
+    let dy = if seg.y1 >= seg.y0 { seg.y1 - seg.y0 } else { seg.y0 - seg.y1 }
+    let sx: i64 = if seg.x0 < seg.x1 { 1i64 } else { -1i64 }
+    let sy: i64 = if seg.y0 < seg.y1 { 1i64 } else { -1i64 }
+    let neg_dy = 0i64 - dy
+    let init_err = dx - dy
+
+    loop (cx: i64 = seg.x0, cy: i64 = seg.y0, err: i64 = init_err) {
+        write_pixel_raw(mut fb, w, cx.to_u64(), cy.to_u64(), r, g, b, a)
+        if cx == seg.x1 && cy == seg.y1 {
+            break
+        }
+        let e2 = err * 2i64
+        let step_x = e2 >= neg_dy
+        let step_y = e2 <= dx
+        let nx = if step_x { cx + sx } else { cx }
+        let ny = if step_y { cy + sy } else { cy }
+        let err_a = if step_x { err - dy } else { err }
+        let nerr = if step_y { err_a + dx } else { err_a }
+        continue(nx, ny, nerr)
+    }
+}
+
+// Draws a 1px line using clipping + integer Bresenham with i64 arithmetic internally.
+// Safe for extreme offscreen endpoints including i32::MIN and i32::MAX.
+pub fn draw_line(mut fb: [u8], w: u32, h: u32, x0: i32, y0: i32, x1: i32, y1: i32, r: u8, g: u8, b: u8, a: u8) {
+    draw_line_i64(mut fb, w, h, x0.to_i64(), y0.to_i64(), x1.to_i64(), y1.to_i64(), r, g, b, a)
+}

@@ -1,0 +1,243 @@
+namespace render2d
+
+// Decoupled 2D map wall segment for top-down rendering.
+@derive(Copy, Eq)
+pub struct Wall2D {
+    pub x1: i32
+    pub y1: i32
+    pub x2: i32
+    pub y2: i32
+    pub is_portal: bool
+}
+
+// Constructs a Wall2D segment (usable from external packages alongside direct struct literals).
+pub fn Wall2D.new(x1: i32, y1: i32, x2: i32, y2: i32, is_portal: bool) -> Wall2D {
+    Wall2D { x1, y1, x2, y2, is_portal }
+}
+
+// Quarter-wave sine lookup table in Q14 (16384 == 1.0) for Build 2048-unit angles.
+// Entry i holds round(sin(i * 8 * 2*pi / 2048) * 16384) for i in 0..=64.
+fn sin_q14_entry(idx: u32) -> i32 {
+    match idx {
+        0u32 => 0i32,
+        1u32 => 402i32,
+        2u32 => 804i32,
+        3u32 => 1205i32,
+        4u32 => 1606i32,
+        5u32 => 2006i32,
+        6u32 => 2404i32,
+        7u32 => 2801i32,
+        8u32 => 3196i32,
+        9u32 => 3590i32,
+        10u32 => 3981i32,
+        11u32 => 4370i32,
+        12u32 => 4756i32,
+        13u32 => 5139i32,
+        14u32 => 5520i32,
+        15u32 => 5897i32,
+        16u32 => 6270i32,
+        17u32 => 6639i32,
+        18u32 => 7005i32,
+        19u32 => 7366i32,
+        20u32 => 7723i32,
+        21u32 => 8076i32,
+        22u32 => 8423i32,
+        23u32 => 8765i32,
+        24u32 => 9102i32,
+        25u32 => 9434i32,
+        26u32 => 9760i32,
+        27u32 => 10080i32,
+        28u32 => 10394i32,
+        29u32 => 10702i32,
+        30u32 => 11003i32,
+        31u32 => 11297i32,
+        32u32 => 11585i32,
+        33u32 => 11866i32,
+        34u32 => 12140i32,
+        35u32 => 12406i32,
+        36u32 => 12665i32,
+        37u32 => 12916i32,
+        38u32 => 13160i32,
+        39u32 => 13395i32,
+        40u32 => 13623i32,
+        41u32 => 13842i32,
+        42u32 => 14053i32,
+        43u32 => 14256i32,
+        44u32 => 14449i32,
+        45u32 => 14635i32,
+        46u32 => 14811i32,
+        47u32 => 14978i32,
+        48u32 => 15137i32,
+        49u32 => 15286i32,
+        50u32 => 15426i32,
+        51u32 => 15557i32,
+        52u32 => 15679i32,
+        53u32 => 15791i32,
+        54u32 => 15893i32,
+        55u32 => 15986i32,
+        56u32 => 16069i32,
+        57u32 => 16143i32,
+        58u32 => 16207i32,
+        59u32 => 16261i32,
+        60u32 => 16305i32,
+        61u32 => 16340i32,
+        62u32 => 16364i32,
+        63u32 => 16379i32,
+        _ => 16384i32,
+    }
+}
+
+// Evaluates Q14 sine for r in 0..=512 using linear interpolation over the 65-entry table.
+fn sin_q14_q0(r: u32) -> i32 {
+    if r >= 512u32 {
+        return 16384i32
+    }
+    let idx = r >> 3u32
+    let frac = (r & 7u32).to_i32()
+    let a = sin_q14_entry(idx)
+    let b = sin_q14_entry(idx + 1u32)
+    a + (((b - a) * frac) >> 3i32)
+}
+
+// Wraps any signed Build angle into [0, 2047] safely without overflow traps.
+@overflow(wrap)
+fn norm_build_ang(ang: i32) -> u32 {
+    (ang & 2047i32).to_u32()
+}
+
+// Returns sin(ang) scaled by 16384 (Q14) for Build 2048-unit angle.
+// 0 => 0, 512 => +16384, 1024 => 0, 1536 => -16384.
+fn sin_build_q14(ang: i32) -> i32 {
+    let a = norm_build_ang(ang)
+    let q = (a >> 9u32) & 3u32
+    let r = a & 511u32
+    match q {
+        0u32 => sin_q14_q0(r),
+        1u32 => sin_q14_q0(512u32 - r),
+        2u32 => 0i32 - sin_q14_q0(r),
+        _ => 0i32 - sin_q14_q0(512u32 - r),
+    }
+}
+
+// Returns cos(ang) scaled by 16384 (Q14) for Build 2048-unit angle.
+// 0 => +16384, 512 => 0, 1024 => -16384, 1536 => 0.
+@overflow(wrap)
+fn cos_build_q14(ang: i32) -> i32 {
+    sin_build_q14(ang + 512i32)
+}
+
+// Rounds (val * len) / 16384 symmetrically to the nearest integer.
+fn scale_q14_round(val: i32, len: i64) -> i64 {
+    let prod = val.to_i64() * len
+    if prod >= 0i64 {
+        (prod + 8192i64) / 16384i64
+    } else {
+        0i64 - (((0i64 - prod) + 8192i64) / 16384i64)
+    }
+}
+
+// Transforms a world coordinate to screen space in i64 without overflow or premature i32 truncation.
+// zoom is clamped to [1, 1_048_576], so (world - cam) * zoom <= ~4.5e15 << i64::MAX.
+fn world_to_screen(world: i32, cam: i32, half_fb: i64, zoom: i64) -> i64 {
+    let delta = world.to_i64() - cam.to_i64()
+    half_fb + ((delta * zoom) >> 12i64)
+}
+
+// Draws the player start crosshair and Build-angle facing arrow.
+@overflow(wrap)
+fn draw_player_marker(mut fb: [u8], fb_w: u32, fb_h: u32, psx: i64, psy: i64, start_ang: i32) {
+    let r: u8 = 80u8
+    let g: u8 = 230u8
+    let b: u8 = 120u8
+    let a: u8 = 255u8
+
+    // Crosshair centered at player start.
+    draw_line_i64(mut fb, fb_w, fb_h, psx - 4i64, psy, psx + 4i64, psy, r, g, b, a)
+    draw_line_i64(mut fb, fb_w, fb_h, psx, psy - 4i64, psx, psy + 4i64, r, g, b, a)
+
+    // Facing arrow shaft (length 14px). Build angles: 0=+X east, 512=+Y south, 1024=-X west, 1536=-Y north.
+    let tip_x = psx + scale_q14_round(cos_build_q14(start_ang), 14i64)
+    let tip_y = psy + scale_q14_round(sin_build_q14(start_ang), 14i64)
+    draw_line_i64(mut fb, fb_w, fb_h, psx, psy, tip_x, tip_y, r, g, b, a)
+
+    // Arrowhead wings pointing back from tip at start_ang + 1024 +/- 224.
+    let back_ang = start_ang + 1024i32
+    let left_ang = back_ang - 224i32
+    let right_ang = back_ang + 224i32
+    let lx = tip_x + scale_q14_round(cos_build_q14(left_ang), 5i64)
+    let ly = tip_y + scale_q14_round(sin_build_q14(left_ang), 5i64)
+    let rx = tip_x + scale_q14_round(cos_build_q14(right_ang), 5i64)
+    let ry = tip_y + scale_q14_round(sin_build_q14(right_ang), 5i64)
+    draw_line_i64(mut fb, fb_w, fb_h, tip_x, tip_y, lx, ly, r, g, b, a)
+    draw_line_i64(mut fb, fb_w, fb_h, tip_x, tip_y, rx, ry, r, g, b, a)
+}
+
+// Renders a top-down 2D map view into the w x h RGBA32 framebuffer.
+// Draws portal walls first in muted burgundy, solid walls on top in bright bone,
+// and the player start crosshair + facing arrow in green.
+pub fn render_map2d(
+    mut fb: [u8],
+    fb_w: u32,
+    fb_h: u32,
+    walls: [Wall2D],
+    start_x: i32,
+    start_y: i32,
+    start_ang: i32,
+    cam_x: i32,
+    cam_y: i32,
+    zoom_q8: i32,
+) {
+    if fb_w == 0u32 || fb_h == 0u32 || !fb_has_size(fb.len(), fb_w, fb_h) {
+        return
+    }
+
+    clear(mut fb, fb_w, fb_h, 16u8, 12u8, 16u8, 255u8)
+
+    let zoom: i64 = if zoom_q8 <= 0i32 {
+        256i64
+    } else if zoom_q8 > 1048576i32 {
+        1048576i64
+    } else {
+        zoom_q8.to_i64()
+    }
+
+    let half_w = (fb_w / 2u32).to_i64()
+    let half_h = (fb_h / 2u32).to_i64()
+    let wall_count = walls.len()
+
+    // Pass 1: portal walls in muted amber/burgundy so solid boundaries draw cleanly on top.
+    loop (i: u64 = 0u64) {
+        if i >= wall_count {
+            break
+        }
+        let w = walls[i]
+        if w.is_portal {
+            let x1 = world_to_screen(w.x1, cam_x, half_w, zoom)
+            let y1 = world_to_screen(w.y1, cam_y, half_h, zoom)
+            let x2 = world_to_screen(w.x2, cam_x, half_w, zoom)
+            let y2 = world_to_screen(w.y2, cam_y, half_h, zoom)
+            draw_line_i64(mut fb, fb_w, fb_h, x1, y1, x2, y2, 130u8, 52u8, 48u8, 255u8)
+        }
+        continue(i + 1u64)
+    }
+
+    // Pass 2: solid walls in bright bone/crimson-white.
+    loop (i: u64 = 0u64) {
+        if i >= wall_count {
+            break
+        }
+        let w = walls[i]
+        if !w.is_portal {
+            let x1 = world_to_screen(w.x1, cam_x, half_w, zoom)
+            let y1 = world_to_screen(w.y1, cam_y, half_h, zoom)
+            let x2 = world_to_screen(w.x2, cam_x, half_w, zoom)
+            let y2 = world_to_screen(w.y2, cam_y, half_h, zoom)
+            draw_line_i64(mut fb, fb_w, fb_h, x1, y1, x2, y2, 235u8, 220u8, 210u8, 255u8)
+        }
+        continue(i + 1u64)
+    }
+
+    let psx = world_to_screen(start_x, cam_x, half_w, zoom)
+    let psy = world_to_screen(start_y, cam_y, half_h, zoom)
+    draw_player_marker(mut fb, fb_w, fb_h, psx, psy, start_ang)
+}

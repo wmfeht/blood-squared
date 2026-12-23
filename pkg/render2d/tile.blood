@@ -1,0 +1,198 @@
+namespace render2d
+
+// Computes distance from a negative i64 to 0 as u64 without overflowing at i64::MIN.
+fn neg_dist_u64(v: i64) -> u64 {
+    (0i64 - (v + 1i64)).to_u64() + 1u64
+}
+
+// Computes min(fb_dim, dst + scaled_dim) safely without overflow.
+fn clip_span_end(dst: i64, scaled_dim: u64, fb_dim: i64) -> i64 {
+    if dst >= fb_dim {
+        return fb_dim
+    }
+    if dst >= 0i64 {
+        let room = (fb_dim - dst).to_u64()
+        if scaled_dim >= room {
+            fb_dim
+        } else {
+            dst + scaled_dim.to_i64()
+        }
+    } else {
+        let dist = neg_dist_u64(dst)
+        if scaled_dim <= dist {
+            return 0i64
+        }
+        let past_zero = scaled_dim - dist
+        if past_zero >= fb_dim.to_u64() {
+            fb_dim
+        } else {
+            past_zero.to_i64()
+        }
+    }
+}
+
+// Computes signed centered offset (fb_dim - scaled_dim) / 2 safely in i64.
+fn centered_offset_i64(fb_dim: u32, scaled_dim: u64) -> i64 {
+    let f = fb_dim.to_u64()
+    if f >= scaled_dim {
+        ((f - scaled_dim) / 2u64).to_i64()
+    } else {
+        let half = (scaled_dim - f) / 2u64
+        if half > 9223372036854775807u64 {
+            -9223372036854775807i64
+        } else {
+            0i64 - half.to_i64()
+        }
+    }
+}
+
+// Internal i64-offset column-major indexed tile blitter with dark checkerboard behind transparent (255) pixels.
+fn blit_tile_indexed_i64(
+    mut fb: [u8],
+    fb_w: u32,
+    fb_h: u32,
+    tile_w: u32,
+    tile_h: u32,
+    pixels_col_major: [u8],
+    pal_rgb: [u8],
+    dst_x: i64,
+    dst_y: i64,
+    scale: u32,
+) {
+    if fb_w == 0u32 || fb_h == 0u32 || !fb_has_size(fb.len(), fb_w, fb_h) {
+        return
+    }
+    if tile_w == 0u32 || tile_h == 0u32 || pal_rgb.len() < 768u64 {
+        return
+    }
+    let tw = tile_w.to_u64()
+    let th = tile_h.to_u64()
+    if pixels_col_major.len() < tw * th {
+        return
+    }
+
+    let s: u64 = if scale == 0u32 { 1u64 } else { scale.to_u64() }
+    let scaled_w = tw * s
+    let scaled_h = th * s
+    let fb_wi = fb_w.to_i64()
+    let fb_hi = fb_h.to_i64()
+
+    let vis_x0: i64 = if dst_x < 0i64 { 0i64 } else { dst_x }
+    let vis_y0: i64 = if dst_y < 0i64 { 0i64 } else { dst_y }
+    let vis_x1 = clip_span_end(dst_x, scaled_w, fb_wi)
+    let vis_y1 = clip_span_end(dst_y, scaled_h, fb_hi)
+
+    if vis_x0 >= vis_x1 || vis_y0 >= vis_y1 {
+        return
+    }
+
+    let dist_x: u64 = if dst_x < 0i64 { neg_dist_u64(dst_x) } else { 0u64 }
+    let dist_y: u64 = if dst_y < 0i64 { neg_dist_u64(dst_y) } else { 0u64 }
+    let check_cell: u64 = if s <= 8u64 { s } else { 8u64 }
+    let stride = fb_w.to_u64() * 4u64
+
+    loop (py: i64 = vis_y0) {
+        if py >= vis_y1 {
+            break
+        }
+        let rel_y: u64 = if dst_y >= 0i64 { (py - dst_y).to_u64() } else { py.to_u64() + dist_y }
+        let ty = rel_y / s
+        let cy_cell = rel_y / check_cell
+        let row_off = py.to_u64() * stride
+
+        loop (px: i64 = vis_x0) {
+            if px >= vis_x1 {
+                break
+            }
+            let rel_x: u64 = if dst_x >= 0i64 { (px - dst_x).to_u64() } else { px.to_u64() + dist_x }
+            let tx = rel_x / s
+            let idx = pixels_col_major[tx * th + ty]
+            let off = row_off + px.to_u64() * 4u64
+
+            if idx == 255u8 {
+                let cx_cell = rel_x / check_cell
+                let light = ((cx_cell + cy_cell) & 1u64) == 0u64
+                if light {
+                    fb[off] = 44u8
+                    fb[off + 1u64] = 38u8
+                    fb[off + 2u64] = 48u8
+                    fb[off + 3u64] = 255u8
+                } else {
+                    fb[off] = 28u8
+                    fb[off + 1u64] = 24u8
+                    fb[off + 2u64] = 32u8
+                    fb[off + 3u64] = 255u8
+                }
+            } else {
+                let p_off = idx.to_u64() * 3u64
+                fb[off] = pal_rgb[p_off]
+                fb[off + 1u64] = pal_rgb[p_off + 1u64]
+                fb[off + 2u64] = pal_rgb[p_off + 2u64]
+                fb[off + 3u64] = 255u8
+            }
+
+            continue(px + 1i64)
+        }
+
+        continue(py + 1i64)
+    }
+}
+
+// Blits a column-major 8-bit indexed tile at (dst_x, dst_y) with integer scaling.
+// Pixel (x, y) is read from pixels_col_major[x * tile_h + y].
+// Color index 255 is transparent and reveals a subtle dark checkerboard background.
+pub fn blit_tile_indexed(
+    mut fb: [u8],
+    fb_w: u32,
+    fb_h: u32,
+    tile_w: u32,
+    tile_h: u32,
+    pixels_col_major: [u8],
+    pal_rgb: [u8],
+    dst_x: i32,
+    dst_y: i32,
+    scale: u32,
+) {
+    blit_tile_indexed_i64(
+        mut fb,
+        fb_w,
+        fb_h,
+        tile_w,
+        tile_h,
+        pixels_col_major,
+        pal_rgb,
+        dst_x.to_i64(),
+        dst_y.to_i64(),
+        scale,
+    )
+}
+
+// Clears the framebuffer to a dark background and renders a scaled indexed tile centered.
+// Oversized tiles larger than the framebuffer center cleanly and clip on all sides.
+pub fn render_tile_centered(
+    mut fb: [u8],
+    fb_w: u32,
+    fb_h: u32,
+    tile_w: u32,
+    tile_h: u32,
+    pixels_col_major: [u8],
+    pal_rgb: [u8],
+    scale: u32,
+) {
+    if fb_w == 0u32 || fb_h == 0u32 || !fb_has_size(fb.len(), fb_w, fb_h) {
+        return
+    }
+    clear(mut fb, fb_w, fb_h, 16u8, 12u8, 16u8, 255u8)
+    if tile_w == 0u32 || tile_h == 0u32 || pal_rgb.len() < 768u64 {
+        return
+    }
+    let tw = tile_w.to_u64()
+    let th = tile_h.to_u64()
+    if pixels_col_major.len() < tw * th {
+        return
+    }
+    let s: u64 = if scale == 0u32 { 1u64 } else { scale.to_u64() }
+    let dst_x = centered_offset_i64(fb_w, tw * s)
+    let dst_y = centered_offset_i64(fb_h, th * s)
+    blit_tile_indexed_i64(mut fb, fb_w, fb_h, tile_w, tile_h, pixels_col_major, pal_rgb, dst_x, dst_y, scale)
+}
