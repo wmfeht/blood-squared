@@ -772,7 +772,7 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
                 let dmg = (20i32 + world.rng.random(10i32)) << 4i32
                 if ti_st == STAT_DUDE || ti_st == STAT_THING {
                     let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
-                    let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 240i32, cap)
+                    let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 480i32, cap)
                     world.actors.burn_time[ti] = bt.to_u16()
                     world.actors.burn_source[ti] = owner
                     stick_flare_to_actor(mut world, ai, cm.hit_sprite, fx, fy, fz)

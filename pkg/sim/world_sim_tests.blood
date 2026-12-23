@@ -299,3 +299,43 @@ test "E1M1 raycast_world and cansee_geom block walls, closed door, ROR floors, a
         assert cansee_geom(w, c402x, c402y, c402z, c402s, 9500i32, 32000i32, -22528i32, SectorId { raw: 85u16 })
     }
 }
+
+test "buried zombie starts buried and burning dudes play fire run and charred death SEQs" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        assert w.actors.picnum[226] == ZOMBIE_BURIED_IDLE_PICNUM
+        assert (w.actors.cstat[226] & (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)) == 0u16
+
+        init_dude_idle_seqs(mut w, assets)
+        assert w.actors.seq_id[226] == SEQ_ZOMBIE_BASE + 12i16
+        assert w.actors.picnum[226] == ZOMBIE_BURIED_IDLE_PICNUM
+        assert (w.actors.cstat[226] & (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)) == 0u16
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        let bc = w.actors.spawn(900i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_BURNING_CULTIST, 2825i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 480i32)
+        let bci = bc.index.to_u64()
+        ai_new_state(mut w, assets, bci, AiState.CultistBurnGoto, mut cmds)
+        assert w.actors.seq_id[bci] == SEQ_BURN_CULTIST_BASE + 3i16
+        assert w.actors.picnum[bci] == 3321i16
+        act_kill_dude(mut w, assets, bci, DMG_BURN, 100i32, w.player.sprite_id, mut cmds)
+        assert w.actors.seq_id[bci] == SEQ_BURN_CULTIST_BASE + 15i16
+        assert w.actors.picnum[bci] == 2938i16
+
+        let bz = w.actors.spawn(1000i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_BURNING_ZOMBIE, 1170i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 192i32)
+        let bzi = bz.index.to_u64()
+        ai_new_state(mut w, assets, bzi, AiState.ZombieABurnGoto, mut cmds)
+        assert w.actors.seq_id[bzi] == SEQ_ZOMBIE_BASE + 3i16
+        assert w.actors.picnum[bzi] == 3321i16
+        act_kill_dude(mut w, assets, bzi, DMG_BURN, 100i32, w.player.sprite_id, mut cmds)
+        assert w.actors.seq_id[bzi] == SEQ_ZOMBIE_BASE + 13i16
+        assert w.actors.picnum[bzi] == 2938i16
+
+        let az = w.actors.spawn(1100i32, 512i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_ZOMBIE_AXE, 1170i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+        let azi = az.index.to_u64()
+        act_kill_dude(mut w, assets, azi, DMG_BURN, 100i32, w.player.sprite_id, mut cmds)
+        assert w.actors.seq_id[azi] == SEQ_ZOMBIE_BASE + 13i16
+        assert w.actors.picnum[azi] == 2938i16
+    }
+}

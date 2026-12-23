@@ -178,15 +178,17 @@ pub fn ai_new_state(mut world: World, assets: SimAssets, ai: u64, state: AiState
 
     match state {
         .CultistIdle => seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds),
-        .CultistChase | .CultistGoto | .CultistSearch | .CultistBurnGoto | .CultistBurnSearch => {
+        .CultistChase | .CultistGoto | .CultistSearch => {
             if state == .CultistGoto {
                 world.actors.ai_timer[ai] = 600i32
-            } else if state == .CultistSearch || state == .CultistBurnSearch {
+            } else if state == .CultistSearch {
                 world.actors.ai_timer[ai] = 1800i32
-            } else if state == .CultistBurnGoto {
-                world.actors.ai_timer[ai] = 3600i32
             }
             seq_spawn(mut world, assets, ai, base + 9i16, SeqCallback.None, mut cmds)
+        }
+        .CultistBurnGoto | .CultistBurnSearch => {
+            world.actors.ai_timer[ai] = 3600i32
+            seq_spawn(mut world, assets, ai, base + 3i16, SeqCallback.None, mut cmds)
         }
         .CultistDodge => {
             world.actors.ai_timer[ai] = 90i32
@@ -220,13 +222,15 @@ pub fn ai_new_state(mut world: World, assets: SimAssets, ai: u64, state: AiState
             world.actors.ai_timer[ai] = if state == .ZombieAPonder { 60i32 } else { 0i32 }
             seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds)
         }
-        .ZombieAChase | .ZombieAGoto | .ZombieASearch | .ZombieABurnGoto | .ZombieABurnSearch => {
-            if state == .ZombieAGoto || state == .ZombieASearch || state == .ZombieABurnSearch {
+        .ZombieAChase | .ZombieAGoto | .ZombieASearch => {
+            if state == .ZombieAGoto || state == .ZombieASearch {
                 world.actors.ai_timer[ai] = 1800i32
-            } else if state == .ZombieABurnGoto {
-                world.actors.ai_timer[ai] = 3600i32
             }
             seq_spawn(mut world, assets, ai, base + 8i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieABurnGoto | .ZombieABurnSearch => {
+            world.actors.ai_timer[ai] = 3600i32
+            seq_spawn(mut world, assets, ai, base + 3i16, SeqCallback.None, mut cmds)
         }
         .ZombieAHack => {
             world.actors.ai_timer[ai] = 80i32
@@ -484,12 +488,47 @@ pub fn act_kill_dude(mut world: World, assets: SimAssets, ai: u64, dmg_type: u8,
 
     let info = dude_info(kind)
     let is_gib = dmg_type == DMG_EXPLODE && raw_dmg >= 160i32
-    let die_seq = if is_gib { info.seq_start_id + 2i16 } else { info.seq_start_id + 1i16 }
-    let die_sfx = if is_gib {
+    let is_burn_kill = dmg_type == DMG_BURN
+    if is_burn_kill {
+        emit_audio(mut world, SFX_TREE_BURN, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+    }
+    let die_seq = if kind == DUDE_BURNING_CULTIST {
+        info.seq_start_id + 15i16
+    } else if kind == DUDE_BURNING_ZOMBIE {
+        info.seq_start_id + 13i16
+    } else if is_burn_kill && (kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED) {
+        info.seq_start_id + 13i16
+    } else if is_burn_kill && kind == DUDE_CULTIST_SHOTGUN {
+        info.seq_start_id + 3i16
+    } else if is_gib {
+        info.seq_start_id + 2i16
+    } else {
+        info.seq_start_id + 1i16
+    }
+    let die_cb = if kind == DUDE_BURNING_CULTIST || kind == DUDE_BURNING_ZOMBIE || is_burn_kill {
+        SeqCallback.None
+    } else if is_gib {
+        SeqCallback.DudeToGib
+    } else {
+        SeqCallback.None
+    }
+    let die_sfx = if kind == DUDE_BURNING_CULTIST {
+        if is_burn_kill && world.rng.chance(16384i32) {
+            SFX_PLAYER_DIE_BURN
+        } else {
+            SFX_CULTIST_DIE + world.rng.random(2i32)
+        }
+    } else if kind == DUDE_BURNING_ZOMBIE {
+        if is_burn_kill && world.rng.chance(32768i32) {
+            SFX_ZOMBIE_BURN_DIE
+        } else {
+            SFX_ZOMBIE_DIE + world.rng.random(2i32)
+        }
+    } else if is_gib {
         SFX_DIE_GIB
-    } else if kind == DUDE_CULTIST_SHOTGUN || kind == DUDE_BURNING_CULTIST {
+    } else if kind == DUDE_CULTIST_SHOTGUN {
         SFX_CULTIST_DIE + world.rng.random(2i32)
-    } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED || kind == DUDE_BURNING_ZOMBIE {
+    } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED {
         SFX_ZOMBIE_DIE + world.rng.random(2i32)
     } else if kind == DUDE_BAT {
         SFX_BAT_BASE + 2i32
@@ -506,7 +545,7 @@ pub fn act_kill_dude(mut world: World, assets: SimAssets, ai: u64, dmg_type: u8,
     world.actors.stat[ai] = STAT_DECORATION
     world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
     world.actors.burn_time[ai] = 0u16
-    seq_spawn(mut world, assets, ai, die_seq, if is_gib { SeqCallback.DudeToGib } else { SeqCallback.None }, mut cmds)
+    seq_spawn(mut world, assets, ai, die_seq, die_cb, mut cmds)
 }
 
 pub fn ai_damage_sprite(mut world: World, assets: SimAssets, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
@@ -601,5 +640,25 @@ pub fn step_burning_dudes(mut world: World, mut cmds: Vec<WorldCmd>) {
             dmg_type: DMG_BURN,
             causer: world.actors.burn_source[ai],
         })
+    }
+}
+
+pub fn init_dude_idle_seqs(mut world: World, assets: SimAssets) {
+    let cmds: Vec<WorldCmd> = Vec.new()
+    let p_idx = world.player.sprite_id.index
+    let p_gen = world.player.sprite_id.gen
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE {
+            continue
+        }
+        if ai.to_u16() == p_idx && world.actors.gen[ai] == p_gen {
+            continue
+        }
+        let st = world.actors.ai_state[ai]
+        if st == .None || st == .Dead {
+            continue
+        }
+        ai_new_state(mut world, assets, ai, st, mut cmds)
     }
 }

@@ -79,10 +79,15 @@ fn populate_actors_from_map(mut geo: formats.BloodMap) -> ActorStore {
         }
         let clip_d = sp.clipdist
         let cstat = sp.cstat
+        let picnum = sp.picnum
         if stat_u8 == STAT_DUDE && is_dude_kind(sp.lotag) {
             let di = dude_info(sp.lotag)
             hp_raw = di.start_health << 4i32
             clip_d = di.clip_dist
+            if sp.lotag == DUDE_ZOMBIE_BURIED {
+                picnum = ZOMBIE_BURIED_IDLE_PICNUM
+                cstat = cstat & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
+            }
         } else if stat_u8 == STAT_THING && sp.lotag >= THING_BASE && sp.lotag < 460i16 {
             let ti = thing_info(sp.lotag)
             hp_raw = ti.start_health << 4i32
@@ -104,7 +109,7 @@ fn populate_actors_from_map(mut geo: formats.BloodMap) -> ActorStore {
             SectorId { raw: sect_raw },
             stat_u8,
             sp.lotag,
-            sp.picnum,
+            picnum,
             cstat,
             sp.shade,
             sp.pal,

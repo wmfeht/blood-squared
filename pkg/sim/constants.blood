@@ -436,6 +436,8 @@ pub const SFX_ZOMBIE_STAND: i32 = 1102i32
 pub const SFX_ZOMBIE_ALERT: i32 = 1103i32
 pub const SFX_ZOMBIE_BURN: i32 = 1106i32
 pub const SFX_ZOMBIE_DIE: i32 = 1108i32
+pub const SFX_ZOMBIE_BURN_DIE: i32 = 1109i32
+pub const ZOMBIE_BURIED_IDLE_PICNUM: i16 = 3055i16
 pub const SFX_BAT_BASE: i32 = 2000i32
 pub const SFX_RAT_BASE: i32 = 2100i32
 
