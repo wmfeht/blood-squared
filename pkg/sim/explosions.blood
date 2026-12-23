@@ -1,0 +1,343 @@
+namespace sim
+
+const FLAG_EXPLOSION_ONESHOT_DONE: u8 = 8u8
+
+@derive(Copy)
+pub struct ExplodeInfo {
+    pub repeat: u8,
+    pub dmg: i32,
+    pub dmg_rng: i32,
+    pub radius: i32,
+    pub at10: i32,
+    pub burn: i32,
+    pub ticks: i32,
+    pub quake: i32,
+    pub flash: i32,
+}
+
+/// Exact NBlood explodeInfo[0..7] table (actor.cpp:2268-2355).
+pub fn explode_info(n_type: i16) -> ExplodeInfo {
+    if n_type == 0i16 {
+        ExplodeInfo { repeat: 40u8, dmg: 10i32, dmg_rng: 10i32, radius: 75i32, at10: 450i32, burn: 0i32, ticks: 60i32, quake: 80i32, flash: 40i32 }
+    } else if n_type == 1i16 {
+        ExplodeInfo { repeat: 80u8, dmg: 20i32, dmg_rng: 10i32, radius: 150i32, at10: 900i32, burn: 0i32, ticks: 60i32, quake: 160i32, flash: 60i32 }
+    } else if n_type == 2i16 {
+        ExplodeInfo { repeat: 120u8, dmg: 40i32, dmg_rng: 15i32, radius: 225i32, at10: 1350i32, burn: 0i32, ticks: 60i32, quake: 240i32, flash: 80i32 }
+    } else if n_type == 3i16 {
+        ExplodeInfo { repeat: 80u8, dmg: 5i32, dmg_rng: 10i32, radius: 120i32, at10: 20i32, burn: 10i32, ticks: 60i32, quake: 0i32, flash: 40i32 }
+    } else if n_type == 4i16 {
+        ExplodeInfo { repeat: 120u8, dmg: 10i32, dmg_rng: 10i32, radius: 180i32, at10: 40i32, burn: 10i32, ticks: 60i32, quake: 0i32, flash: 80i32 }
+    } else if n_type == 5i16 {
+        ExplodeInfo { repeat: 160u8, dmg: 15i32, dmg_rng: 10i32, radius: 240i32, at10: 60i32, burn: 10i32, ticks: 60i32, quake: 0i32, flash: 120i32 }
+    } else if n_type == 6i16 {
+        ExplodeInfo { repeat: 40u8, dmg: 20i32, dmg_rng: 10i32, radius: 120i32, at10: 0i32, burn: 10i32, ticks: 30i32, quake: 60i32, flash: 40i32 }
+    } else {
+        ExplodeInfo { repeat: 80u8, dmg: 20i32, dmg_rng: 10i32, radius: 150i32, at10: 800i32, burn: 5i32, ticks: 60i32, quake: 160i32, flash: 60i32 }
+    }
+}
+
+@derive(Copy)
+pub struct ThingInfo {
+    pub start_health: i32,
+    pub mass: i32,
+    pub dmg_control: [i32; 7],
+}
+
+pub fn thing_info(kind: i16) -> ThingInfo {
+    if kind == THING_TNT_BARREL {
+        ThingInfo { start_health: 25i32, mass: 250i32, dmg_control: [256i32, 256i32, 128i32, 64i32, 0i32, 0i32, 128i32] }
+    } else if kind == THING_WALL_CRACK {
+        ThingInfo { start_health: 50i32, mass: 0i32, dmg_control: [0i32, 0i32, 0i32, 256i32, 0i32, 0i32, 0i32] }
+    } else if kind == THING_FLAMMABLE_TREE {
+        ThingInfo { start_health: 1i32, mass: 0i32, dmg_control: [0i32, 256i32, 0i32, 256i32, 0i32, 0i32, 128i32] }
+    } else if kind == THING_OBJECT_GIB {
+        ThingInfo { start_health: 10i32, mass: 2i32, dmg_control: [256i32, 0i32, 256i32, 256i32, 0i32, 0i32, 128i32] }
+    } else if kind == THING_OBJECT_EXPLODE {
+        ThingInfo { start_health: 20i32, mass: 2i32, dmg_control: [0i32, 0i32, 0i32, 256i32, 0i32, 0i32, 128i32] }
+    } else {
+        ThingInfo { start_health: 10i32, mass: 10i32, dmg_control: [256i32, 256i32, 256i32, 256i32, 0i32, 0i32, 256i32] }
+    }
+}
+
+pub fn act_explode_sprite(mut world: World, assets: SimAssets, target: SpriteId, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(target) {
+        return
+    }
+    let ai = target.index.to_u64()
+    if world.actors.stat[ai] == STAT_EXPLOSION {
+        return
+    }
+    let kind = world.actors.kind[ai]
+    let n_type = EXPLOSION_STANDARD
+    let sfx_id = SFX_EXPLODE_MED
+    if kind == THING_TNT_BARREL {
+        n_type = EXPLOSION_LARGE
+        sfx_id = SFX_EXPLODE_LARGE
+    } else if kind == TRAP_EXPLODER {
+        n_type = EXPLOSION_STANDARD
+        sfx_id = SFX_EXPLODE_MED
+    }
+    let info = explode_info(n_type)
+    world.actors.stat[ai] = STAT_EXPLOSION
+    world.actors.kind[ai] = n_type
+    world.actors.vel_x[ai] = 0i32
+    world.actors.vel_y[ai] = 0i32
+    world.actors.vel_z[ai] = 0i32
+    world.actors.xrepeat[ai] = info.repeat
+    world.actors.yrepeat[ai] = info.repeat
+    world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_INVISIBLE))
+    world.actors.flags[ai] = world.actors.flags[ai] & (255u8 ^ (3u8 | FLAG_EXPLOSION_ONESHOT_DONE))
+    world.actors.owner[ai] = causer
+    let xi = world.actors.xspr_idx[ai].raw.to_u64()
+    if xi > 0u64 && xi < world.geo.x_sprites.len() {
+        world.geo.x_sprites[xi].target = 0i16
+        world.geo.x_sprites[xi].data1 = info.ticks
+        world.geo.x_sprites[xi].data2 = info.quake
+        world.geo.x_sprites[xi].data3 = info.flash
+    } else {
+        // Fallback for sprites without an XSprite: pack remaining ticks in timer.
+        world.actors.timer[ai] = info.ticks.to_u16()
+    }
+    // Emit via WorldCmd.PlaySfx so apply_commands_assets triggers ai_alert_radius (16384).
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: sfx_id,
+        chan_id: -1i32,
+        x: world.actors.pos_x[ai],
+        y: world.actors.pos_y[ai],
+        z: world.actors.pos_z[ai],
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    seq_spawn(mut world, assets, ai, SEQ_EXPL_C2, SeqCallback.None, mut cmds)
+}
+
+/// Exact NBlood ConcussSprite inverse-square falloff (actor.cpp:2635-2677).
+pub fn concuss_sprite(mut world: World, target: SpriteId, ox: i32, oy: i32, oz: i32, at10: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(target) || at10 <= 0i32 {
+        return
+    }
+    let ti = target.index.to_u64()
+    let dx = (world.actors.pos_x[ti] - ox).to_i64()
+    let dy = (world.actors.pos_y[ti] - oy).to_i64()
+    let dz = ((world.actors.pos_z[ti] - oz) >> 4i32).to_i64()
+    let dist2 = 0x40000i64 + dx * dx + dy * dy + dz * dz
+    if dist2 <= 0i64 {
+        return
+    }
+    let dmg = ((0x40000i64 * at10.to_i64()) / dist2).to_i32()
+    if (world.actors.flags[ti] & PHYS_MOVE) != 0u8 {
+        let kind = world.actors.kind[ti]
+        let mass = if is_dude_kind(kind) {
+            dude_info(kind).mass
+        } else if kind >= THING_BASE && kind < 460i16 {
+            thing_info(kind).mass
+        } else {
+            0i32
+        }
+        if mass > 0i32 {
+            let tw = world.actors.tile_w[ti].to_i64()
+            let th = world.actors.tile_h[ti].to_i64()
+            let xr = world.actors.xrepeat[ti].to_i64()
+            let yr = world.actors.yrepeat[ti].to_i64()
+            let size = (tw * xr * th * yr) >> 1i64
+            let t = ((dmg.to_i64() * size) / mass.to_i64()).to_i32()
+            world.actors.vel_x[ti] = world.actors.vel_x[ti] + mulscale16(t, dx.to_i32())
+            world.actors.vel_y[ti] = world.actors.vel_y[ti] + mulscale16(t, dy.to_i32())
+            world.actors.vel_z[ti] = world.actors.vel_z[ti] + mulscale16(t, dz.to_i32())
+        }
+    }
+    if dmg > 0i32 {
+        if target.index == world.player.sprite_id.index && target.gen == world.player.sprite_id.gen {
+            cmds.push(WorldCmd.DamagePlayer { dmg: dmg, dmg_type: DMG_EXPLODE, causer: causer })
+        } else {
+            cmds.push(WorldCmd.DamageActor { target: target, dmg: dmg, dmg_type: DMG_EXPLODE, causer: causer })
+        }
+    }
+}
+
+/// Separate linear-falloff helper mirroring NBlood actRadiusDamage (actor.cpp:2716-2785).
+pub fn act_radius_damage(
+    mut world: World,
+    causer: SpriteId,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    radius_xy: i32,
+    dmg_type: u8,
+    base_dmg: i32,
+    dist_dmg: i32,
+    mut cmds: Vec<WorldCmd>,
+) {
+    if radius_xy <= 0i32 {
+        return
+    }
+    let na = world.actors.len()
+    let r_f = radius_xy.to_f64()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] {
+            continue
+        }
+        let st = world.actors.stat[ai]
+        if st != STAT_DUDE && st != STAT_THING {
+            continue
+        }
+        let dx = (world.actors.pos_x[ai] - ox).to_f64()
+        let dy = (world.actors.pos_y[ai] - oy).to_f64()
+        let dz = ((world.actors.pos_z[ai] - oz) >> 4i32).to_f64()
+        let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist >= r_f {
+            continue
+        }
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        let linear = base_dmg + (((radius_xy - dist.to_i32()) * dist_dmg) / radius_xy)
+        let dmg = linear << 4i32
+        if dmg <= 0i32 {
+            continue
+        }
+        if id.index == world.player.sprite_id.index && id.gen == world.player.sprite_id.gen {
+            cmds.push(WorldCmd.DamagePlayer { dmg: dmg, dmg_type: dmg_type, causer: causer })
+        } else {
+            cmds.push(WorldCmd.DamageActor { target: id, dmg: dmg, dmg_type: dmg_type, causer: causer })
+        }
+    }
+}
+
+pub fn apply_damage_thing(mut world: World, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] || raw_dmg <= 0i32 {
+        return
+    }
+    let xi = world.actors.xspr_idx[ai].raw.to_u64()
+    if xi > 0u64 && xi < world.geo.x_sprites.len() {
+        if world.geo.x_sprites[xi].locked {
+            return
+        }
+    }
+    let kind = world.actors.kind[ai]
+    let info = thing_info(kind)
+    let dt_i = dmg_type.to_u64()
+    let factor = if dt_i < 7u64 { info.dmg_control[dt_i] } else { 0i32 }
+    if factor == 0i32 {
+        return
+    }
+    let dmg = if factor != 256i32 { mulscale8(raw_dmg, factor) } else { raw_dmg }
+    if dmg <= 0i32 {
+        return
+    }
+    if world.actors.hp[ai] <= 0i32 {
+        return
+    }
+    world.actors.hp[ai] = clip_low_i32(world.actors.hp[ai] - dmg, 0i32)
+    if world.actors.hp[ai] <= 0i32 {
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        if kind == THING_TNT_BARREL {
+            let xi_b = world.actors.xspr_idx[ai].raw.to_u64()
+            if xi_b > 0u64 && xi_b < world.geo.x_sprites.len() {
+                tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
+            } else {
+                cmds.push(WorldCmd.ExplodeSprite { target: id, causer: causer })
+            }
+        } else if kind == THING_FLAMMABLE_TREE {
+            tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: SFX_TREE_BURN,
+                chan_id: -1i32,
+                x: world.actors.pos_x[ai],
+                y: world.actors.pos_y[ai],
+                z: world.actors.pos_z[ai],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+            cmds.push(WorldCmd.DespawnActor { target: id })
+        } else {
+            tr_trigger_sprite(mut world, ai, CMD_OFF, causer, mut cmds)
+        }
+    }
+}
+
+pub fn step_explosions(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let decay = K_TICS_PER_FRAME.to_i32()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_EXPLOSION {
+            continue
+        }
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        let info = explode_info(world.actors.kind[ai])
+        let ox = world.actors.pos_x[ai]
+        let oy = world.actors.pos_y[ai]
+        let oz = world.actors.pos_z[ai]
+        let causer = world.actors.owner[ai]
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        let has_xspr = xi > 0u64 && xi < world.geo.x_sprites.len()
+        let data1 = if has_xspr { world.geo.x_sprites[xi].data1 } else { world.actors.timer[ai].to_i32() }
+        let data2 = if has_xspr { world.geo.x_sprites[xi].data2 } else { 0i32 }
+        let data3 = if has_xspr { world.geo.x_sprites[xi].data3 } else { 0i32 }
+
+        // CheckProximity uses radius << 4 Build XY units.
+        let prox_r = (info.radius << 4i32).to_f64()
+        let prox_r2 = prox_r * prox_r
+        if data1 > 0i32 {
+            let dealt_oneshot = if has_xspr {
+                world.geo.x_sprites[xi].target != 0i16
+            } else {
+                (world.actors.flags[ai] & FLAG_EXPLOSION_ONESHOT_DONE) != 0u8
+            }
+            for ti in 0u64..na {
+                if !world.actors.alive[ti] || ti == ai {
+                    continue
+                }
+                let st = world.actors.stat[ti]
+                if st != STAT_DUDE && st != STAT_THING {
+                    continue
+                }
+                let dx = (world.actors.pos_x[ti] - ox).to_f64()
+                let dy = (world.actors.pos_y[ti] - oy).to_f64()
+                if dx * dx + dy * dy > prox_r2 {
+                    continue
+                }
+                let tid = SpriteId { index: ti.to_u16(), gen: world.actors.gen[ti] }
+                if st == STAT_DUDE {
+                    if info.dmg > 0i32 && !dealt_oneshot {
+                        dealt_oneshot = true
+                        if has_xspr {
+                            world.geo.x_sprites[xi].target = 1i16
+                        } else {
+                            world.actors.flags[ai] = world.actors.flags[ai] | FLAG_EXPLOSION_ONESHOT_DONE
+                        }
+                        let os_dmg = (info.dmg + world.rng.random(info.dmg_rng)) << 4i32
+                        if tid.index == world.player.sprite_id.index && tid.gen == world.player.sprite_id.gen {
+                            cmds.push(WorldCmd.DamagePlayer { dmg: os_dmg, dmg_type: DMG_FALL, causer: causer })
+                        } else {
+                            cmds.push(WorldCmd.DamageActor { target: tid, dmg: os_dmg, dmg_type: DMG_FALL, causer: causer })
+                        }
+                    }
+                    if info.at10 > 0i32 {
+                        concuss_sprite(mut world, tid, ox, oy, oz, info.at10, causer, mut cmds)
+                    }
+                } else {
+                    let txi = world.actors.xspr_idx[ti].raw.to_u64()
+                    let locked = txi > 0u64 && txi < world.geo.x_sprites.len() && world.geo.x_sprites[txi].locked
+                    if !locked && info.at10 > 0i32 {
+                        concuss_sprite(mut world, tid, ox, oy, oz, info.at10, causer, mut cmds)
+                    }
+                }
+            }
+        }
+
+        let nd1 = clip_low_i32(data1 - decay, 0i32)
+        let nd2 = clip_low_i32(data2 - decay, 0i32)
+        let nd3 = clip_low_i32(data3 - decay, 0i32)
+        if has_xspr {
+            world.geo.x_sprites[xi].data1 = nd1
+            world.geo.x_sprites[xi].data2 = nd2
+            world.geo.x_sprites[xi].data3 = nd3
+        } else {
+            world.actors.timer[ai] = nd1.to_u16()
+        }
+        if nd1 == 0i32 && nd2 == 0i32 && nd3 == 0i32 && !seq_is_playing(world, ai) {
+            cmds.push(WorldCmd.DespawnActor { target: id })
+        }
+    }
+}

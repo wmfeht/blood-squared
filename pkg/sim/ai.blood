@@ -1,0 +1,576 @@
+namespace sim
+
+pub struct DudeInfo {
+    pub seq_start_id: i16,
+    pub start_health: i32,
+    pub mass: i32,
+    pub clip_dist: u8,
+    pub eye_height: i32,
+    pub aim_height: i32,
+    pub hear_dist: i32,
+    pub see_dist: i32,
+    pub periphery: i32,
+    pub flee_health: i32,
+    pub hinder: i32,
+    pub fwd_speed: i32,
+    pub side_speed: i32,
+    pub back_speed: i32,
+    pub ang_speed: i32,
+    pub alert_chance: i32,
+    pub start_damage: [i32; 7],
+}
+
+pub fn is_dude_kind(kind: i16) -> bool {
+    kind == DUDE_CULTIST_SHOTGUN
+        || kind == DUDE_ZOMBIE_AXE
+        || kind == DUDE_ZOMBIE_BURIED
+        || kind == DUDE_BAT
+        || kind == DUDE_RAT
+        || kind == DUDE_BURNING_CULTIST
+        || kind == DUDE_BURNING_ZOMBIE
+}
+
+pub fn is_burning_dude_kind(kind: i16) -> bool {
+    kind == DUDE_BURNING_CULTIST || kind == DUDE_BURNING_ZOMBIE
+}
+
+/// Exact NBlood dudeInfo[] entries (dude.cpp) for E1M1 cast + burning variants.
+pub fn dude_info(kind: i16) -> DudeInfo {
+    if kind == DUDE_CULTIST_SHOTGUN {
+        DudeInfo {
+            seq_start_id: SEQ_CULTIST_SHOT_BASE, start_health: 40i32, mass: 70i32, clip_dist: 48u8,
+            eye_height: 41i32, aim_height: 20i32, hear_dist: 10240i32, see_dist: 51200i32,
+            periphery: 512i32, flee_health: 10i32, hinder: 5i32,
+            fwd_speed: 34952i32, side_speed: 34952i32, back_speed: 13981i32, ang_speed: 256i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 128i32, 256i32, 256i32, 256i32, 192i32],
+        }
+    } else if kind == DUDE_ZOMBIE_AXE {
+        DudeInfo {
+            seq_start_id: SEQ_ZOMBIE_BASE, start_health: 60i32, mass: 70i32, clip_dist: 48u8,
+            eye_height: 46i32, aim_height: 20i32, hear_dist: 10240i32, see_dist: 51200i32,
+            periphery: 512i32, flee_health: 10i32, hinder: 15i32,
+            fwd_speed: 58254i32, side_speed: 46603i32, back_speed: 34952i32, ang_speed: 384i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 112i32, 256i32, 256i32, 256i32, 160i32],
+        }
+    } else if kind == DUDE_ZOMBIE_BURIED {
+        DudeInfo {
+            seq_start_id: SEQ_ZOMBIE_BASE, start_health: 60i32, mass: 70i32, clip_dist: 48u8,
+            eye_height: 46i32, aim_height: 20i32, hear_dist: 5120i32, see_dist: 0i32,
+            periphery: 341i32, flee_health: 10i32, hinder: 15i32,
+            fwd_speed: 58254i32, side_speed: 46603i32, back_speed: 34952i32, ang_speed: 384i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 112i32, 256i32, 256i32, 256i32, 256i32],
+        }
+    } else if kind == DUDE_BAT {
+        DudeInfo {
+            seq_start_id: SEQ_BAT_BASE, start_health: 10i32, mass: 5i32, clip_dist: 32u8,
+            eye_height: 2i32, aim_height: 0i32, hear_dist: 10240i32, see_dist: 25600i32,
+            periphery: 512i32, flee_health: 10i32, hinder: 10i32,
+            fwd_speed: 23301i32, side_speed: 23301i32, back_speed: 13981i32, ang_speed: 384i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 256i32, 256i32, 256i32, 64i32, 256i32],
+        }
+    } else if kind == DUDE_RAT {
+        DudeInfo {
+            seq_start_id: SEQ_RAT_BASE, start_health: 10i32, mass: 5i32, clip_dist: 32u8,
+            eye_height: 3i32, aim_height: 0i32, hear_dist: 12800i32, see_dist: 51200i32,
+            periphery: 512i32, flee_health: 10i32, hinder: 10i32,
+            fwd_speed: 58254i32, side_speed: 46603i32, back_speed: 34952i32, ang_speed: 384i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 256i32, 256i32, 256i32, 128i32, 256i32],
+        }
+    } else if kind == DUDE_BURNING_CULTIST {
+        DudeInfo {
+            seq_start_id: SEQ_BURN_CULTIST_BASE, start_health: 30i32, mass: 70i32, clip_dist: 48u8,
+            eye_height: 41i32, aim_height: 20i32, hear_dist: 10240i32, see_dist: 51200i32,
+            periphery: 341i32, flee_health: 100i32, hinder: 100i32,
+            fwd_speed: 46603i32, side_speed: 34952i32, back_speed: 13981i32, ang_speed: 160i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 256i32, 256i32, 256i32, 256i32, 256i32],
+        }
+    } else {
+        DudeInfo {
+            seq_start_id: SEQ_ZOMBIE_BASE, start_health: 12i32, mass: 70i32, clip_dist: 48u8,
+            eye_height: 46i32, aim_height: 20i32, hear_dist: 10240i32, see_dist: 51200i32,
+            periphery: 341i32, flee_health: 10i32, hinder: 15i32,
+            fwd_speed: 58254i32, side_speed: 46603i32, back_speed: 34952i32, ang_speed: 160i32,
+            alert_chance: 32768i32, start_damage: [256i32, 256i32, 256i32, 256i32, 256i32, 256i32, 256i32],
+        }
+    }
+}
+
+pub fn initial_ai_state(kind: i16) -> AiState {
+    if kind == DUDE_CULTIST_SHOTGUN {
+        AiState.CultistIdle
+    } else if kind == DUDE_ZOMBIE_BURIED {
+        AiState.ZombieEIdle
+    } else if kind == DUDE_ZOMBIE_AXE {
+        AiState.ZombieAIdle
+    } else if kind == DUDE_BAT {
+        AiState.BatIdle
+    } else if kind == DUDE_RAT {
+        AiState.RatIdle
+    } else if kind == DUDE_BURNING_CULTIST {
+        AiState.CultistBurnGoto
+    } else if kind == DUDE_BURNING_ZOMBIE {
+        AiState.ZombieABurnGoto
+    } else {
+        AiState.None
+    }
+}
+
+pub fn act_heal_dude(mut world: World, ai: u64, heal_pts: i32, max_pts: i32) {
+    if ai >= world.actors.len() {
+        return
+    }
+    let add = heal_pts << 4i32
+    let cap = max_pts << 4i32
+    let cur = world.actors.hp[ai]
+    if cur < cap {
+        world.actors.hp[ai] = clip_high_i32(cur + add, cap)
+    }
+}
+
+pub fn ai_set_target_sprite(mut world: World, ai: u64, target: SpriteId) {
+    world.actors.target[ai] = target
+    if world.actors.is_live(target) {
+        let ti = target.index.to_u64()
+        world.actors.target_x[ai] = world.actors.pos_x[ti]
+        world.actors.target_y[ai] = world.actors.pos_y[ti]
+        world.actors.target_z[ai] = world.actors.pos_z[ti]
+    }
+}
+
+pub fn ai_set_target_pos(mut world: World, ai: u64, x: i32, y: i32, z: i32) {
+    world.actors.target[ai] = SPRITE_NONE
+    world.actors.target_x[ai] = x
+    world.actors.target_y[ai] = y
+    world.actors.target_z[ai] = z
+}
+
+pub fn ai_new_state(mut world: World, assets: SimAssets, ai: u64, state: AiState, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    let info = dude_info(world.actors.kind[ai])
+    let base = info.seq_start_id
+    world.actors.ai_state[ai] = state
+    world.actors.ai_timer[ai] = 0i32
+
+    match state {
+        .CultistIdle => seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds),
+        .CultistChase | .CultistGoto | .CultistSearch | .CultistBurnGoto | .CultistBurnSearch => {
+            if state == .CultistGoto {
+                world.actors.ai_timer[ai] = 600i32
+            } else if state == .CultistSearch || state == .CultistBurnSearch {
+                world.actors.ai_timer[ai] = 1800i32
+            } else if state == .CultistBurnGoto {
+                world.actors.ai_timer[ai] = 3600i32
+            }
+            seq_spawn(mut world, assets, ai, base + 9i16, SeqCallback.None, mut cmds)
+        }
+        .CultistDodge => {
+            world.actors.ai_timer[ai] = 90i32
+            world.actors.dodge_dir[ai] = if world.rng.chance(32768i32) { 1i8 } else { -1i8 }
+            seq_spawn(mut world, assets, ai, base + 9i16, SeqCallback.None, mut cmds)
+        }
+        .CultistSFire => {
+            world.actors.ai_timer[ai] = 60i32
+            seq_spawn(mut world, assets, ai, base + 6i16, SeqCallback.CultistShot, mut cmds)
+        }
+        .CultistRecoil => {
+            world.actors.ai_timer[ai] = 24i32
+            seq_spawn(mut world, assets, ai, base + 5i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieEIdle => seq_spawn(mut world, assets, ai, base + 12i16, SeqCallback.None, mut cmds),
+        .ZombieEUp => {
+            world.actors.ai_timer[ai] = 180i32
+            emit_audio(mut world, SFX_ZOMBIE_RISE, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            seq_spawn(mut world, assets, ai, base + 9i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieEUp2 => {
+            // entryEZombie promotes buried zombie to 203 and enables kPhysMove (flag 1).
+            world.actors.kind[ai] = DUDE_ZOMBIE_AXE
+            world.actors.flags[ai] = world.actors.flags[ai] | PHYS_MOVE
+            world.actors.cstat[ai] = world.actors.cstat[ai] | CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN
+            world.actors.ai_state[ai] = AiState.ZombieASearch
+            world.actors.ai_timer[ai] = 1800i32
+            seq_spawn(mut world, assets, ai, base + 8i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieAIdle | .ZombieAPonder => {
+            world.actors.ai_timer[ai] = if state == .ZombieAPonder { 60i32 } else { 0i32 }
+            seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds)
+        }
+        .ZombieAChase | .ZombieAGoto | .ZombieASearch | .ZombieABurnGoto | .ZombieABurnSearch => {
+            if state == .ZombieAGoto || state == .ZombieASearch || state == .ZombieABurnSearch {
+                world.actors.ai_timer[ai] = 1800i32
+            } else if state == .ZombieABurnGoto {
+                world.actors.ai_timer[ai] = 3600i32
+            }
+            seq_spawn(mut world, assets, ai, base + 8i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieAHack => {
+            world.actors.ai_timer[ai] = 80i32
+            seq_spawn(mut world, assets, ai, base + 6i16, SeqCallback.ZombieHack, mut cmds)
+        }
+        .ZombieARecoil => {
+            world.actors.ai_timer[ai] = 24i32
+            seq_spawn(mut world, assets, ai, base + 5i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieARecoil2 => {
+            world.actors.ai_timer[ai] = 360i32
+            seq_spawn(mut world, assets, ai, base + 1i16, SeqCallback.None, mut cmds)
+        }
+        .ZombieAStand => {
+            world.actors.ai_timer[ai] = 48i32
+            emit_audio(mut world, SFX_ZOMBIE_STAND, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            seq_spawn(mut world, assets, ai, base + 11i16, SeqCallback.ZombieStand, mut cmds)
+        }
+        .BatIdle => seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds),
+        .BatSearch | .BatGoto | .BatChase | .BatSwoop => {
+            world.actors.ai_timer[ai] = if state == .BatSwoop { 60i32 } else { 1800i32 }
+            seq_spawn(mut world, assets, ai, base + 6i16, SeqCallback.None, mut cmds)
+        }
+        .BatBite => {
+            world.actors.ai_timer[ai] = 60i32
+            seq_spawn(mut world, assets, ai, base + 7i16, SeqCallback.BatBite, mut cmds)
+        }
+        .BatRecoil => {
+            world.actors.ai_timer[ai] = 24i32
+            seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds)
+        }
+        .RatIdle => seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds),
+        .RatSearch | .RatGoto | .RatChase => {
+            world.actors.ai_timer[ai] = 1800i32
+            seq_spawn(mut world, assets, ai, base + 7i16, SeqCallback.None, mut cmds)
+        }
+        .RatBite => {
+            world.actors.ai_timer[ai] = 40i32
+            seq_spawn(mut world, assets, ai, base + 6i16, SeqCallback.RatBite, mut cmds)
+        }
+        .RatRecoil => {
+            world.actors.ai_timer[ai] = 20i32
+            seq_spawn(mut world, assets, ai, base, SeqCallback.None, mut cmds)
+        }
+        .Dead | .None => {}
+    }
+}
+
+pub fn dude_eye_above(world: World, ai: u64) -> i32 {
+    let info = dude_info(world.actors.kind[ai])
+    (info.eye_height * world.actors.yrepeat[ai].to_i32()) << 2i32
+}
+
+pub fn ai_think_target(mut world: World, assets: SimAssets, ai: u64, mut cmds: Vec<WorldCmd>) {
+    if world.player.dead {
+        return
+    }
+    let kind = world.actors.kind[ai]
+    let info = dude_info(kind)
+    if !world.rng.chance(info.alert_chance) {
+        return
+    }
+    let dx = world.player.x - world.actors.pos_x[ai]
+    let dy = world.player.y - world.actors.pos_y[ai]
+    let dist = approx_dist(dx, dy)
+    if dist > info.see_dist && dist > info.hear_dist {
+        return
+    }
+    let eye_z_dude = world.actors.pos_z[ai] - dude_eye_above(world, ai)
+    let eye_z_player = world.player.z - player_eye_above(world.player.posture)
+    // cansee runs before both sight-cone and hearDist checks (ai.cpp:1273-1310).
+    if !cansee_geom(world, world.actors.pos_x[ai], world.actors.pos_y[ai], eye_z_dude, world.actors.sect[ai], world.player.x, world.player.y, eye_z_player, world.player.sect) {
+        return
+    }
+    let target_ang = get_angle(dx, dy)
+    let delta = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), target_ang))
+    if dist < info.see_dist && delta <= info.periphery {
+        ai_set_target_sprite(mut world, ai, world.player.sprite_id)
+        ai_activate_dude(mut world, assets, ai, mut cmds)
+    } else if dist < info.hear_dist {
+        ai_set_target_pos(mut world, ai, world.player.x, world.player.y, world.player.z)
+        ai_activate_dude(mut world, assets, ai, mut cmds)
+    }
+}
+
+pub fn ai_activate_dude(mut world: World, assets: SimAssets, ai: u64, mut cmds: Vec<WorldCmd>) {
+    let kind = world.actors.kind[ai]
+    let st = world.actors.ai_state[ai]
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let z = world.actors.pos_z[ai]
+    if kind == DUDE_CULTIST_SHOTGUN {
+        if st == .CultistIdle {
+            emit_audio(mut world, SFX_CULTIST_ALERT + world.rng.random(5i32), -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.CultistChase, mut cmds)
+        }
+    } else if kind == DUDE_ZOMBIE_BURIED {
+        if st == .ZombieEIdle {
+            ai_new_state(mut world, assets, ai, AiState.ZombieEUp, mut cmds)
+        }
+    } else if kind == DUDE_ZOMBIE_AXE {
+        if st == .ZombieAIdle || st == .ZombieAPonder {
+            emit_audio(mut world, SFX_ZOMBIE_ALERT + world.rng.random(3i32), -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
+        }
+    } else if kind == DUDE_BAT {
+        if st == .BatIdle {
+            emit_audio(mut world, SFX_BAT_BASE, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.BatChase, mut cmds)
+        }
+    } else if kind == DUDE_RAT {
+        if st == .RatIdle {
+            emit_audio(mut world, SFX_RAT_BASE, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.RatChase, mut cmds)
+        }
+    }
+}
+
+pub fn ai_alert_radius(mut world: World, assets: SimAssets, ox: i32, oy: i32, oz: i32, radius_xy: i32, mut cmds: Vec<WorldCmd>) {
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE {
+            continue
+        }
+        if world.actors.hp[ai] <= 0i32 || (ai.to_u16() == world.player.sprite_id.index && world.actors.gen[ai] == world.player.sprite_id.gen) {
+            continue
+        }
+        let d = approx_dist(world.actors.pos_x[ai] - ox, world.actors.pos_y[ai] - oy)
+        if d <= radius_xy && !world.actors.is_live(world.actors.target[ai]) {
+            ai_set_target_pos(mut world, ai, ox, oy, oz)
+            ai_activate_dude(mut world, assets, ai, mut cmds)
+        }
+    }
+}
+
+pub fn ai_move_turn(mut world: World, ai: u64, goal_ang: i32) {
+    let info = dude_info(world.actors.kind[ai])
+    let cur = world.actors.ang[ai].to_i32()
+    let diff = angle_diff(cur, goal_ang)
+    let step = (info.ang_speed * K_TICS_PER_FRAME.to_i32()) >> 4i32
+    let clamped = clip_range_i32(diff, -step, step)
+    world.actors.ang[ai] = ((cur + clamped) & 2047i32).to_i16()
+}
+
+pub fn ai_move_forward(mut world: World, ai: u64, speed_scale_num: i32) {
+    let info = dude_info(world.actors.kind[ai])
+    let speed = (info.fwd_speed * speed_scale_num) >> 4i32
+    let c = cos_build(world.actors.ang[ai].to_i32())
+    let s = sin_build(world.actors.ang[ai].to_i32())
+    let dx = dmulscale30r(speed, c, 0i32, 0i32) >> 10i32
+    let dy = dmulscale30r(speed, s, 0i32, 0i32) >> 10i32
+    let rad = clip_low_i32(info.clip_dist.to_i32() << 2i32, 64i32)
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let cm = clip_move(
+        world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai],
+        dx, dy, world.actors.sect[ai], rad, PLAYER_STEP_UP_Z, 0x3800i32, 3u32, id,
+    )
+    world.actors.pos_x[ai] = cm.x
+    world.actors.pos_y[ai] = cm.y
+    world.actors.sect[ai] = cm.sect
+    let kind = world.actors.kind[ai]
+    if kind != DUDE_BAT {
+        let fz = scene.get_floor_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
+        world.actors.pos_z[ai] = fz
+    }
+    world.actors.medium[ai] = if is_sector_underwater(world, cm.sect.raw.to_u64()) { MEDIUM_WATER } else { MEDIUM_NORMAL }
+}
+
+pub fn ai_move_dodge(mut world: World, ai: u64) {
+    let info = dude_info(world.actors.kind[ai])
+    let dir = world.actors.dodge_dir[ai].to_i32()
+    if dir == 0i32 {
+        return
+    }
+    let ang = (world.actors.ang[ai].to_i32() + dir * 512i32) & 2047i32
+    let speed = info.side_speed >> 1i32
+    let dx = dmulscale30r(speed, cos_build(ang), 0i32, 0i32) >> 10i32
+    let dy = dmulscale30r(speed, sin_build(ang), 0i32, 0i32) >> 10i32
+    let rad = clip_low_i32(info.clip_dist.to_i32() << 2i32, 64i32)
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let cm = clip_move(
+        world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai],
+        dx, dy, world.actors.sect[ai], rad, PLAYER_STEP_UP_Z, 0x3800i32, 3u32, id,
+    )
+    world.actors.pos_x[ai] = cm.x
+    world.actors.pos_y[ai] = cm.y
+    world.actors.sect[ai] = cm.sect
+    let fz = scene.get_floor_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
+    world.actors.pos_z[ai] = fz
+}
+
+pub fn ai_move_fly(mut world: World, ai: u64, target_z: i32) {
+    ai_move_forward(mut world, ai, 16i32)
+    let cur_z = world.actors.pos_z[ai]
+    let dz = clip_range_i32(target_z - cur_z, -512i32, 512i32)
+    let si = world.actors.sect[ai].raw.to_u64()
+    let cz = scene.get_ceil_z_of_slope(world.geo, si, world.actors.pos_x[ai], world.actors.pos_y[ai])
+    let fz = scene.get_floor_z_of_slope(world.geo, si, world.actors.pos_x[ai], world.actors.pos_y[ai])
+    world.actors.pos_z[ai] = clip_range_i32(cur_z + dz, cz + 1024i32, fz - 1024i32)
+}
+
+pub fn act_kill_dude(mut world: World, assets: SimAssets, ai: u64, dmg_type: u8, raw_dmg: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    let kind = world.actors.kind[ai]
+    // Lethal burn only mutates 202 -> 240 in actKillDude (actor.cpp:2978-2988); zombies mutate in ai_damage_sprite.
+    if kind == DUDE_CULTIST_SHOTGUN && dmg_type == DMG_BURN && world.actors.medium[ai] == MEDIUM_NORMAL {
+        world.actors.kind[ai] = DUDE_BURNING_CULTIST
+        act_heal_dude(mut world, ai, 30i32, 30i32)
+        world.actors.burn_time[ai] = 2400u16
+        emit_audio(mut world, SFX_BURN_START, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+        emit_audio(mut world, SFX_CULTIST_BURN + world.rng.random(2i32), -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+        ai_new_state(mut world, assets, ai, AiState.CultistBurnGoto, mut cmds)
+        return
+    }
+
+    let x = world.actors.pos_x[ai]
+    let y = world.actors.pos_y[ai]
+    let z = world.actors.pos_z[ai]
+    let sect = world.actors.sect[ai]
+    let xi = world.actors.xspr_idx[ai].raw.to_u64()
+    if xi > 0u64 && xi < world.geo.x_sprites.len() {
+        let xsp = world.geo.x_sprites[xi]
+        if xsp.tx_id > 0u32 {
+            let cmd = if xsp.command != 0u32 { xsp.command.to_u8() } else { CMD_OFF }
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SPRITE,
+                src_idx: ai.to_u16(),
+                tx_id: xsp.tx_id.to_u16(),
+                cmd: cmd,
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xsp.key > 0u8 {
+            cmds.push(WorldCmd.SpawnDrop { kind: ITEM_KEY_SKULL + xsp.key.to_i16() - 1i16, x: x, y: y, z: z, sect: sect })
+        }
+        if xsp.drop_msg > 0u32 {
+            cmds.push(WorldCmd.SpawnDrop { kind: xsp.drop_msg.to_i16(), x: x, y: y, z: z, sect: sect })
+        }
+    }
+
+    if kind == DUDE_CULTIST_SHOTGUN {
+        let r = world.rng.random(100i32)
+        if r <= 10i32 {
+            cmds.push(WorldCmd.SpawnDrop { kind: ITEM_WEAPON_SHOTGUN, x: x, y: y, z: z, sect: sect })
+        } else if r <= 50i32 {
+            cmds.push(WorldCmd.SpawnDrop { kind: ITEM_AMMO_SHELLS_FEW, x: x, y: y, z: z, sect: sect })
+        }
+    }
+
+    let info = dude_info(kind)
+    let is_gib = dmg_type == DMG_EXPLODE && raw_dmg >= 160i32
+    let die_seq = if is_gib { info.seq_start_id + 2i16 } else { info.seq_start_id + 1i16 }
+    let die_sfx = if is_gib {
+        SFX_DIE_GIB
+    } else if kind == DUDE_CULTIST_SHOTGUN || kind == DUDE_BURNING_CULTIST {
+        SFX_CULTIST_DIE + world.rng.random(2i32)
+    } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED || kind == DUDE_BURNING_ZOMBIE {
+        SFX_ZOMBIE_DIE + world.rng.random(2i32)
+    } else if kind == DUDE_BAT {
+        SFX_BAT_BASE + 2i32
+    } else {
+        SFX_RAT_BASE + 2i32
+    }
+    emit_audio(mut world, die_sfx, -1i32, x, y, z, AUDIO_FLAG_3D, 255u8, 0i32)
+
+    world.actors.hp[ai] = 0i32
+    world.actors.ai_state[ai] = AiState.Dead
+    world.actors.stat[ai] = STAT_DECORATION
+    world.actors.cstat[ai] = world.actors.cstat[ai] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
+    world.actors.burn_time[ai] = 0u16
+    seq_spawn(mut world, assets, ai, die_seq, if is_gib { SeqCallback.DudeToGib } else { SeqCallback.None }, mut cmds)
+}
+
+pub fn ai_damage_sprite(mut world: World, assets: SimAssets, ai: u64, raw_dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] || raw_dmg <= 0i32 {
+        return
+    }
+    if world.actors.ai_state[ai] == AiState.Dead {
+        return
+    }
+    let kind = world.actors.kind[ai]
+    let info = dude_info(kind)
+    let dt_i = dmg_type.to_u64()
+    let factor = if dt_i < 7u64 { info.start_damage[dt_i] } else { 256i32 }
+    let dmg = if factor != 256i32 { mulscale8(raw_dmg, factor) } else { raw_dmg }
+    if dmg <= 0i32 {
+        return
+    }
+
+    if !world.actors.is_live(world.actors.target[ai]) && world.actors.is_live(causer) {
+        ai_set_target_sprite(mut world, ai, causer)
+        ai_activate_dude(mut world, assets, ai, mut cmds)
+    }
+
+    world.actors.hp[ai] = clip_low_i32(world.actors.hp[ai] - dmg, 0i32)
+    if world.actors.hp[ai] <= 0i32 {
+        act_kill_dude(mut world, assets, ai, dmg_type, dmg, causer, mut cmds)
+        return
+    }
+
+    // NBlood ai.cpp:960-969, 1051-1062 compares raw health directly against fleeHealth (NOT << 4).
+    if dmg_type == DMG_BURN && world.actors.hp[ai] <= info.flee_health {
+        if kind == DUDE_CULTIST_SHOTGUN {
+            world.actors.kind[ai] = DUDE_BURNING_CULTIST
+            act_heal_dude(mut world, ai, 30i32, 30i32)
+            world.actors.burn_time[ai] = 2400u16
+            emit_audio(mut world, SFX_BURN_START, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            emit_audio(mut world, SFX_CULTIST_BURN + world.rng.random(2i32), -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.CultistBurnGoto, mut cmds)
+            return
+        } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED {
+            world.actors.kind[ai] = DUDE_BURNING_ZOMBIE
+            world.actors.flags[ai] = world.actors.flags[ai] | PHYS_MOVE
+            act_heal_dude(mut world, ai, 12i32, 12i32)
+            world.actors.burn_time[ai] = 2400u16
+            emit_audio(mut world, SFX_BURN_START, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            emit_audio(mut world, SFX_ZOMBIE_BURN, -1i32, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], AUDIO_FLAG_3D, 255u8, 0i32)
+            ai_new_state(mut world, assets, ai, AiState.ZombieABurnGoto, mut cmds)
+            return
+        }
+    }
+
+    if dmg_type != DMG_BURN && world.rng.chance(16384i32) {
+        if kind == DUDE_CULTIST_SHOTGUN {
+            ai_new_state(mut world, assets, ai, AiState.CultistDodge, mut cmds)
+        } else if kind == DUDE_ZOMBIE_AXE {
+            ai_new_state(mut world, assets, ai, AiState.ZombieARecoil, mut cmds)
+        } else if kind == DUDE_BAT {
+            ai_new_state(mut world, assets, ai, AiState.BatRecoil, mut cmds)
+        } else if kind == DUDE_RAT {
+            ai_new_state(mut world, assets, ai, AiState.RatRecoil, mut cmds)
+        }
+    }
+}
+
+/// Exact NBlood burnTick (actor.cpp:5758-5786): burning dudes never decrement burn_time.
+pub fn step_burning_dudes(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let decay = K_TICS_PER_FRAME.to_u16()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_DUDE {
+            continue
+        }
+        if ai.to_u16() == world.player.sprite_id.index && world.actors.gen[ai] == world.player.sprite_id.gen {
+            continue
+        }
+        let kind = world.actors.kind[ai]
+        let burning_type = is_burning_dude_kind(kind)
+        if world.actors.burn_time[ai] == 0u16 && !burning_type {
+            continue
+        }
+        if !burning_type {
+            world.actors.burn_time[ai] = if world.actors.burn_time[ai] > decay {
+                world.actors.burn_time[ai] - decay
+            } else {
+                0u16
+            }
+        }
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        cmds.push(WorldCmd.DamageActor {
+            target: id,
+            dmg: 8i32,
+            dmg_type: DMG_BURN,
+            causer: world.actors.burn_source[ai],
+        })
+    }
+}

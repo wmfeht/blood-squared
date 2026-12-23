@@ -1,0 +1,312 @@
+namespace sim
+
+pub const TICKS_PER_SEC: u32 = 30u32
+pub const K_TICS_PER_FRAME: u32 = 4u32
+pub const MAX_CASCADE_DEPTH: u32 = 8u32
+pub const MAX_RX_CHANNELS: u64 = 4096u64
+
+pub const QAV_QUAD_BYTES: u64 = 32u64
+pub const AUDIO_EVENT_BYTES: u64 = 28u64
+pub const HUD_SNAPSHOT_BYTES: u64 = 64u64
+pub const HUD_SNAPSHOT_EXT_BYTES: u64 = 80u64
+
+pub const STAT_DECORATION: u8 = 0u8
+pub const STAT_FX: u8 = 1u8
+pub const STAT_EXPLOSION: u8 = 2u8
+pub const STAT_ITEM: u8 = 3u8
+pub const STAT_THING: u8 = 4u8
+pub const STAT_PROJECTILE: u8 = 5u8
+pub const STAT_DUDE: u8 = 6u8
+pub const STAT_INACTIVE: u8 = 7u8
+pub const STAT_MARKER: u8 = 10u8
+pub const STAT_TRAPS: u8 = 11u8
+pub const STAT_FLARE: u8 = 14u8
+pub const STAT_PATH_MARKER: u8 = 16u8
+
+pub const CMD_OFF: u8 = 0u8
+pub const CMD_ON: u8 = 1u8
+pub const CMD_STATE: u8 = 2u8
+pub const CMD_TOGGLE: u8 = 3u8
+pub const CMD_NOT_STATE: u8 = 4u8
+pub const CMD_LINK: u8 = 5u8
+pub const CMD_LOCK: u8 = 6u8
+pub const CMD_UNLOCK: u8 = 7u8
+pub const CMD_TOGGLE_LOCK: u8 = 8u8
+pub const CMD_STOP_OFF: u8 = 9u8
+pub const CMD_STOP_ON: u8 = 10u8
+pub const CMD_STOP_NEXT: u8 = 11u8
+pub const CMD_WALL_IMPACT: u8 = 12u8
+pub const CMD_NUMBERIC_MIN: u8 = 64u8
+
+pub const CHANNEL_SECRET_FOUND: u16 = 2u16
+pub const CHANNEL_LEVEL_EXIT_NORMAL: u16 = 4u16
+pub const CHANNEL_LEVEL_EXIT_SECRET: u16 = 5u16
+pub const CHANNEL_LEVEL_START: u16 = 7u16
+
+pub const OBJ_WALL: u8 = 0u8
+pub const OBJ_SPRITE: u8 = 3u8
+pub const OBJ_SECTOR: u8 = 6u8
+pub const OBJ_SELF_RETURN: u8 = 254u8
+pub const OBJ_SYSTEM: u8 = 255u8
+
+pub const INPUT_FIRE: u32 = 1u32
+pub const INPUT_ALT_FIRE: u32 = 2u32
+pub const INPUT_USE: u32 = 4u32
+pub const INPUT_JUMP: u32 = 8u32
+pub const INPUT_CROUCH: u32 = 16u32
+pub const INPUT_RUN: u32 = 32u32
+pub const INPUT_PREV_WPN: u32 = 64u32
+pub const INPUT_NEXT_WPN: u32 = 128u32
+pub const INPUT_WPN_SLOT_SHIFT: u32 = 8u32
+pub const INPUT_WPN_SLOT_MASK: u32 = 15u32
+pub const INPUT_GRANT_TEST_WEAPONS: u32 = 4096u32
+
+pub const MSG_NONE: u32 = 0u32
+pub const MSG_LOCKED: u32 = 1u32
+pub const MSG_PICKUP: u32 = 2u32
+pub const MSG_LEVEL_EXIT: u32 = 3u32
+pub const MSG_DEAD: u32 = 4u32
+
+pub const CSTAT_WALL_BLOCK: u16 = 1u16
+pub const CSTAT_WALL_MASKED: u16 = 16u16
+pub const CSTAT_WALL_1WAY: u16 = 32u16
+pub const CSTAT_WALL_BLOCK_HITSCAN: u16 = 64u16
+pub const CSTAT_WALL_MOVE_FWD: u16 = 16384u16
+pub const CSTAT_WALL_MOVE_REV: u16 = 32768u16
+
+pub const CSTAT_SPR_BLOCK: u16 = 1u16
+pub const CSTAT_SPR_XFLIP: u16 = 4u16
+pub const CSTAT_SPR_ALIGN_MASK: u16 = 48u16
+pub const CSTAT_SPR_YCENTER: u16 = 128u16
+pub const CSTAT_SPR_BLOCK_HITSCAN: u16 = 256u16
+pub const CSTAT_SPR_MOVE_FLOOR: u16 = 8192u16
+pub const CSTAT_SPR_MOVE_CEIL: u16 = 16384u16
+pub const CSTAT_SPR_INVISIBLE: u16 = 32768u16
+
+pub const PHYS_MOVE: u8 = 1u8
+pub const PHYS_GRAVITY: u8 = 2u8
+pub const PHYS_FALLING: u8 = 4u8
+
+pub const MEDIUM_NORMAL: u8 = 0u8
+pub const MEDIUM_WATER: u8 = 1u8
+pub const MEDIUM_GOO: u8 = 2u8
+
+pub const GAME_SINGLE_PLAYER: u8 = 0u8
+pub const GAME_BLOODBATH: u8 = 1u8
+pub const GAME_COOP: u8 = 2u8
+pub const GAME_TEAMS: u8 = 3u8
+pub const DEFAULT_SKILL: u8 = 2u8
+
+pub const PAL_BLOOD: i32 = 0i32
+pub const PAL_WATER: i32 = 1i32
+pub const PAL_BEAST: i32 = 2i32
+pub const PAL_SEWER: i32 = 3i32
+pub const PAL_INVULN1: i32 = 4i32
+
+pub const MARKER_UP_STACK: i16 = 11i16
+pub const MARKER_LOW_STACK: i16 = 12i16
+
+pub const SECTOR_Z_MOTION: i16 = 600i16
+pub const SECTOR_Z_MOTION_SPRITE: i16 = 602i16
+pub const SECTOR_TELEPORT: i16 = 604i16
+pub const SECTOR_SLIDE_MARKED: i16 = 614i16
+pub const SECTOR_SLIDE: i16 = 616i16
+pub const SECTOR_ROTATE: i16 = 617i16
+
+pub const WALL_GIB: i16 = 511i16
+
+pub const SWITCH_TOGGLE: i16 = 20i16
+pub const SWITCH_ONE_WAY: i16 = 21i16
+pub const SWITCH_COMBO: i16 = 22i16
+
+pub const HIT_NONE: u8 = 0u8
+pub const HIT_SECTOR_FLOOR: u8 = 1u8
+pub const HIT_SECTOR_CEIL: u8 = 2u8
+pub const HIT_WALL: u8 = 3u8
+pub const HIT_SPRITE: u8 = 4u8
+
+pub const POSTURE_STAND: u8 = 0u8
+pub const POSTURE_SWIM: u8 = 1u8
+pub const POSTURE_CROUCH: u8 = 2u8
+
+pub const BUSY_KIND_VDOOR: u8 = 0u8
+pub const BUSY_KIND_VSPRITE: u8 = 1u8
+pub const BUSY_KIND_HDOOR: u8 = 2u8
+pub const BUSY_KIND_RDOOR: u8 = 3u8
+
+pub const ITEM_WEAPON_SHOTGUN: i16 = 41i16
+pub const ITEM_WEAPON_TOMMY: i16 = 42i16
+pub const ITEM_WEAPON_FLARE: i16 = 43i16
+pub const ITEM_WEAPON_NAPALM: i16 = 46i16
+pub const ITEM_AMMO_SPRAY: i16 = 60i16
+pub const ITEM_AMMO_TNT_BUNDLE: i16 = 62i16
+pub const ITEM_AMMO_TNT_BOX: i16 = 63i16
+pub const ITEM_AMMO_PROX: i16 = 64i16
+pub const ITEM_AMMO_REMOTE: i16 = 65i16
+pub const ITEM_AMMO_SHELLS_FEW: i16 = 67i16
+pub const ITEM_AMMO_SHELLS: i16 = 68i16
+pub const ITEM_AMMO_VOODOO: i16 = 70i16
+pub const ITEM_AMMO_TOMMY_DRUM: i16 = 72i16
+pub const ITEM_AMMO_FLARES: i16 = 76i16
+pub const ITEM_AMMO_GASOLINE: i16 = 79i16
+pub const ITEM_KEY_SKULL: i16 = 100i16
+pub const ITEM_KEY_EYE: i16 = 101i16
+pub const ITEM_KEY_FIRE: i16 = 102i16
+pub const ITEM_KEY_DAGGER: i16 = 103i16
+pub const ITEM_KEY_SPIDER: i16 = 104i16
+pub const ITEM_KEY_MOON: i16 = 105i16
+pub const ITEM_KEY_MAX: i16 = 106i16
+pub const ITEM_FIRST_AID: i16 = 107i16
+pub const ITEM_MED_POUCH: i16 = 108i16
+pub const ITEM_LIFE_ESSENCE: i16 = 109i16
+pub const ITEM_LIFE_SEED: i16 = 110i16
+pub const ITEM_TWO_GUNS: i16 = 117i16
+pub const ITEM_CRYSTAL_BALL: i16 = 121i16
+pub const ITEM_BEAST_VISION: i16 = 125i16
+pub const ITEM_ARMOR_BASIC: i16 = 140i16
+pub const ITEM_ARMOR_BODY: i16 = 141i16
+pub const ITEM_ARMOR_FIRE: i16 = 142i16
+pub const ITEM_ARMOR_SPIRIT: i16 = 143i16
+pub const ITEM_ARMOR_SUPER: i16 = 144i16
+
+pub const DUDE_BASE: i16 = 200i16
+pub const DUDE_CULTIST_SHOTGUN: i16 = 202i16
+pub const DUDE_ZOMBIE_AXE: i16 = 203i16
+pub const DUDE_ZOMBIE_BURIED: i16 = 205i16
+pub const DUDE_BAT: i16 = 219i16
+pub const DUDE_RAT: i16 = 220i16
+pub const DUDE_PLAYER1: i16 = 231i16
+pub const DUDE_BURNING_CULTIST: i16 = 240i16
+pub const DUDE_BURNING_ZOMBIE: i16 = 241i16
+
+pub const THING_BASE: i16 = 400i16
+pub const THING_TNT_BARREL: i16 = 400i16
+pub const THING_WALL_CRACK: i16 = 408i16
+pub const THING_FLAMMABLE_TREE: i16 = 412i16
+pub const THING_OBJECT_GIB: i16 = 416i16
+pub const THING_OBJECT_EXPLODE: i16 = 417i16
+pub const TRAP_EXPLODER: i16 = 459i16
+
+pub const EXPLOSION_SMALL: i16 = 0i16
+pub const EXPLOSION_STANDARD: i16 = 1i16
+pub const EXPLOSION_LARGE: i16 = 2i16
+pub const EXPLOSION_FIREBALL: i16 = 3i16
+pub const EXPLOSION_SPRAY: i16 = 4i16
+pub const EXPLOSION_5: i16 = 5i16
+pub const EXPLOSION_6: i16 = 6i16
+pub const EXPLOSION_NAPALM: i16 = 7i16
+
+pub const MISSILE_FLARE_REGULAR: i16 = 301i16
+pub const FLARE_PICNUM: i16 = 2424i16
+pub const FLARE_STUCK_PICNUM: i16 = 2123i16
+pub const FLARE_VEL_PER_TICK: i32 = 768i32
+pub const FLARE_MAX_TICKS: u16 = 300u16
+
+// Exact NBlood DAMAGE_TYPE enum order (actor.h:31-40).
+pub const DMG_FALL: u8 = 0u8
+pub const DMG_BURN: u8 = 1u8
+pub const DMG_BULLET: u8 = 2u8
+pub const DMG_EXPLODE: u8 = 3u8
+pub const DMG_DROWN: u8 = 4u8
+pub const DMG_SPIRIT: u8 = 5u8
+pub const DMG_TESLA: u8 = 6u8
+
+pub const WPN_NONE: u8 = 0u8
+pub const WPN_PITCHFORK: u8 = 1u8
+pub const WPN_FLARE: u8 = 2u8
+pub const WPN_SHOTGUN: u8 = 3u8
+
+pub const AMMO_FLARES: u64 = 1u64
+pub const AMMO_SHELLS: u64 = 2u64
+
+pub const CB_NONE: i32 = -1i32
+pub const CB_FORK_FIRE: i32 = 1i32
+pub const CB_FLARE_FIRE: i32 = 2i32
+pub const CB_SHOT_SINGLE: i32 = 3i32
+pub const CB_SHOT_DOUBLE: i32 = 4i32
+pub const CB_SHOT_LOAD: i32 = 5i32
+
+pub const QAV_FORK_UP: i16 = 0i16
+pub const QAV_FORK_IDLE: i16 = 1i16
+pub const QAV_FORK_FIRE: i16 = 2i16
+pub const QAV_FORK_DOWN: i16 = 3i16
+pub const QAV_FLARE_UP: i16 = 41i16
+pub const QAV_FLARE_IDLE: i16 = 42i16
+pub const QAV_FLARE_FIRE: i16 = 43i16
+pub const QAV_FLARE_DOWN: i16 = 44i16
+pub const QAV_SHOT_UP: i16 = 50i16
+pub const QAV_SHOT_IDLE_EMPTY: i16 = 51i16
+pub const QAV_SHOT_IDLE_1: i16 = 52i16
+pub const QAV_SHOT_IDLE_2: i16 = 53i16
+pub const QAV_SHOT_FIRE_1: i16 = 54i16
+pub const QAV_SHOT_FIRE_2: i16 = 55i16
+pub const QAV_SHOT_FIRE_BOTH: i16 = 56i16
+pub const QAV_SHOT_LOAD: i16 = 57i16
+pub const QAV_SHOT_DOWN: i16 = 58i16
+
+pub const SEQ_EXPL_C2: i16 = 4i16
+pub const SEQ_TREE_FIRE_1: i16 = 25i16
+pub const SEQ_TREE_FIRE_2: i16 = 26i16
+pub const SEQ_BURN_CULTIST_BASE: i16 = 4096i16
+pub const SEQ_ZOMBIE_BASE: i16 = 4352i16
+pub const SEQ_BAT_BASE: i16 = 7680i16
+pub const SEQ_RAT_BASE: i16 = 7936i16
+pub const SEQ_CULTIST_SHOT_BASE: i16 = 11520i16
+
+pub const SFX_EXPLODE_MED: i32 = 304i32
+pub const SFX_EXPLODE_LARGE: i32 = 305i32
+pub const SFX_TREE_BURN: i32 = 351i32
+pub const SFX_BURN_START: i32 = 361i32
+pub const SFX_SHOT_RELOAD: i32 = 410i32
+pub const SFX_SHOT_SINGLE: i32 = 411i32
+pub const SFX_SHOT_DOUBLE: i32 = 412i32
+pub const SFX_FLARE_FIRE: i32 = 420i32
+pub const SFX_FLARE_FLY: i32 = 422i32
+pub const SFX_DIE_GIB: i32 = 717i32
+pub const SFX_PICK_POWERUP: i32 = 776i32
+pub const SFX_PICK_WEAPON: i32 = 777i32
+pub const SFX_PICK_ARMOR: i32 = 779i32
+pub const SFX_PICK_HEAL: i32 = 780i32
+pub const SFX_PICK_KEY: i32 = 781i32
+pub const SFX_PICK_AMMO: i32 = 782i32
+pub const SFX_CULTIST_FIRE_1: i32 = 1001i32
+pub const SFX_CULTIST_ALERT: i32 = 1003i32
+pub const SFX_CULTIST_DIE: i32 = 1018i32
+pub const SFX_CULTIST_BURN: i32 = 1031i32
+pub const SFX_ZOMBIE_RISE: i32 = 1100i32
+pub const SFX_ZOMBIE_SWIPE: i32 = 1101i32
+pub const SFX_ZOMBIE_STAND: i32 = 1102i32
+pub const SFX_ZOMBIE_ALERT: i32 = 1103i32
+pub const SFX_ZOMBIE_BURN: i32 = 1106i32
+pub const SFX_ZOMBIE_DIE: i32 = 1108i32
+pub const SFX_BAT_BASE: i32 = 2000i32
+pub const SFX_RAT_BASE: i32 = 2100i32
+
+pub const QAV_FLAG_XFLIP: u16 = 1u16
+pub const QAV_FLAG_YFLIP: u16 = 2u16
+pub const QAV_FLAG_TRANS33: u16 = 4u16
+pub const QAV_FLAG_TRANS67: u16 = 8u16
+pub const QAV_FLAG_ALIGN_L: u16 = 16u16
+
+// Wire flags for AudioEvent (distinct from NBlood sfxPlay3DSound nFlags).
+pub const AUDIO_FLAG_3D: u8 = 1u8
+pub const AUDIO_FLAG_LOOP: u8 = 2u8
+pub const AUDIO_FLAG_STOP_EXISTING: u8 = 4u8
+
+pub const PLAYER_CLIPDIST: u8 = 48u8
+pub const PLAYER_RADIUS: i32 = 192i32
+pub const PLAYER_STEP_UP_Z: i32 = 4096i32
+pub const PLAYER_START_HP: i32 = 1600i32
+// player.z is feet Z; NBlood pPosture->eyeAboveZ offsets from Caleb's sprite center (bottom - z).
+pub const PLAYER_HEIGHT_STAND: i32 = 0x4000i32
+pub const PLAYER_HEIGHT_CROUCH: i32 = 0x1a04i32
+pub const EYE_ABOVE_STAND: i32 = 0x38b0i32
+pub const EYE_ABOVE_SWIM: i32 = 0x2fc0i32
+pub const EYE_ABOVE_CROUCH: i32 = 0x154ci32
+pub const WPN_ABOVE_STAND: i32 = 0x34b0i32
+pub const WPN_ABOVE_SWIM: i32 = 0x2bc0i32
+pub const WPN_ABOVE_CROUCH: i32 = 0x134ci32
+pub const JUMP_Z_STAND: i32 = -0xbaaaai32
+pub const JUMP_Z_SWIM: i32 = 0x5b05i32
+pub const CRUSH_DMG_PLAYER: i32 = 8000i32
+pub const CRUSH_DMG_ACTOR: i32 = 16000i32

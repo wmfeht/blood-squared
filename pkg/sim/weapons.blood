@@ -1,12 +1,5 @@
 namespace sim
 
-pub const CB_NONE: i32 = -1i32
-pub const CB_FORK_FIRE: i32 = 1i32
-pub const CB_FLARE_FIRE: i32 = 2i32
-pub const CB_SHOT_SINGLE: i32 = 3i32
-pub const CB_SHOT_DOUBLE: i32 = 4i32
-pub const CB_SHOT_LOAD: i32 = 5i32
-
 fn aim_dir_from_player(world: World) -> (f64, f64, f64) {
     let c = cos_build(world.player.ang).to_f64() / 1073741824.0f64
     let s = sin_build(world.player.ang).to_f64() / 1073741824.0f64
@@ -62,6 +55,7 @@ fn handle_hitscan_impact(
     hit: RaycastHit,
     dmg_actor: i32,
     dmg_type: u8,
+    is_fork: bool,
     mut cmds: Vec<WorldCmd>,
 ) {
     if hit.hit_type == HIT_WALL && hit.wall_idx >= 0i32 {
@@ -92,7 +86,7 @@ fn handle_hitscan_impact(
         let st = world.actors.stat[ai]
         if st == STAT_DUDE || st == STAT_THING {
             // Pitchfork deals 17<<3 (136) to dudes and 17<<4 (272) to props/things.
-            let dmg = if dmg_type == DMG_PIERCE && st == STAT_THING { dmg_actor << 1i32 } else { dmg_actor }
+            let dmg = if is_fork && st == STAT_THING { dmg_actor << 1i32 } else { dmg_actor }
             cmds.push(WorldCmd.DamageActor {
                 target: hit.sprite_id,
                 dmg: dmg,
@@ -129,7 +123,7 @@ fn fire_pitchfork_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.player.sprite_id,
             false,
         )
-        handle_hitscan_impact(mut world, hit, 17i32 << 3i32, DMG_PIERCE, mut cmds)
+        handle_hitscan_impact(mut world, hit, 17i32 << 3i32, DMG_BULLET, true, mut cmds)
     }
 }
 
@@ -205,7 +199,7 @@ fn fire_shotgun_callback(mut world: World, n_trigger: i32, mut cmds: Vec<WorldCm
             world.player.sprite_id,
             false,
         )
-        handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, mut cmds)
+        handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, false, mut cmds)
     }
     let avail = world.player.ammo[AMMO_SHELLS]
     world.player.ammo[AMMO_SHELLS] = if avail > n_trigger { avail - n_trigger } else { 0i32 }
@@ -339,7 +333,6 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
     if world.player.dead {
         return
     }
-
     if world.player.weapon_timer > 0i32 {
         weapon_play_tick(mut world, assets, mut cmds)
         world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
@@ -594,7 +587,14 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
                     }
                 }
                 let dmg = (20i32 + world.rng.random(10i32)) << 4i32
-                cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: dmg, dmg_type: DMG_FLAME, causer: owner })
+                let ti_st = world.actors.stat[ti]
+                if ti_st == STAT_DUDE || ti_st == STAT_THING {
+                    let cap: i32 = if ti_st == STAT_DUDE { 2400i32 } else { 1200i32 }
+                    let bt = clip_high_i32(world.actors.burn_time[ti].to_i32() + 240i32, cap)
+                    world.actors.burn_time[ti] = bt.to_u16()
+                    world.actors.burn_source[ti] = owner
+                }
+                cmds.push(WorldCmd.DamageActor { target: cm.hit_sprite, dmg: dmg, dmg_type: DMG_BURN, causer: owner })
                 hit_solid = true
                 break
             }

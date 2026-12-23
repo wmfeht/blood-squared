@@ -1,0 +1,127 @@
+namespace sim
+
+@repr(C) @derive(Copy)
+pub struct QavQuad {
+    pub tile_id: i32,
+    pub center_x: f32,
+    pub center_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub angle_rad: f32,
+    pub shade: i8,
+    pub pal_id: u8,
+    pub stat_flags: u16,
+    pub _pad: u32,
+}
+
+@repr(C) @derive(Copy)
+pub struct AudioEvent {
+    pub sfx_id: i32,
+    pub chan_id: i32,
+    pub pos: [f32; 3],
+    pub flags: u8,
+    pub vol: u8,
+    pub _pad: u16,
+    pub pitch_q16: i32,
+}
+
+@repr(C) @derive(Copy)
+pub struct HudSnapshot {
+    pub health: i32,
+    pub armor_basic: i32,
+    pub armor_body: i32,
+    pub armor_fire: i32,
+    pub armor_spirit: i32,
+    pub weapon_id: i32,
+    pub ammo_cur: i32,
+    pub ammo_reserve: i32,
+    pub keys_mask: u32,
+    pub cur_sector: u32,
+    pub msg_id: u32,
+    pub eye_pos: [f32; 3],
+    pub yaw_rad: f32,
+    pub pitch_rad: f32,
+    pub pain_effect: i32,
+    pub pickup_effect: i32,
+    pub blind_effect: i32,
+    pub pal_id: i32,
+}
+
+@overflow(wrap)
+fn write_u16_le(mut out: [u8], at: u64, val: u16) {
+    out[at] = (val & 255u16).to_u8()
+    out[at + 1u64] = ((val >> 8u16) & 255u16).to_u8()
+}
+
+@overflow(wrap)
+fn write_u32_le(mut out: [u8], at: u64, val: u32) {
+    out[at] = (val & 255u32).to_u8()
+    out[at + 1u64] = ((val >> 8u32) & 255u32).to_u8()
+    out[at + 2u64] = ((val >> 16u32) & 255u32).to_u8()
+    out[at + 3u64] = ((val >> 24u32) & 255u32).to_u8()
+}
+
+fn write_i32_le(mut out: [u8], at: u64, val: i32) {
+    write_u32_le(mut out, at, val.to_u32())
+}
+
+fn write_f32_le(mut out: [u8], at: u64, val: f32) {
+    write_u32_le(mut out, at, std.f32.to_bits(val))
+}
+
+pub fn QavQuad.write_to_bytes(q: QavQuad, mut out: [u8], at: u64) {
+    write_i32_le(mut out, at, q.tile_id)
+    write_f32_le(mut out, at + 4u64, q.center_x)
+    write_f32_le(mut out, at + 8u64, q.center_y)
+    write_f32_le(mut out, at + 12u64, q.scale_x)
+    write_f32_le(mut out, at + 16u64, q.scale_y)
+    write_f32_le(mut out, at + 20u64, q.angle_rad)
+    out[at + 24u64] = q.shade.to_u8()
+    out[at + 25u64] = q.pal_id
+    write_u16_le(mut out, at + 26u64, q.stat_flags)
+    write_u32_le(mut out, at + 28u64, q._pad)
+}
+
+pub fn AudioEvent.write_to_bytes(e: AudioEvent, mut out: [u8], at: u64) {
+    write_i32_le(mut out, at, e.sfx_id)
+    write_i32_le(mut out, at + 4u64, e.chan_id)
+    write_f32_le(mut out, at + 8u64, e.pos[0])
+    write_f32_le(mut out, at + 12u64, e.pos[1])
+    write_f32_le(mut out, at + 16u64, e.pos[2])
+    out[at + 20u64] = e.flags
+    out[at + 21u64] = e.vol
+    write_u16_le(mut out, at + 22u64, e._pad)
+    write_i32_le(mut out, at + 24u64, e.pitch_q16)
+}
+
+// Temporary 64-byte compat writer until Wave 3c flips the WASM/JS ABI to 80 bytes.
+pub fn write_hud_snapshot(h: HudSnapshot, mut out: [u8], at: u64) {
+    write_i32_le(mut out, at, h.health)
+    write_i32_le(mut out, at + 4u64, h.armor_basic)
+    write_i32_le(mut out, at + 8u64, h.armor_body)
+    write_i32_le(mut out, at + 12u64, h.armor_fire)
+    write_i32_le(mut out, at + 16u64, h.armor_spirit)
+    write_i32_le(mut out, at + 20u64, h.weapon_id)
+    write_i32_le(mut out, at + 24u64, h.ammo_cur)
+    write_i32_le(mut out, at + 28u64, h.ammo_reserve)
+    write_u32_le(mut out, at + 32u64, h.keys_mask)
+    write_u32_le(mut out, at + 36u64, h.cur_sector)
+    write_u32_le(mut out, at + 40u64, h.msg_id)
+    write_f32_le(mut out, at + 44u64, h.eye_pos[0])
+    write_f32_le(mut out, at + 48u64, h.eye_pos[1])
+    write_f32_le(mut out, at + 52u64, h.eye_pos[2])
+    write_f32_le(mut out, at + 56u64, h.yaw_rad)
+    write_f32_le(mut out, at + 60u64, h.pitch_rad)
+}
+
+pub fn write_hud_snapshot_ext(h: HudSnapshot, mut out: [u8], at: u64) {
+    write_hud_snapshot(h, mut out, at)
+    write_i32_le(mut out, at + 64u64, h.pain_effect)
+    write_i32_le(mut out, at + 68u64, h.pickup_effect)
+    write_i32_le(mut out, at + 72u64, h.blind_effect)
+    write_i32_le(mut out, at + 76u64, h.pal_id)
+}
+
+pub fn HudSnapshot.write_to_bytes(h: HudSnapshot, mut out: [u8], at: u64) {
+    write_hud_snapshot(h, mut out, at)
+}
