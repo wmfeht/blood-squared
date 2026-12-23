@@ -208,34 +208,3 @@ pub fn sector_end_sound(mut world: World, sec_idx: u64, state: u32, mut cmds: Ve
         }
     }
 }
-
-test "real E1M1 spr=380 sets secrets_total=11 and secret/exit channels work" {
-    provide { std.sys.SystemFs } {
-        let loaded = load_real_e1m1()?
-        let assets = SimAssets.from_rff(loaded.1)?
-        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
-
-        // Level start fires rx=7 on tick 1 -> spr=380 posts CMD_REPEAT -> tx=1 cmd=75 sets secrets_total=11.
-        run_ticks(mut w, assets, 4u32)
-        assert w.secrets_total == 11u16
-
-        let cmds: Vec<WorldCmd> = Vec.new()
-        handle_fire_event(mut w, OBJ_SECTOR, 12u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN, w.player.sprite_id, mut cmds)
-        assert w.secrets_found == 1u16
-        assert w.player.msg_id == MSG_SECRET
-
-        handle_fire_event(mut w, OBJ_SECTOR, 154u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN + 1u8, w.player.sprite_id, mut cmds)
-        assert w.super_secrets == 1u16
-        assert w.secrets_found == 1u16
-        assert w.player.msg_id == MSG_SUPER_SECRET
-
-        w.pending_audio.clear()
-        handle_fire_event(mut w, OBJ_SPRITE, 0u16, CHANNEL_LEVEL_EXIT_SECRET, CMD_ON, w.player.sprite_id, mut cmds)
-        assert w.player.secret_exit
-        assert w.player.level_exited
-        let saw_moans = for ae in w.pending_audio {
-            if ae.sfx_id == SFX_END_GAME_MOANS { break true }
-        } else { false }
-        assert saw_moans
-    }
-}

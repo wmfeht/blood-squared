@@ -164,7 +164,7 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         geo.header.start_z
     }
 
-    // Spawn player before applying spawn filter so player never reuses a filtered map sprite slot.
+    // Spawn player and FX pool before apply_map_spawn_filter so neither reuses filtered map sprite slots.
     let player_id = actors.spawn(
         start_x,
         start_y,
@@ -185,7 +185,6 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         XIdx { raw: 0u16 },
         PLAYER_START_HP,
     )
-    apply_map_spawn_filter(geo, mut actors, skill, game_type)
 
     let player = PlayerState {
         sprite_id: player_id,
@@ -271,7 +270,7 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         base_ceil_ypan.push(s.ceiling_ypanning)
     }
 
-    World {
+    let w = World {
         tick: 0u32,
         clock_120: 0u32,
         skill: skill,
@@ -305,6 +304,12 @@ pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8
         base_ceil_ypan: move base_ceil_ypan,
         fx_head: 0u32,
     }
+    init_fx_pool(mut w)
+    apply_map_spawn_filter(w.geo, mut w.actors, skill, game_type)
+    init_ambience(mut w)
+    init_sector_fx(mut w)
+    w.kills_total = count_killable_dudes(w)
+    w
 }
 
 pub fn World.from_map(move map: formats.BloodMap) -> World {
@@ -326,7 +331,7 @@ pub fn apply_damage_actor(mut world: World, assets: SimAssets, target: SpriteId,
         return
     }
     if st == STAT_THING {
-        apply_damage_thing(mut world, ai, dmg, dmg_type, causer, mut cmds)
+        apply_damage_thing_assets(mut world, assets, ai, dmg, dmg_type, causer, mut cmds)
         return
     }
     if world.actors.hp[ai] > 0i32 {
@@ -405,8 +410,8 @@ pub fn apply_commands_assets(mut world: World, assets: SimAssets, initial_cmds: 
             .PickupItem { sprite, kind } => {
                 apply_pickup_item_cmds(mut world, sprite, kind, mut next_cmds)
             }
-            .SpawnMissile { kind: _k, x, y, z, vx, vy, vz, ang, sect, owner } => {
-                let _id = spawn_flare_actor(mut world, x, y, z, vx, vy, vz, ang, sect, owner)
+            .SpawnMissile { kind, x, y, z, vx, vy, vz, ang, sect, owner } => {
+                let _id = spawn_missile_by_kind(mut world, kind, x, y, z, vx, vy, vz, ang, sect, owner)
             }
             .DespawnActor { target } => {
                 let _d = world.actors.despawn(target)
@@ -431,9 +436,10 @@ pub fn apply_commands_assets(mut world: World, assets: SimAssets, initial_cmds: 
                     ai_alert_radius(mut world, assets, x, y, z, 16384i32, mut next_cmds)
                 }
             }
-            .LevelExit { secret: _s } => {
+            .LevelExit { secret } => {
                 world.level_exit = true
                 world.player.level_exited = true
+                world.player.secret_exit = secret
                 set_player_msg(mut world, MSG_LEVEL_EXIT, 0u16)
             }
             .MarkSectorDirty { sec } => {
@@ -456,8 +462,12 @@ pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
 pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     world.tick = world.tick + 1u32
     world.clock_120 = world.clock_120 + K_TICS_PER_FRAME
+    if !world.player.level_exited {
+        world.level_ticks = world.level_ticks + 1u32
+    }
     let cmds: Vec<WorldCmd> = Vec.new()
 
+    step_sector_fx(mut world)
     step_player(mut world, input, mut cmds)
     step_sector_motions(mut world, mut cmds)
     step_events_due(mut world, mut cmds)
@@ -465,9 +475,11 @@ pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     step_projectiles(mut world, mut cmds)
     step_seq_actors(mut world, assets, mut cmds)
     step_explosions(mut world, mut cmds)
+    step_fx(mut world)
     step_ai(mut world, assets, mut cmds)
     step_burning_dudes(mut world, mut cmds)
     step_pickups_and_proximity(mut world, mut cmds)
 
     apply_commands_assets(mut world, assets, cmds)
+    step_ambience(mut world)
 }

@@ -1,0 +1,210 @@
+namespace sim
+
+test "real E1M1 ambience deduplicates 9 channels and respects rx=110/111 toggle" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        init_ambience(mut w)
+        assert w.ambient_channels.len() == 9u64
+
+        // Move player onto spr=265 (rx=111, sfx=27 rain2, starts OFF).
+        w.player.x = w.actors.pos_x[265]
+        w.player.y = w.actors.pos_y[265]
+        w.player.z = w.actors.pos_z[265]
+        step_ambience(mut w)
+        let rain_ch = w.actors.ai_timer[265].to_u64()
+        assert w.ambient_channels[rain_ch].sfx_id == 27i32
+        assert w.ambient_channels[rain_ch].vol == 0i32
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        handle_fire_event(mut w, OBJ_SYSTEM, 0u16, 111u16, CMD_ON, SPRITE_NONE, mut cmds)
+        step_ambience(mut w)
+        assert w.ambient_channels[rain_ch].vol == 50i32
+
+        w.player.level_exited = true
+        step_ambience(mut w)
+        assert w.ambient_channels[rain_ch].vol == 0i32
+    }
+}
+
+test "fx ring cap, breakable 328 drop_msg=109, invisible 416 guard, explosions, and CKillMgr counts" {
+    provide { std.sys.SystemFs } {
+        let m0 = load_real_e1m1()?
+        let w0 = World.from_map_skill(move m0.0, 0u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w0) == 10u16
+
+        let m1 = load_real_e1m1()?
+        let w1 = World.from_map_skill(move m1.0, 1u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w1) == 13u16
+
+        let m2 = load_real_e1m1()?
+        let w = World.from_map_skill(move m2.0, 2u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w) == 18u16
+
+        let m3 = load_real_e1m1()?
+        let w3 = World.from_map_skill(move m3.0, 3u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w3) == 25u16
+
+        let m4 = load_real_e1m1()?
+        let w4 = World.from_map_skill(move m4.0, 4u8, GAME_SINGLE_PLAYER)
+        assert count_killable_dudes(w4) == 26u16
+
+        init_fx_pool(mut w)
+        for _i in 0u32..160u32 {
+            let _f = fx_spawn(mut w, SectorId { raw: 0u16 }, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, FX_PIC_FIRE_SPARK, 16u8, 16u8, -128i8, 0u8, 0u16, 10u16, false)
+        }
+        let pool_n = 0u32
+        for ai in 0u64..w.actors.len() {
+            if w.actors.alive[ai] && w.actors.stat[ai] == STAT_FX && w.actors.init_type[ai] == FX_POOL_TAG {
+                pool_n = pool_n + 1u32
+            }
+        }
+        assert pool_n == FX_MAX_ACTIVE
+
+        assert (w.actors.cstat[328] & CSTAT_SPR_INVISIBLE) != 0u16
+        let bcmds: Vec<WorldCmd> = Vec.new()
+        act_activate_gib_object(mut w, 328u64, mut bcmds)
+        let saw_drop = false
+        let saw_despawn = false
+        for cmd in bcmds {
+            match cmd {
+                .SpawnDrop { kind, .. } => {
+                    if kind == ITEM_LIFE_ESSENCE { saw_drop = true }
+                }
+                .DespawnActor { target } => {
+                    if target.index == 328u16 { saw_despawn = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_drop
+        assert !saw_despawn
+
+        let assets = SimAssets.empty()
+        let fb = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_PROJECTILE, MISSILE_FLARE_ALT, FLARE_PICNUM, 0u16, 0i8, 0u8, 4u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 0i32)
+        let fcmds: Vec<WorldCmd> = Vec.new()
+        act_explode_sprite(mut w, assets, fb, w.player.sprite_id, mut fcmds)
+        assert w.actors.seq_id[fb.index.to_u64()] == SEQ_EXPL_FIREBALL
+        let saw_306 = false
+        for cmd in fcmds {
+            match cmd {
+                .PlaySfx { sfx_id, .. } => {
+                    if sfx_id == SFX_EXPLODE_FLARE { saw_306 = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_306
+
+        let sp = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_THING, THING_ARMED_SPRAY, 0i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 5i32)
+        let scmds: Vec<WorldCmd> = Vec.new()
+        act_explode_sprite(mut w, assets, sp, w.player.sprite_id, mut scmds)
+        let saw_307 = false
+        for cmd in scmds {
+            match cmd {
+                .PlaySfx { sfx_id, .. } => {
+                    if sfx_id == SFX_EXPLODE_SPRAY { saw_307 = true }
+                }
+                _ => {}
+            }
+        }
+        assert saw_307
+
+        let c = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+        let r = w.actors.spawn(0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_RAT, 1745i16, 0u16, 0i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8, XIdx { raw: 0u16 }, 10i32)
+        let kcmds: Vec<WorldCmd> = Vec.new()
+        act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        act_kill_dude(mut w, assets, r.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
+        assert w.kills_found == 1u16
+
+        w.player.keys_mask = 0u32
+        assert !check_key_allowed(mut w, 4u8, true)
+        assert w.player.msg_id == MSG_LOCKED
+        assert w.player.msg_item_kind == 4i32
+
+        w.pending_audio.clear()
+        kill_wall_gib(mut w, 180u64)
+        let saw_glass = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_GLASS_HIT { break true }
+        } else { false }
+        assert saw_glass
+    }
+}
+
+test "real E1M1 spr=380 sets secrets_total=11 and secret/exit channels work" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+
+        run_ticks(mut w, assets, 4u32)
+        assert w.secrets_total == 11u16
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        handle_fire_event(mut w, OBJ_SECTOR, 12u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN, w.player.sprite_id, mut cmds)
+        assert w.secrets_found == 1u16
+        assert w.player.msg_id == MSG_SECRET
+
+        handle_fire_event(mut w, OBJ_SECTOR, 154u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN + 1u8, w.player.sprite_id, mut cmds)
+        assert w.super_secrets == 1u16
+        assert w.secrets_found == 1u16
+        assert w.player.msg_id == MSG_SUPER_SECRET
+
+        w.pending_audio.clear()
+        handle_fire_event(mut w, OBJ_SPRITE, 0u16, CHANNEL_LEVEL_EXIT_SECRET, CMD_ON, w.player.sprite_id, mut cmds)
+        assert w.player.secret_exit
+        assert w.player.level_exited
+        let saw_moans = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_END_GAME_MOANS { break true }
+        } else { false }
+        assert saw_moans
+    }
+}
+
+test "sector_fx wave table and real E1M1 panning/lighting/drag" {
+    assert get_sector_wave_value(0u8, 0i32, 42i32) == 42i32
+    assert get_sector_wave_value(1u8, 0i32, 42i32) == 0i32
+    assert get_sector_wave_value(1u8, 1024i32, 42i32) == 42i32
+    assert get_sector_wave_value(7u8, 2i32 << 5i32, 40i32) == 40i32
+    assert get_sector_wave_value(9u8, 16i32 << 4i32, 40i32) == 40i32
+    assert get_sector_wave_value(10u8, 0i32, 64i32) == 64i32
+
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        init_sector_fx(mut w)
+        assert (w.sector_fx[79].fx_flags & SECTOR_FX_PAN_FLOOR) != 0u8
+        assert (w.sector_fx[81].fx_flags & SECTOR_FX_PAN_FLOOR) != 0u8
+        assert w.sector_fx[79].pan_x == 0u8
+
+        w.player.sect = SectorId { raw: 79u16 }
+        w.player.x = w.geo.walls[w.geo.sectors[79].wall_ptr.to_u64()].x
+        w.player.y = w.geo.walls[w.geo.sectors[79].wall_ptr.to_u64()].y
+        w.player.z = w.geo.sectors[79].floor_z
+        w.player.on_ground = true
+        w.player.vx = 0i32
+        w.player.vy = 0i32
+
+        let x120 = w.geo.sectors[120].extra.to_u64()
+        assert w.geo.x_sectors[x120].amplitude == -42i8
+        assert w.geo.x_sectors[x120].wave == 9u8
+        if !w.geo.x_sectors[x120].shade_always && w.geo.x_sectors[x120].busy == 0u32 {
+            step_sector_fx(mut w)
+            assert w.sector_fx[120].shade_delta == 0i8
+            w.geo.x_sectors[x120].busy = 65536u32
+        }
+
+        let saw_shade_change = false
+        for _i in 0u32..80u32 {
+            w.clock_120 = w.clock_120 + K_TICS_PER_FRAME
+            step_sector_fx(mut w)
+            if w.sector_fx[120].shade_delta != 0i8 {
+                saw_shade_change = true
+            }
+        }
+        assert w.sector_fx[79].pan_x != 0u8 || w.sector_fx[79].pan_y != 0u8
+        assert w.player.vx != 0i32 || w.player.vy != 0i32
+        assert saw_shade_change
+    }
+}

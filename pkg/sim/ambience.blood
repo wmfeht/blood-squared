@@ -81,31 +81,3 @@ pub fn step_ambience(mut world: World) {
         world.ambient_channels[ci].vol = clip_high_i32(world.ambient_channels[ci].vol + t, 127i32)
     }
 }
-
-test "real E1M1 ambience deduplicates 9 channels and respects rx=110/111 toggle" {
-    provide { std.sys.SystemFs } {
-        let loaded = load_real_e1m1()?
-        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
-        init_ambience(mut w)
-        assert w.ambient_channels.len() == 9u64
-
-        // Move player onto spr=264 (rx=110, sfx=32 fire, starts OFF) and spr=265 (rx=111, sfx=27 rain2, starts OFF).
-        w.player.x = w.actors.pos_x[265]
-        w.player.y = w.actors.pos_y[265]
-        w.player.z = w.actors.pos_z[265]
-        step_ambience(mut w)
-        let rain_ch = w.actors.ai_timer[265].to_u64()
-        assert w.ambient_channels[rain_ch].sfx_id == 27i32
-        assert w.ambient_channels[rain_ch].vol == 0i32
-
-        let cmds: Vec<WorldCmd> = Vec.new()
-        handle_fire_event(mut w, OBJ_SYSTEM, 0u16, 111u16, CMD_ON, SPRITE_NONE, mut cmds)
-        step_ambience(mut w)
-        assert w.ambient_channels[rain_ch].vol == 50i32
-
-        // Exiting mutes all looping ambient channels.
-        w.player.level_exited = true
-        step_ambience(mut w)
-        assert w.ambient_channels[rain_ch].vol == 0i32
-    }
-}

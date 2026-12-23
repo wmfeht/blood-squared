@@ -684,7 +684,7 @@ pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
 
 pub fn build_hud_snapshot(world: World) -> HudSnapshot {
     let p = world.player
-    let eye_above = if p.dead { 0x400i32 } else { player_eye_above(p.posture) }
+    let eye_above = if p.dead { dead_eye_above(p) } else { player_eye_above(p.posture) }
     let eye_bob = if p.dead { 0i32 } else { p.bob_amp }
     let eye_z = p.z - eye_above + eye_bob
     let eye_gl = scene.build_to_gl(p.x.to_f32(), p.y.to_f32(), eye_z.to_f32())
