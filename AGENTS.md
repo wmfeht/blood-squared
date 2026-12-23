@@ -34,7 +34,7 @@ If invoking `blood` directly outside `mise`, prefix with `export PATH="$HOME/.bl
 
 ## Code Complexity Rules
 
-- **Hard cap: no source file over 1,000 lines.** Split by cohesive responsibility/module before crossing 1,000 lines. (Existing `web/host.js` at 1,348 lines predates this rule and should be split when next substantially modified.)
+- **Hard cap: no source/code file over 1,000 lines.** Split by cohesive responsibility/module before crossing 1,000 lines. Markdown documentation (`*.md`) is excluded from this limit. (Existing `web/host.js` at 1,348 lines predates this rule and should be split when next substantially modified.)
 - Keep functions focused and modules decoupled. `pkg/formats` and `pkg/render2d` must remain `caps: []` with zero `unsafe`.
 - Prefer integer indices over pointer aliasing and thread state explicitly via `mut` parameters (no mutable globals).
 - Follow `blood 0.0.19` constraints:
