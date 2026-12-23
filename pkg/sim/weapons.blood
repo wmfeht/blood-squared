@@ -222,6 +222,7 @@ fn qav_play_with_assets(
     }
     let ticks = tpf * frame
     let fired: u32 = 0u32
+    let init_qav = world.player.weapon_qav
     while ticks <= end {
         if frame >= 0i32 && frame < qav.n_frames {
             let fr = qav.frames[frame.to_u64()]
@@ -229,6 +230,9 @@ fn qav_play_with_assets(
             if fr.callback_id > 0i32 && cb_kind != CB_NONE {
                 dispatch_qav_callback(mut world, assets, cb_kind, fr.callback_id, mut cmds)
                 fired = fired + 1u32
+                if world.player.weapon_qav != init_qav || world.player.qav_callback != cb_kind {
+                    break
+                }
             }
         }
         frame = frame + 1i32
@@ -299,10 +303,13 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
         return
     }
     if world.player.weapon_timer > 0i32 {
+        let prev_qav = world.player.weapon_qav
         weapon_play_tick(mut world, assets, mut cmds)
-        world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
-        if world.player.weapon_timer < 0i32 {
-            world.player.weapon_timer = 0i32
+        if world.player.weapon_qav == prev_qav {
+            world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
+            if world.player.weapon_timer < 0i32 {
+                world.player.weapon_timer = 0i32
+            }
         }
     }
 

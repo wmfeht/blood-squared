@@ -646,6 +646,11 @@ pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: Si
             return true
         }
         if ws == 4i8 {
+            if world.player.ammo[AMMO_TNT] <= 0i32 {
+                world.player.weapon_state = 3i8
+                world.player.throw_power = 0i32
+                return true
+            }
             if !alt || fire {
                 world.player.weapon_state = 5i8
             }
@@ -687,6 +692,11 @@ pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: Si
             return true
         }
         if ws == 5i8 {
+            if world.player.ammo[AMMO_SPRAY] <= 0i32 {
+                world.player.weapon_state = 3i8
+                world.player.throw_power = 0i32
+                return true
+            }
             if !alt || fire {
                 world.player.weapon_state = 6i8
             }
