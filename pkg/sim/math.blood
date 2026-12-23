@@ -1,0 +1,146 @@
+namespace sim
+
+pub fn clip_range_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+pub fn clip_low_i32(v: i32, lo: i32) -> i32 {
+    if v < lo { lo } else { v }
+}
+
+pub fn clip_high_i32(v: i32, hi: i32) -> i32 {
+    if v > hi { hi } else { v }
+}
+
+pub fn abs_i32(v: i32) -> i32 {
+    if v < 0i32 { -v } else { v }
+}
+
+pub fn cos_build(ang: i32) -> i32 {
+    let a = ang & 2047i32
+    if a == 0i32 {
+        return 1073741824i32
+    }
+    if a == 512i32 || a == 1536i32 {
+        return 0i32
+    }
+    if a == 1024i32 {
+        return -1073741824i32
+    }
+    let rad = (a.to_f64() * 6.283185307179586f64) / 2048.0f64
+    let v = std.f64.cos(rad) * 1073741824.0f64
+    if v >= 0.0f64 {
+        std.f64.floor(v + 0.5f64).to_i32()
+    } else {
+        std.f64.ceil(v - 0.5f64).to_i32()
+    }
+}
+
+pub fn sin_build(ang: i32) -> i32 {
+    cos_build(ang - 512i32)
+}
+
+@overflow(wrap)
+pub fn dmulscale30r(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64() + c.to_i64() * d.to_i64() + 536870912i64
+    (prod >> 30i64).to_i32()
+}
+
+@overflow(wrap)
+pub fn mulscale30(a: i32, b: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64()
+    (prod >> 30i64).to_i32()
+}
+
+@overflow(wrap)
+pub fn mulscale16(a: i32, b: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64()
+    (prod >> 16i64).to_i32()
+}
+
+@overflow(wrap)
+pub fn mulscale8(a: i32, b: i32) -> i32 {
+    let prod = a.to_i64() * b.to_i64()
+    (prod >> 8i64).to_i32()
+}
+
+pub fn scale_i32(a: i32, b: i32, c: i32) -> i32 {
+    if c == 0i32 {
+        return 0i32
+    }
+    ((a.to_i64() * b.to_i64()) / c.to_i64()).to_i32()
+}
+
+pub fn scale_range_i32(v: i32, in_lo: i32, in_hi: i32, out_lo: i32, out_hi: i32) -> i32 {
+    let span = in_hi - in_lo
+    if span == 0i32 {
+        return out_lo
+    }
+    out_lo + (((v - in_lo).to_i64() * (out_hi - out_lo).to_i64()) / span.to_i64()).to_i32()
+}
+
+pub fn divscale16(a: i32, b: i32) -> i32 {
+    if b == 0i32 {
+        return 0i32
+    }
+    ((a.to_i64() << 16i64) / b.to_i64()).to_i32()
+}
+
+pub fn approx_dist(dx: i32, dy: i32) -> i32 {
+    let ax = abs_i32(dx)
+    let ay = abs_i32(dy)
+    let mx = if ax > ay { ax } else { ay }
+    let mn = if ax > ay { ay } else { ax }
+    mx + (mn >> 2i32) + (mn >> 3i32)
+}
+
+pub fn get_angle(dx: i32, dy: i32) -> i32 {
+    if dx == 0i32 && dy == 0i32 {
+        return 0i32
+    }
+    let rad = std.f64.atan2(dy.to_f64(), dx.to_f64())
+    let a = ((rad * 2048.0f64) / 6.283185307179586f64).to_i32()
+    a & 2047i32
+}
+
+pub fn angle_diff(a: i32, b: i32) -> i32 {
+    let d = (b - a) & 2047i32
+    if d >= 1024i32 { d - 2048i32 } else { d }
+}
+
+pub fn interpolate_i32(a: i32, b: i32, c: i32) -> i32 {
+    a + mulscale16(b - a, c)
+}
+
+/// Mirrors NBlood trig.cpp:47-53.
+pub fn rotate_point(x: i32, y: i32, ang: i32, ox: i32, oy: i32) -> (i32, i32) {
+    let dx = x - ox
+    let dy = y - oy
+    let c = cos_build(ang)
+    let s = sin_build(ang)
+    let nx = ox + dmulscale30r(dx, c, -dy, s)
+    let ny = oy + dmulscale30r(dx, s, dy, c)
+    (nx, ny)
+}
+
+/// Mirrors NBlood triggers.cpp:69-83.
+pub fn get_wave_value(phase: i32, wave_type: u8) -> i32 {
+    let p = clip_range_i32(phase, 0i32, 65536i32)
+    if wave_type == 0u8 {
+        0x8000i32 - (cos_build((p << 10i32) >> 16i32) >> 15i32)
+    } else if wave_type == 1u8 {
+        p
+    } else if wave_type == 2u8 {
+        0x10000i32 - (cos_build((p << 9i32) >> 16i32) >> 14i32)
+    } else if wave_type == 3u8 {
+        sin_build((p << 9i32) >> 16i32) >> 14i32
+    } else {
+        p
+    }
+}

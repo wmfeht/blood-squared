@@ -63,18 +63,40 @@ fn extract_ror_links(geo: formats.BloodMap) -> Vec<RorPairSim> {
     links
 }
 
-fn populate_actors_from_map(geo: formats.BloodMap) -> ActorStore {
+fn populate_actors_from_map(mut geo: formats.BloodMap) -> ActorStore {
     let actors = ActorStore.new()
-    for sp in geo.sprites {
+    let nsp = geo.sprites.len()
+    for si in 0u64..nsp {
+        let sp = geo.sprites[si]
         let sect_raw: u16 = if sp.sectnum < 0i16 { 0u16 } else { sp.sectnum.to_u16() }
         let stat_u8: u8 = if sp.statnum < 0i16 { 0u8 } else { sp.statnum.to_u8() }
         let xidx_raw: u16 = if sp.extra <= 0i16 { 0u16 } else { sp.extra.to_u16() }
-        let hp_raw: i32 = if xidx_raw > 0u16 && xidx_raw.to_u64() < geo.x_sprites.len() {
+        let has_xspr = xidx_raw > 0u16 && xidx_raw.to_u64() < geo.x_sprites.len()
+        let hp_raw: i32 = if has_xspr {
             geo.x_sprites[xidx_raw.to_u64()].health.to_i32() << 4i32
         } else {
             0i32
         }
-        let _id = actors.spawn(
+        let clip_d = sp.clipdist
+        let cstat = sp.cstat
+        if stat_u8 == STAT_DUDE && is_dude_kind(sp.lotag) {
+            let di = dude_info(sp.lotag)
+            hp_raw = di.start_health << 4i32
+            clip_d = di.clip_dist
+        } else if stat_u8 == STAT_THING && sp.lotag >= THING_BASE && sp.lotag < 460i16 {
+            let ti = thing_info(sp.lotag)
+            hp_raw = ti.start_health << 4i32
+        } else if stat_u8 == STAT_TRAPS && sp.lotag == TRAP_EXPLODER {
+            cstat = (cstat & (65535u16 ^ CSTAT_SPR_BLOCK)) | CSTAT_SPR_INVISIBLE
+            if has_xspr {
+                let xi = xidx_raw.to_u64()
+                if geo.x_sprites[xi].wait_time == 0u16 {
+                    geo.x_sprites[xi].wait_time = 1u16
+                }
+                geo.x_sprites[xi].state = 0u32
+            }
+        }
+        let id = actors.spawn(
             sp.x,
             sp.y,
             sp.z,
@@ -83,10 +105,10 @@ fn populate_actors_from_map(geo: formats.BloodMap) -> ActorStore {
             stat_u8,
             sp.lotag,
             sp.picnum,
-            sp.cstat,
+            cstat,
             sp.shade,
             sp.pal,
-            sp.clipdist,
+            clip_d,
             sp.xrepeat,
             sp.yrepeat,
             sp.xoffset,
@@ -94,14 +116,33 @@ fn populate_actors_from_map(geo: formats.BloodMap) -> ActorStore {
             XIdx { raw: xidx_raw },
             hp_raw,
         )
+        let ai = id.index.to_u64()
+        if stat_u8 == STAT_DUDE && is_dude_kind(sp.lotag) {
+            actors.ai_state[ai] = initial_ai_state(sp.lotag)
+            actors.flags[ai] = if sp.lotag == DUDE_ZOMBIE_BURIED { 0u8 } else { PHYS_MOVE }
+        }
     }
     actors
 }
 
-pub fn World.from_map(move map: formats.BloodMap) -> World {
+fn apply_map_spawn_filter(geo: formats.BloodMap, mut actors: ActorStore, skill: u8, game_type: u8) {
+    let nsp = geo.sprites.len()
+    for si in 0u64..nsp {
+        let stat_u8 = actors.stat[si]
+        let xi = actors.xspr_idx[si].raw.to_u64()
+        if stat_u8 < 16u8 && xi > 0u64 && xi < geo.x_sprites.len() {
+            if should_filter_sprite_spawn(geo.x_sprites[xi], skill, game_type) {
+                let id = SpriteId { index: si.to_u16(), gen: actors.gen[si] }
+                let _d = actors.despawn(id)
+            }
+        }
+    }
+}
+
+pub fn World.from_map_skill(move map: formats.BloodMap, skill: u8, game_type: u8) -> World {
     let geo = move map
     let ror_links = extract_ror_links(geo)
-    let actors = populate_actors_from_map(geo)
+    let actors = populate_actors_from_map(mut geo)
 
     let start_sec_i16 = geo.header.start_sector
     let start_sec_u64: u64 = if start_sec_i16 >= 0i16 && start_sec_i16.to_u64() < geo.sectors.len() {
@@ -123,6 +164,7 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
         geo.header.start_z
     }
 
+    // Spawn player before applying spawn filter so player never reuses a filtered map sprite slot.
     let player_id = actors.spawn(
         start_x,
         start_y,
@@ -130,7 +172,7 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
         start_ang.to_i16(),
         start_sect,
         STAT_DUDE,
-        231i16,
+        DUDE_PLAYER1,
         0i16,
         CSTAT_SPR_INVISIBLE,
         0i8,
@@ -143,6 +185,7 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
         XIdx { raw: 0u16 },
         PLAYER_START_HP,
     )
+    apply_map_spawn_filter(geo, mut actors, skill, game_type)
 
     let player = PlayerState {
         sprite_id: player_id,
@@ -158,7 +201,6 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
         posture: POSTURE_STAND,
         on_ground: true,
         hp: PLAYER_START_HP,
-        armor_basic: 0i32,
         armor_body: 0i32,
         armor_fire: 0i32,
         armor_spirit: 0i32,
@@ -175,6 +217,12 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
         bob_amp: 0i32,
         sway_x: 0i32,
         sway_y: 0i32,
+        pain_effect: 0i32,
+        pickup_effect: 0i32,
+        blind_effect: 0i32,
+        pal_id: PAL_BLOOD,
+        two_guns_timer: 0i32,
+        beast_vision_timer: 0i32,
         msg_id: MSG_NONE,
         msg_timer: 0u16,
         dead: false,
@@ -195,6 +243,8 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
     World {
         tick: 0u32,
         clock_120: 0u32,
+        skill: skill,
+        game_type: game_type,
         geo: move geo,
         ror_links: move ror_links,
         actors: move actors,
@@ -210,23 +260,28 @@ pub fn World.from_map(move map: formats.BloodMap) -> World {
     }
 }
 
-pub fn apply_damage_player(mut world: World, dmg: i32) {
-    if world.player.dead || dmg <= 0i32 {
-        return
-    }
-    world.player.hp = world.player.hp - dmg
-    if world.player.hp <= 0i32 {
-        world.player.hp = 0i32
-        world.player.dead = true
-        set_player_msg(mut world, MSG_DEAD, 0u16)
-    }
+pub fn World.from_map(move map: formats.BloodMap) -> World {
+    World.from_map_skill(move map, DEFAULT_SKILL, GAME_SINGLE_PLAYER)
 }
 
-pub fn apply_damage_actor(mut world: World, target: SpriteId, dmg: i32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
+pub fn apply_damage_actor(mut world: World, assets: SimAssets, target: SpriteId, dmg: i32, dmg_type: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     if !world.actors.is_live(target) || dmg <= 0i32 {
         return
     }
     let ai = target.index.to_u64()
+    let st = world.actors.stat[ai]
+    if st == STAT_DUDE {
+        if target.index == world.player.sprite_id.index && target.gen == world.player.sprite_id.gen {
+            apply_damage_player_typed(mut world, dmg, dmg_type)
+        } else {
+            ai_damage_sprite(mut world, assets, ai, dmg, dmg_type, causer, mut cmds)
+        }
+        return
+    }
+    if st == STAT_THING {
+        apply_damage_thing(mut world, ai, dmg, dmg_type, causer, mut cmds)
+        return
+    }
     if world.actors.hp[ai] > 0i32 {
         world.actors.hp[ai] = world.actors.hp[ai] - dmg
         if world.actors.hp[ai] <= 0i32 {
@@ -249,7 +304,7 @@ pub fn apply_damage_actor(mut world: World, target: SpriteId, dmg: i32, causer: 
     }
 }
 
-pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
+pub fn apply_commands_assets(mut world: World, assets: SimAssets, initial_cmds: Vec<WorldCmd>) {
     let queue_cmds: Vec<WorldCmd> = Vec.with_capacity(initial_cmds.len())
     let queue_depths: Vec<u32> = Vec.with_capacity(initial_cmds.len())
     for c in initial_cmds {
@@ -294,14 +349,14 @@ pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
                     let _ok = set_sprite_state(mut world, sprite.index.to_u64(), state.to_u32(), causer, mut next_cmds)
                 }
             }
-            .DamageActor { target, dmg, dmg_type: _dt, causer } => {
-                apply_damage_actor(mut world, target, dmg, causer, mut next_cmds)
+            .DamageActor { target, dmg, dmg_type, causer } => {
+                apply_damage_actor(mut world, assets, target, dmg, dmg_type, causer, mut next_cmds)
             }
-            .DamagePlayer { dmg, dmg_type: _dt, causer: _c } => {
-                apply_damage_player(mut world, dmg)
+            .DamagePlayer { dmg, dmg_type, causer: _c } => {
+                apply_damage_player_typed(mut world, dmg, dmg_type)
             }
             .PickupItem { sprite, kind } => {
-                apply_pickup_item(mut world, sprite, kind)
+                apply_pickup_item_cmds(mut world, sprite, kind, mut next_cmds)
             }
             .SpawnMissile { kind: _k, x, y, z, vx, vy, vz, ang, sect, owner } => {
                 let _id = spawn_flare_actor(mut world, x, y, z, vx, vy, vz, ang, sect, owner)
@@ -312,8 +367,22 @@ pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
             .KillWallGib { wall } => {
                 kill_wall_gib(mut world, wall.raw.to_u64())
             }
+            .ExplodeSprite { target, causer } => {
+                act_explode_sprite(mut world, assets, target, causer, mut next_cmds)
+            }
+            .SeqTrigger { target, cb } => {
+                dispatch_seq_callback(mut world, assets, target, cb, mut next_cmds)
+            }
+            .SpawnDrop { kind, x, y, z, sect } => {
+                let _d = spawn_dropped_item(mut world, kind, x, y, z, sect)
+            }
             .PlaySfx { sfx_id, chan_id, x, y, z, flags, vol, pitch_q16 } => {
                 emit_audio(mut world, sfx_id, chan_id, x, y, z, flags, vol, pitch_q16)
+                if sfx_id == SFX_SHOT_SINGLE || sfx_id == SFX_SHOT_DOUBLE || sfx_id == SFX_FLARE_FIRE {
+                    ai_alert_radius(mut world, assets, x, y, z, 10240i32, mut next_cmds)
+                } else if sfx_id == SFX_EXPLODE_MED || sfx_id == SFX_EXPLODE_LARGE {
+                    ai_alert_radius(mut world, assets, x, y, z, 16384i32, mut next_cmds)
+                }
             }
             .LevelExit { secret: _s } => {
                 world.level_exit = true
@@ -332,6 +401,11 @@ pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
     }
 }
 
+pub fn apply_commands(mut world: World, initial_cmds: Vec<WorldCmd>) {
+    let empty = SimAssets.empty()
+    apply_commands_assets(mut world, empty, initial_cmds)
+}
+
 pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     world.tick = world.tick + 1u32
     world.clock_120 = world.clock_120 + K_TICS_PER_FRAME
@@ -342,7 +416,11 @@ pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     step_events_due(mut world, mut cmds)
     step_weapons(mut world, assets, input, mut cmds)
     step_projectiles(mut world, mut cmds)
+    step_seq_actors(mut world, assets, mut cmds)
+    step_ai(mut world, assets, mut cmds)
+    step_explosions(mut world, mut cmds)
+    step_burning_dudes(mut world, mut cmds)
     step_pickups_and_proximity(mut world, mut cmds)
 
-    apply_commands(mut world, cmds)
+    apply_commands_assets(mut world, assets, cmds)
 }

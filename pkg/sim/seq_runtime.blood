@@ -1,0 +1,299 @@
+namespace sim
+
+const SEQ_RANGE_FX_LEN: u64 = 50u64
+const SEQ_RANGE_CULT_BURN_LEN: u64 = 18u64
+const SEQ_RANGE_ZOMB_LEN: u64 = 15u64
+const SEQ_RANGE_BAT_LEN: u64 = 8u64
+const SEQ_RANGE_RAT_LEN: u64 = 8u64
+const SEQ_RANGE_CULT_SHOT_LEN: u64 = 18u64
+const SEQ_RANGE_PLAYER_LEN: u64 = 19u64
+
+const SEQ_PLAYER_BASE: i16 = 12032i16
+const SEQ_NONE_IDX: i32 = -1i32
+const SEQ_FLAG_LOOP: i32 = 1i32
+const SEQ_FLAG_REMOVE: i32 = 2i32
+
+pub struct SeqAssets {
+    pub seqs: Vec<formats.Seq>,
+    fx_lut: Vec<i32>,
+    cult_burn_lut: Vec<i32>,
+    zomb_lut: Vec<i32>,
+    bat_lut: Vec<i32>,
+    rat_lut: Vec<i32>,
+    cult_shot_lut: Vec<i32>,
+    player_lut: Vec<i32>,
+}
+
+fn new_lut(len: u64) -> Vec<i32> {
+    let v: Vec<i32> = Vec.with_capacity(len)
+    for _i in 0u64..len {
+        v.push(SEQ_NONE_IDX)
+    }
+    v
+}
+
+pub fn SeqAssets.empty() -> SeqAssets {
+    SeqAssets {
+        seqs: Vec.new(),
+        fx_lut: new_lut(SEQ_RANGE_FX_LEN),
+        cult_burn_lut: new_lut(SEQ_RANGE_CULT_BURN_LEN),
+        zomb_lut: new_lut(SEQ_RANGE_ZOMB_LEN),
+        bat_lut: new_lut(SEQ_RANGE_BAT_LEN),
+        rat_lut: new_lut(SEQ_RANGE_RAT_LEN),
+        cult_shot_lut: new_lut(SEQ_RANGE_CULT_SHOT_LEN),
+        player_lut: new_lut(SEQ_RANGE_PLAYER_LEN),
+    }
+}
+
+fn load_seq_range(rff: formats.Rff, mut seqs: Vec<formats.Seq>, mut lut: Vec<i32>, base_id: i32, count: u64) fails { formats.FormatError } {
+    for off in 0u64..count {
+        let id = base_id + off.to_i32()
+        let bytes = rff.read_by_id(id, "SEQ") catch {
+            formats.FormatError.NotFound => continue,
+            formats.FormatError.BadMagic
+            | formats.FormatError.UnsupportedVersion
+            | formats.FormatError.Truncated
+            | formats.FormatError.Corrupt
+            | formats.FormatError.Overflow => fail .Corrupt,
+        }
+        let parsed = formats.Seq.parse(bytes.view_of())?
+        let idx = seqs.len().to_i32()
+        seqs.push(move parsed)
+        lut[off] = idx
+    }
+}
+
+pub fn SeqAssets.from_rff(rff: formats.Rff) -> SeqAssets fails { formats.FormatError } {
+    let sa = SeqAssets.empty()
+    load_seq_range(rff, mut sa.seqs, mut sa.fx_lut, 0i32, SEQ_RANGE_FX_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.cult_burn_lut, SEQ_BURN_CULTIST_BASE.to_i32(), SEQ_RANGE_CULT_BURN_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.zomb_lut, SEQ_ZOMBIE_BASE.to_i32(), SEQ_RANGE_ZOMB_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.bat_lut, SEQ_BAT_BASE.to_i32(), SEQ_RANGE_BAT_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.rat_lut, SEQ_RAT_BASE.to_i32(), SEQ_RANGE_RAT_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.cult_shot_lut, SEQ_CULTIST_SHOT_BASE.to_i32(), SEQ_RANGE_CULT_SHOT_LEN)?
+    load_seq_range(rff, mut sa.seqs, mut sa.player_lut, SEQ_PLAYER_BASE.to_i32(), SEQ_RANGE_PLAYER_LEN)?
+    sa
+}
+
+fn seq_lut_index(sa: SeqAssets, seq_id: i16) -> i32 {
+    if seq_id < 0i16 {
+        return SEQ_NONE_IDX
+    }
+    if seq_id < SEQ_RANGE_FX_LEN.to_i16() {
+        return sa.fx_lut[seq_id.to_u64()]
+    }
+    let b_cb = SEQ_BURN_CULTIST_BASE
+    if seq_id >= b_cb && seq_id < b_cb + SEQ_RANGE_CULT_BURN_LEN.to_i16() {
+        return sa.cult_burn_lut[(seq_id - b_cb).to_u64()]
+    }
+    let b_z = SEQ_ZOMBIE_BASE
+    if seq_id >= b_z && seq_id < b_z + SEQ_RANGE_ZOMB_LEN.to_i16() {
+        return sa.zomb_lut[(seq_id - b_z).to_u64()]
+    }
+    let b_b = SEQ_BAT_BASE
+    if seq_id >= b_b && seq_id < b_b + SEQ_RANGE_BAT_LEN.to_i16() {
+        return sa.bat_lut[(seq_id - b_b).to_u64()]
+    }
+    let b_r = SEQ_RAT_BASE
+    if seq_id >= b_r && seq_id < b_r + SEQ_RANGE_RAT_LEN.to_i16() {
+        return sa.rat_lut[(seq_id - b_r).to_u64()]
+    }
+    let b_cs = SEQ_CULTIST_SHOT_BASE
+    if seq_id >= b_cs && seq_id < b_cs + SEQ_RANGE_CULT_SHOT_LEN.to_i16() {
+        return sa.cult_shot_lut[(seq_id - b_cs).to_u64()]
+    }
+    let b_p = SEQ_PLAYER_BASE
+    if seq_id >= b_p && seq_id < b_p + SEQ_RANGE_PLAYER_LEN.to_i16() {
+        return sa.player_lut[(seq_id - b_p).to_u64()]
+    }
+    SEQ_NONE_IDX
+}
+
+pub fn SeqAssets.has_seq(sa: SeqAssets, seq_id: i16) -> bool {
+    seq_lut_index(sa, seq_id) >= 0i32
+}
+
+fn apply_seq_frame(mut actors: ActorStore, ai: u64, fr: formats.SeqFrame, seq: formats.Seq, mut cmds: Vec<WorldCmd>, id: SpriteId) {
+    let tid = fr.full_tile()
+    if tid > 0i32 {
+        actors.picnum[ai] = tid.to_i16()
+    }
+    if fr.xrepeat > 0u8 {
+        actors.xrepeat[ai] = fr.xrepeat
+    }
+    if fr.yrepeat > 0u8 {
+        actors.yrepeat[ai] = fr.yrepeat
+    }
+    actors.shade[ai] = fr.shade
+    if fr.pal > 0u8 {
+        actors.pal[ai] = fr.pal
+    }
+    let cs = actors.cstat[ai]
+    if actors.ai_state[ai] != AiState.Dead {
+        if fr.blockable {
+            cs = cs | CSTAT_SPR_BLOCK
+        } else {
+            cs = cs & (65535u16 ^ CSTAT_SPR_BLOCK)
+        }
+        if fr.hittable {
+            cs = cs | CSTAT_SPR_BLOCK_HITSCAN
+        } else {
+            cs = cs & (65535u16 ^ CSTAT_SPR_BLOCK_HITSCAN)
+        }
+    }
+    if fr.invisible {
+        cs = cs | CSTAT_SPR_INVISIBLE
+    } else {
+        cs = cs & (65535u16 ^ CSTAT_SPR_INVISIBLE)
+    }
+    if fr.xflip {
+        cs = cs | CSTAT_SPR_XFLIP
+    } else {
+        cs = cs & (65535u16 ^ CSTAT_SPR_XFLIP)
+    }
+    actors.cstat[ai] = cs
+    if fr.trigger {
+        let cb = actors.seq_cb[ai]
+        match cb {
+            .None => {}
+            _ => cmds.push(WorldCmd.SeqTrigger { target: id, cb: cb }),
+        }
+    }
+    if fr.play_sound && seq.sound_id > 0i16 {
+        cmds.push(WorldCmd.PlaySfx {
+            sfx_id: seq.sound_id.to_i32(),
+            chan_id: -1i32,
+            x: actors.pos_x[ai],
+            y: actors.pos_y[ai],
+            z: actors.pos_z[ai],
+            flags: AUDIO_FLAG_3D,
+            vol: 255u8,
+            pitch_q16: 0i32,
+        })
+    }
+}
+
+pub fn seq_spawn(mut world: World, assets: SimAssets, ai: u64, seq_id: i16, cb: SeqCallback, mut cmds: Vec<WorldCmd>) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    world.actors.seq_id[ai] = seq_id
+    world.actors.seq_frame[ai] = 0u8
+    world.actors.seq_cb[ai] = cb
+    let idx = seq_lut_index(assets.seq_assets, seq_id)
+    if idx < 0i32 || idx.to_u64() >= assets.seq_assets.seqs.len() {
+        world.actors.seq_timer[ai] = 0u16
+        return
+    }
+    let seq = assets.seq_assets.seqs[idx.to_u64()]
+    if seq.frames.len() == 0u64 {
+        world.actors.seq_id[ai] = -1i16
+        world.actors.seq_timer[ai] = 0u16
+        return
+    }
+    let tpf = if seq.ticks_per_frame > 0i16 { seq.ticks_per_frame.to_u16() } else { 4u16 }
+    world.actors.seq_timer[ai] = tpf
+    let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    apply_seq_frame(mut world.actors, ai, seq.frames[0], seq, mut cmds, id)
+}
+
+pub fn seq_stop(mut world: World, ai: u64) {
+    if ai >= world.actors.len() {
+        return
+    }
+    world.actors.seq_id[ai] = -1i16
+    world.actors.seq_frame[ai] = 0u8
+    world.actors.seq_timer[ai] = 0u16
+    world.actors.seq_cb[ai] = SeqCallback.None
+}
+
+pub fn seq_is_playing(world: World, ai: u64) -> bool {
+    ai < world.actors.len() && world.actors.alive[ai] && world.actors.seq_id[ai] >= 0i16
+}
+
+pub fn step_seq_actors(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
+    let n = world.actors.len()
+    let step = K_TICS_PER_FRAME.to_i32()
+    for ai in 0u64..n {
+        if !world.actors.alive[ai] {
+            continue
+        }
+        let sid = world.actors.seq_id[ai]
+        if sid < 0i16 {
+            continue
+        }
+        let idx = seq_lut_index(assets.seq_assets, sid)
+        if idx < 0i32 || idx.to_u64() >= assets.seq_assets.seqs.len() {
+            world.actors.seq_id[ai] = -1i16
+            world.actors.seq_timer[ai] = 0u16
+            continue
+        }
+        let seq = assets.seq_assets.seqs[idx.to_u64()]
+        let nf = seq.frames.len()
+        if nf == 0u64 {
+            world.actors.seq_id[ai] = -1i16
+            world.actors.seq_timer[ai] = 0u16
+            continue
+        }
+        let tpf = if seq.ticks_per_frame > 0i16 { seq.ticks_per_frame.to_i32() } else { 4i32 }
+        let rem = world.actors.seq_timer[ai].to_i32() - step
+        let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+        while rem <= 0i32 {
+            rem = rem + tpf
+            let next_f = world.actors.seq_frame[ai].to_u64() + 1u64
+            if next_f >= nf {
+                if (seq.flags & SEQ_FLAG_LOOP) != 0i32 {
+                    world.actors.seq_frame[ai] = 0u8
+                    apply_seq_frame(mut world.actors, ai, seq.frames[0], seq, mut cmds, id)
+                } else {
+                    if (seq.flags & SEQ_FLAG_REMOVE) != 0i32 {
+                        cmds.push(WorldCmd.DespawnActor { target: id })
+                    }
+                    world.actors.seq_id[ai] = -1i16
+                    world.actors.seq_timer[ai] = 0u16
+                    world.actors.seq_cb[ai] = SeqCallback.None
+                    rem = 1i32
+                    break
+                }
+            } else {
+                world.actors.seq_frame[ai] = next_f.to_u8()
+                apply_seq_frame(mut world.actors, ai, seq.frames[next_f], seq, mut cmds, id)
+            }
+        }
+        if world.actors.seq_id[ai] >= 0i16 {
+            world.actors.seq_timer[ai] = rem.to_u16()
+        }
+    }
+}
+
+pub fn dispatch_seq_callback(mut world: World, assets: SimAssets, target: SpriteId, cb: SeqCallback, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(target) {
+        return
+    }
+    match cb {
+        .None => {}
+        .CultistShot => seq_cb_cultist_shot(mut world, target, mut cmds),
+        .ZombieHack => seq_cb_zombie_hack(mut world, target, mut cmds),
+        .ZombieStand => seq_cb_zombie_stand(mut world, assets, target, mut cmds),
+        .BatBite => seq_cb_bat_bite(mut world, assets, target, mut cmds),
+        .RatBite => seq_cb_rat_bite(mut world, target, mut cmds),
+        .DudeToGib => {
+            world.actors.cstat[target.index.to_u64()] = world.actors.cstat[target.index.to_u64()] & (65535u16 ^ (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN))
+            cmds.push(WorldCmd.DespawnActor { target: target })
+        }
+        .TreeToGib => {
+            let ai = target.index.to_u64()
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: 312i32,
+                chan_id: -1i32,
+                x: world.actors.pos_x[ai],
+                y: world.actors.pos_y[ai],
+                z: world.actors.pos_z[ai],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+            cmds.push(WorldCmd.DespawnActor { target: target })
+        }
+    }
+}

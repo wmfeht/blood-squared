@@ -13,287 +13,59 @@ pub struct SpriteId {
 }
 
 pub const SPRITE_NONE: SpriteId = SpriteId { index: 0u16, gen: 0u16 }
-pub const TICKS_PER_SEC: u32 = 30u32
-pub const K_TICS_PER_FRAME: u32 = 4u32
-pub const MAX_CASCADE_DEPTH: u32 = 8u32
 
-pub const QAV_QUAD_BYTES: u64 = 32u64
-pub const AUDIO_EVENT_BYTES: u64 = 28u64
-pub const HUD_SNAPSHOT_BYTES: u64 = 64u64
-
-pub const STAT_DECORATION: u8 = 0u8
-pub const STAT_FX: u8 = 1u8
-pub const STAT_FLESH: u8 = 2u8
-pub const STAT_ITEM: u8 = 3u8
-pub const STAT_THING: u8 = 4u8
-pub const STAT_PROJECTILE: u8 = 5u8
-pub const STAT_DUDE: u8 = 6u8
-pub const STAT_INACTIVE: u8 = 7u8
-pub const STAT_MARKER: u8 = 10u8
-pub const STAT_FLARE: u8 = 14u8
-pub const STAT_PATH_MARKER: u8 = 16u8
-
-pub const CMD_OFF: u8 = 0u8
-pub const CMD_ON: u8 = 1u8
-pub const CMD_STATE: u8 = 2u8
-pub const CMD_TOGGLE: u8 = 3u8
-pub const CMD_NOT_STATE: u8 = 4u8
-pub const CMD_LINK: u8 = 5u8
-pub const CMD_LOCK: u8 = 6u8
-pub const CMD_UNLOCK: u8 = 7u8
-pub const CMD_TOGGLE_LOCK: u8 = 8u8
-pub const CMD_STOP_OFF: u8 = 9u8
-pub const CMD_STOP_ON: u8 = 10u8
-pub const CMD_STOP_NEXT: u8 = 11u8
-pub const CMD_WALL_IMPACT: u8 = 12u8
-pub const CMD_NUMBERIC_MIN: u8 = 64u8
-
-pub const CHANNEL_SECRET_FOUND: u16 = 2u16
-pub const CHANNEL_LEVEL_EXIT_NORMAL: u16 = 4u16
-pub const CHANNEL_LEVEL_EXIT_SECRET: u16 = 5u16
-pub const CHANNEL_LEVEL_START: u16 = 7u16
-
-pub const OBJ_WALL: u8 = 0u8
-pub const OBJ_SPRITE: u8 = 3u8
-pub const OBJ_SECTOR: u8 = 6u8
-pub const OBJ_SELF_RETURN: u8 = 254u8
-pub const OBJ_SYSTEM: u8 = 255u8
-
-pub const INPUT_FIRE: u32 = 1u32
-pub const INPUT_ALT_FIRE: u32 = 2u32
-pub const INPUT_USE: u32 = 4u32
-pub const INPUT_JUMP: u32 = 8u32
-pub const INPUT_CROUCH: u32 = 16u32
-pub const INPUT_RUN: u32 = 32u32
-pub const INPUT_PREV_WPN: u32 = 64u32
-pub const INPUT_NEXT_WPN: u32 = 128u32
-pub const INPUT_WPN_SLOT_SHIFT: u32 = 8u32
-pub const INPUT_WPN_SLOT_MASK: u32 = 15u32
-pub const INPUT_GRANT_TEST_WEAPONS: u32 = 4096u32
-
-pub const MSG_NONE: u32 = 0u32
-pub const MSG_LOCKED: u32 = 1u32
-pub const MSG_PICKUP: u32 = 2u32
-pub const MSG_LEVEL_EXIT: u32 = 3u32
-pub const MSG_DEAD: u32 = 4u32
-
-pub const CSTAT_WALL_BLOCK: u16 = 1u16
-pub const CSTAT_WALL_MASKED: u16 = 16u16
-pub const CSTAT_WALL_1WAY: u16 = 32u16
-pub const CSTAT_WALL_BLOCK_HITSCAN: u16 = 64u16
-pub const CSTAT_WALL_MOVE_FWD: u16 = 16384u16
-pub const CSTAT_WALL_MOVE_REV: u16 = 32768u16
-
-pub const CSTAT_SPR_BLOCK: u16 = 1u16
-pub const CSTAT_SPR_ALIGN_MASK: u16 = 48u16
-pub const CSTAT_SPR_BLOCK_HITSCAN: u16 = 256u16
-pub const CSTAT_SPR_MOVE_FLOOR: u16 = 8192u16
-pub const CSTAT_SPR_MOVE_CEIL: u16 = 16384u16
-pub const CSTAT_SPR_INVISIBLE: u16 = 32768u16
-
-pub const MARKER_UP_STACK: i16 = 11i16
-pub const MARKER_LOW_STACK: i16 = 12i16
-
-pub const SECTOR_Z_MOTION: i16 = 600i16
-pub const SECTOR_Z_MOTION_SPRITE: i16 = 602i16
-pub const SECTOR_TELEPORT: i16 = 604i16
-pub const SECTOR_SLIDE_MARKED: i16 = 614i16
-pub const SECTOR_SLIDE: i16 = 616i16
-pub const SECTOR_ROTATE: i16 = 617i16
-
-pub const WALL_GIB: i16 = 511i16
-
-pub const SWITCH_TOGGLE: i16 = 20i16
-pub const SWITCH_ONE_WAY: i16 = 21i16
-pub const SWITCH_COMBO: i16 = 22i16
-
-pub const ITEM_WEAPON_SHOTGUN: i16 = 41i16
-pub const ITEM_WEAPON_FLARE: i16 = 43i16
-pub const ITEM_AMMO_SHELLS: i16 = 68i16
-pub const ITEM_AMMO_FLARES: i16 = 76i16
-pub const ITEM_KEY_SKULL: i16 = 100i16
-pub const ITEM_KEY_DAGGER: i16 = 103i16
-pub const ITEM_LIFE_ESSENCE: i16 = 107i16
-pub const ITEM_MED_POUCH: i16 = 108i16
-pub const ITEM_FIRST_AID: i16 = 109i16
-pub const ITEM_LIFE_SEED: i16 = 110i16
-
-pub const MISSILE_FLARE_REGULAR: i16 = 301i16
-pub const FLARE_PICNUM: i16 = 2424i16
-pub const FLARE_STUCK_PICNUM: i16 = 2123i16
-pub const FLARE_VEL_PER_TICK: i32 = 768i32
-pub const FLARE_MAX_TICKS: u16 = 300u16
-
-pub const DMG_FALL: u8 = 0u8
-pub const DMG_BULLET: u8 = 2u8
-pub const DMG_PIERCE: u8 = 4u8
-pub const DMG_FLAME: u8 = 5u8
-
-pub const WPN_NONE: u8 = 0u8
-pub const WPN_PITCHFORK: u8 = 1u8
-pub const WPN_FLARE: u8 = 2u8
-pub const WPN_SHOTGUN: u8 = 3u8
-
-pub const AMMO_FLARES: u64 = 1u64
-pub const AMMO_SHELLS: u64 = 2u64
-
-pub const QAV_FORK_UP: i16 = 0i16
-pub const QAV_FORK_IDLE: i16 = 1i16
-pub const QAV_FORK_FIRE: i16 = 2i16
-pub const QAV_FORK_DOWN: i16 = 3i16
-pub const QAV_FLARE_UP: i16 = 41i16
-pub const QAV_FLARE_IDLE: i16 = 42i16
-pub const QAV_FLARE_FIRE: i16 = 43i16
-pub const QAV_FLARE_DOWN: i16 = 44i16
-pub const QAV_SHOT_UP: i16 = 50i16
-pub const QAV_SHOT_IDLE_EMPTY: i16 = 51i16
-pub const QAV_SHOT_IDLE_1: i16 = 52i16
-pub const QAV_SHOT_IDLE_2: i16 = 53i16
-pub const QAV_SHOT_FIRE_1: i16 = 54i16
-pub const QAV_SHOT_FIRE_2: i16 = 55i16
-pub const QAV_SHOT_FIRE_BOTH: i16 = 56i16
-pub const QAV_SHOT_LOAD: i16 = 57i16
-pub const QAV_SHOT_DOWN: i16 = 58i16
-
-pub const SFX_SHOT_RELOAD: i32 = 410i32
-pub const SFX_SHOT_SINGLE: i32 = 411i32
-pub const SFX_SHOT_DOUBLE: i32 = 412i32
-pub const SFX_FLARE_FIRE: i32 = 420i32
-pub const SFX_FLARE_FLY: i32 = 422i32
-
-pub const QAV_FLAG_XFLIP: u16 = 1u16
-pub const QAV_FLAG_YFLIP: u16 = 2u16
-pub const QAV_FLAG_TRANS33: u16 = 4u16
-pub const QAV_FLAG_TRANS67: u16 = 8u16
-pub const QAV_FLAG_ALIGN_L: u16 = 16u16
-
-pub const AUDIO_FLAG_3D: u8 = 1u8
-
-pub const PLAYER_CLIPDIST: u8 = 48u8
-pub const PLAYER_RADIUS: i32 = 192i32
-pub const PLAYER_STEP_UP_Z: i32 = 4096i32
-pub const PLAYER_START_HP: i32 = 1600i32
-// player.z is feet Z; NBlood pPosture->eyeAboveZ offsets from Caleb's sprite center (bottom - z).
-pub const PLAYER_HEIGHT_STAND: i32 = 0x4000i32
-pub const PLAYER_HEIGHT_CROUCH: i32 = 0x1a04i32
-pub const EYE_ABOVE_STAND: i32 = 0x38b0i32
-pub const EYE_ABOVE_SWIM: i32 = 0x2fc0i32
-pub const EYE_ABOVE_CROUCH: i32 = 0x154ci32
-pub const WPN_ABOVE_STAND: i32 = 0x34b0i32
-pub const WPN_ABOVE_SWIM: i32 = 0x2bc0i32
-pub const WPN_ABOVE_CROUCH: i32 = 0x134ci32
-pub const JUMP_Z_STAND: i32 = -0xbaaaai32
-pub const JUMP_Z_SWIM: i32 = 0x5b05i32
-pub const CRUSH_DMG_PLAYER: i32 = 8000i32
-pub const CRUSH_DMG_ACTOR: i32 = 16000i32
-
-@repr(C) @derive(Copy)
-pub struct QavQuad {
-    pub tile_id: i32,
-    pub center_x: f32,
-    pub center_y: f32,
-    pub scale_x: f32,
-    pub scale_y: f32,
-    pub angle_rad: f32,
-    pub shade: i8,
-    pub pal_id: u8,
-    pub stat_flags: u16,
-    pub _pad: u32,
+@derive(Copy, Eq)
+pub enum SeqCallback {
+    None,
+    CultistShot,
+    ZombieHack,
+    ZombieStand,
+    BatBite,
+    RatBite,
+    DudeToGib,
+    TreeToGib,
 }
 
-@repr(C) @derive(Copy)
-pub struct AudioEvent {
-    pub sfx_id: i32,
-    pub chan_id: i32,
-    pub pos: [f32; 3],
-    pub flags: u8,
-    pub vol: u8,
-    pub _pad: u16,
-    pub pitch_q16: i32,
-}
-
-@repr(C) @derive(Copy)
-pub struct HudSnapshot {
-    pub health: i32,
-    pub armor_basic: i32,
-    pub armor_body: i32,
-    pub armor_fire: i32,
-    pub armor_spirit: i32,
-    pub weapon_id: i32,
-    pub ammo_cur: i32,
-    pub ammo_reserve: i32,
-    pub keys_mask: u32,
-    pub cur_sector: u32,
-    pub msg_id: u32,
-    pub eye_pos: [f32; 3],
-    pub yaw_rad: f32,
-    pub pitch_rad: f32,
-}
-
-@overflow(wrap)
-fn write_u16_le(mut out: [u8], at: u64, val: u16) {
-    out[at] = (val & 255u16).to_u8()
-    out[at + 1u64] = ((val >> 8u16) & 255u16).to_u8()
-}
-
-@overflow(wrap)
-fn write_u32_le(mut out: [u8], at: u64, val: u32) {
-    out[at] = (val & 255u32).to_u8()
-    out[at + 1u64] = ((val >> 8u32) & 255u32).to_u8()
-    out[at + 2u64] = ((val >> 16u32) & 255u32).to_u8()
-    out[at + 3u64] = ((val >> 24u32) & 255u32).to_u8()
-}
-
-fn write_i32_le(mut out: [u8], at: u64, val: i32) {
-    write_u32_le(mut out, at, val.to_u32())
-}
-
-fn write_f32_le(mut out: [u8], at: u64, val: f32) {
-    write_u32_le(mut out, at, std.f32.to_bits(val))
-}
-
-pub fn QavQuad.write_to_bytes(q: QavQuad, mut out: [u8], at: u64) {
-    write_i32_le(mut out, at, q.tile_id)
-    write_f32_le(mut out, at + 4u64, q.center_x)
-    write_f32_le(mut out, at + 8u64, q.center_y)
-    write_f32_le(mut out, at + 12u64, q.scale_x)
-    write_f32_le(mut out, at + 16u64, q.scale_y)
-    write_f32_le(mut out, at + 20u64, q.angle_rad)
-    out[at + 24u64] = q.shade.to_u8()
-    out[at + 25u64] = q.pal_id
-    write_u16_le(mut out, at + 26u64, q.stat_flags)
-    write_u32_le(mut out, at + 28u64, q._pad)
-}
-
-pub fn AudioEvent.write_to_bytes(e: AudioEvent, mut out: [u8], at: u64) {
-    write_i32_le(mut out, at, e.sfx_id)
-    write_i32_le(mut out, at + 4u64, e.chan_id)
-    write_f32_le(mut out, at + 8u64, e.pos[0])
-    write_f32_le(mut out, at + 12u64, e.pos[1])
-    write_f32_le(mut out, at + 16u64, e.pos[2])
-    out[at + 20u64] = e.flags
-    out[at + 21u64] = e.vol
-    write_u16_le(mut out, at + 22u64, e._pad)
-    write_i32_le(mut out, at + 24u64, e.pitch_q16)
-}
-
-pub fn HudSnapshot.write_to_bytes(h: HudSnapshot, mut out: [u8], at: u64) {
-    write_i32_le(mut out, at, h.health)
-    write_i32_le(mut out, at + 4u64, h.armor_basic)
-    write_i32_le(mut out, at + 8u64, h.armor_body)
-    write_i32_le(mut out, at + 12u64, h.armor_fire)
-    write_i32_le(mut out, at + 16u64, h.armor_spirit)
-    write_i32_le(mut out, at + 20u64, h.weapon_id)
-    write_i32_le(mut out, at + 24u64, h.ammo_cur)
-    write_i32_le(mut out, at + 28u64, h.ammo_reserve)
-    write_u32_le(mut out, at + 32u64, h.keys_mask)
-    write_u32_le(mut out, at + 36u64, h.cur_sector)
-    write_u32_le(mut out, at + 40u64, h.msg_id)
-    write_f32_le(mut out, at + 44u64, h.eye_pos[0])
-    write_f32_le(mut out, at + 48u64, h.eye_pos[1])
-    write_f32_le(mut out, at + 52u64, h.eye_pos[2])
-    write_f32_le(mut out, at + 56u64, h.yaw_rad)
-    write_f32_le(mut out, at + 60u64, h.pitch_rad)
+@derive(Copy, Eq)
+pub enum AiState {
+    None,
+    CultistIdle,
+    CultistChase,
+    CultistDodge,
+    CultistGoto,
+    CultistSearch,
+    CultistSFire,
+    CultistRecoil,
+    CultistBurnGoto,
+    CultistBurnSearch,
+    ZombieEIdle,
+    ZombieEUp,
+    ZombieEUp2,
+    ZombieAIdle,
+    ZombieAChase,
+    ZombieAPonder,
+    ZombieAGoto,
+    ZombieASearch,
+    ZombieAHack,
+    ZombieARecoil,
+    ZombieARecoil2,
+    ZombieAStand,
+    ZombieABurnGoto,
+    ZombieABurnSearch,
+    BatIdle,
+    BatSearch,
+    BatGoto,
+    BatChase,
+    BatSwoop,
+    BatBite,
+    BatRecoil,
+    RatIdle,
+    RatSearch,
+    RatGoto,
+    RatChase,
+    RatBite,
+    RatRecoil,
+    Dead,
 }
 
 @derive(Copy)
@@ -345,6 +117,9 @@ pub enum WorldCmd {
     },
     DespawnActor { target: SpriteId },
     KillWallGib { wall: WallId },
+    ExplodeSprite { target: SpriteId, causer: SpriteId },
+    SeqTrigger { target: SpriteId, cb: SeqCallback },
+    SpawnDrop { kind: i16, x: i32, y: i32, z: i32, sect: SectorId },
     PlaySfx { sfx_id: i32, chan_id: i32, x: i32, y: i32, z: i32, flags: u8, vol: u8, pitch_q16: i32 },
     LevelExit { secret: bool },
     MarkSectorDirty { sec: SectorId },
@@ -413,12 +188,24 @@ pub struct ActorStore {
     pub hp: Vec<i32>,
     pub timer: Vec<u16>,
     pub target: Vec<SpriteId>,
+    pub target_x: Vec<i32>,
+    pub target_y: Vec<i32>,
     pub target_z: Vec<i32>,
     pub goal_ang: Vec<i16>,
     pub xspr_idx: Vec<XIdx>,
     pub seq_id: Vec<i16>,
     pub seq_frame: Vec<u8>,
     pub seq_timer: Vec<u16>,
+    pub seq_cb: Vec<SeqCallback>,
+    pub ai_state: Vec<AiState>,
+    pub ai_timer: Vec<i32>,
+    pub burn_time: Vec<u16>,
+    pub burn_source: Vec<SpriteId>,
+    pub medium: Vec<u8>,
+    pub dodge_dir: Vec<i8>,
+    pub dude_slope: Vec<i32>,
+    pub init_type: Vec<i16>,
+    pub flags: Vec<u8>,
     pub tile_w: Vec<u16>,
     pub tile_h: Vec<u16>,
     free_list: Vec<u16>,
@@ -457,12 +244,24 @@ pub fn ActorStore.new() -> ActorStore {
         hp: Vec.new(),
         timer: Vec.new(),
         target: Vec.new(),
+        target_x: Vec.new(),
+        target_y: Vec.new(),
         target_z: Vec.new(),
         goal_ang: Vec.new(),
         xspr_idx: Vec.new(),
         seq_id: Vec.new(),
         seq_frame: Vec.new(),
         seq_timer: Vec.new(),
+        seq_cb: Vec.new(),
+        ai_state: Vec.new(),
+        ai_timer: Vec.new(),
+        burn_time: Vec.new(),
+        burn_source: Vec.new(),
+        medium: Vec.new(),
+        dodge_dir: Vec.new(),
+        dude_slope: Vec.new(),
+        init_type: Vec.new(),
+        flags: Vec.new(),
         tile_w: Vec.new(),
         tile_h: Vec.new(),
         free_list: Vec.new(),
@@ -532,12 +331,24 @@ pub fn ActorStore.spawn(
         store.hp[i] = hp
         store.timer[i] = 0u16
         store.target[i] = SPRITE_NONE
+        store.target_x[i] = 0i32
+        store.target_y[i] = 0i32
         store.target_z[i] = 0i32
         store.goal_ang[i] = ang
         store.xspr_idx[i] = xspr_idx
         store.seq_id[i] = -1i16
         store.seq_frame[i] = 0u8
         store.seq_timer[i] = 0u16
+        store.seq_cb[i] = SeqCallback.None
+        store.ai_state[i] = AiState.None
+        store.ai_timer[i] = 0i32
+        store.burn_time[i] = 0u16
+        store.burn_source[i] = SPRITE_NONE
+        store.medium[i] = MEDIUM_NORMAL
+        store.dodge_dir[i] = 0i8
+        store.dude_slope[i] = 0i32
+        store.init_type[i] = kind
+        store.flags[i] = 0u8
         store.tile_w[i] = 64u16
         store.tile_h[i] = 64u16
         return SpriteId { index: idx, gen: g }
@@ -568,12 +379,24 @@ pub fn ActorStore.spawn(
     store.hp.push(hp)
     store.timer.push(0u16)
     store.target.push(SPRITE_NONE)
+    store.target_x.push(0i32)
+    store.target_y.push(0i32)
     store.target_z.push(0i32)
     store.goal_ang.push(ang)
     store.xspr_idx.push(xspr_idx)
     store.seq_id.push(-1i16)
     store.seq_frame.push(0u8)
     store.seq_timer.push(0u16)
+    store.seq_cb.push(SeqCallback.None)
+    store.ai_state.push(AiState.None)
+    store.ai_timer.push(0i32)
+    store.burn_time.push(0u16)
+    store.burn_source.push(SPRITE_NONE)
+    store.medium.push(MEDIUM_NORMAL)
+    store.dodge_dir.push(0i8)
+    store.dude_slope.push(0i32)
+    store.init_type.push(kind)
+    store.flags.push(0u8)
     store.tile_w.push(64u16)
     store.tile_h.push(64u16)
     SpriteId { index: idx, gen: 1u16 }
@@ -623,7 +446,6 @@ pub struct PlayerState {
     pub posture: u8,
     pub on_ground: bool,
     pub hp: i32,
-    pub armor_basic: i32,
     pub armor_body: i32,
     pub armor_fire: i32,
     pub armor_spirit: i32,
@@ -640,6 +462,12 @@ pub struct PlayerState {
     pub bob_amp: i32,
     pub sway_x: i32,
     pub sway_y: i32,
+    pub pain_effect: i32,
+    pub pickup_effect: i32,
+    pub blind_effect: i32,
+    pub pal_id: i32,
+    pub two_guns_timer: i32,
+    pub beast_vision_timer: i32,
     pub msg_id: u32,
     pub msg_timer: u16,
     pub dead: bool,
@@ -682,8 +510,13 @@ pub fn Rng.random3(mut r: Rng, n: i32) -> i32 {
     a - b
 }
 
+pub fn Rng.chance(mut r: Rng, prob_q16: i32) -> bool {
+    r.random(65536i32) < prob_q16
+}
+
 pub struct SimAssets {
     pub qavs: Vec<Option<formats.Qav>>,
+    pub seq_assets: SeqAssets,
 }
 
 pub fn SimAssets.empty() -> SimAssets {
@@ -691,7 +524,10 @@ pub fn SimAssets.empty() -> SimAssets {
     for _i in 0u64..64u64 {
         qavs.push(.None)
     }
-    SimAssets { qavs: move qavs }
+    SimAssets {
+        qavs: move qavs,
+        seq_assets: SeqAssets.empty(),
+    }
 }
 
 pub fn SimAssets.from_rff(rff: formats.Rff) -> SimAssets fails { formats.FormatError } {
@@ -706,6 +542,7 @@ pub fn SimAssets.from_rff(rff: formats.Rff) -> SimAssets fails { formats.FormatE
         let q = formats.Qav.parse(bytes.view_of())?
         a.qavs[id.to_u64()] = .Some(move q)
     }
+    a.seq_assets = SeqAssets.from_rff(rff)?
     a
 }
 
@@ -723,9 +560,15 @@ pub fn SimAssets.has_qav(assets: SimAssets, qav_id: i16) -> bool {
     }
 }
 
+pub fn SimAssets.seq_count(assets: SimAssets) -> u64 {
+    assets.seq_assets.seqs.len()
+}
+
 pub struct World {
     pub tick: u32,
     pub clock_120: u32,
+    pub skill: u8,
+    pub game_type: u8,
     pub geo: formats.BloodMap,
     pub ror_links: Vec<RorPairSim>,
     pub actors: ActorStore,
@@ -760,6 +603,14 @@ pub fn player_weapon_above(posture: u8) -> i32 {
     }
 }
 
+pub fn player_height(posture: u8) -> i32 {
+    if posture == 2u8 {
+        PLAYER_HEIGHT_CROUCH
+    } else {
+        PLAYER_HEIGHT_STAND
+    }
+}
+
 pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
     let tc = ts.tile_count()
     let na = world.actors.len()
@@ -782,14 +633,6 @@ pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
         if dims.1 > 0u32 {
             world.actors.tile_h[i] = dims.1.to_u16()
         }
-    }
-}
-
-pub fn player_height(posture: u8) -> i32 {
-    if posture == 2u8 {
-        PLAYER_HEIGHT_CROUCH
-    } else {
-        PLAYER_HEIGHT_STAND
     }
 }
 
@@ -824,7 +667,7 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
     }
     HudSnapshot {
         health: raw_hp,
-        armor_basic: p.armor_basic,
+        armor_basic: 0i32,
         armor_body: p.armor_body,
         armor_fire: p.armor_fire,
         armor_spirit: p.armor_spirit,
@@ -837,6 +680,10 @@ pub fn build_hud_snapshot(world: World) -> HudSnapshot {
         eye_pos: eye_gl,
         yaw_rad: yaw_rad,
         pitch_rad: pitch_rad,
+        pain_effect: p.pain_effect,
+        pickup_effect: p.pickup_effect,
+        blind_effect: p.blind_effect,
+        pal_id: p.pal_id,
     }
 }
 

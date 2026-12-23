@@ -1,0 +1,325 @@
+namespace sim
+
+pub const ARMOR_MAX: i32 = 3200i32
+pub const ARMOR_BODY: i32 = 0i32
+pub const ARMOR_FIRE: i32 = 1i32
+pub const ARMOR_SPIRIT: i32 = 2i32
+
+/// Exact NBlood spawn filter (blood.cpp:695-705). Runs on all sprites with statnum < 16 && extra > 0.
+pub fn should_filter_sprite_spawn(xsp: formats.XSprite, skill: u8, game_type: u8) -> bool {
+    let skill_bit = 1u8 << skill
+    if (xsp.l_skill & skill_bit) != 0u8 {
+        return true
+    }
+    if xsp.l_s && game_type == GAME_SINGLE_PLAYER {
+        return true
+    }
+    if xsp.l_b && game_type == GAME_BLOODBATH {
+        return true
+    }
+    if xsp.l_t && game_type == GAME_TEAMS {
+        return true
+    }
+    if xsp.l_c && game_type == GAME_COOP {
+        return true
+    }
+    false
+}
+
+pub fn damage_type_armor_pool(dmg_type: u8) -> i32 {
+    if dmg_type == DMG_BURN || dmg_type == DMG_EXPLODE {
+        ARMOR_FIRE
+    } else if dmg_type == DMG_BULLET || dmg_type == DMG_TESLA {
+        ARMOR_BODY
+    } else if dmg_type == DMG_SPIRIT {
+        ARMOR_SPIRIT
+    } else {
+        -1i32
+    }
+}
+
+/// Exact NBlood playerDamageArmor (player.cpp:2213-2232): scale(pool, 0, 3200, dmg/4, 7*dmg/8).
+pub fn absorb_armor_pool(pool: i32, dmg: i32) -> (i32, i32) {
+    if pool <= 0i32 || dmg <= 0i32 {
+        return (pool, dmg)
+    }
+    let lo = dmg / 4i32
+    let hi = (dmg * 7i32) / 8i32
+    let absorbed = scale_range_i32(pool, 0i32, ARMOR_MAX, lo, hi)
+    let next_pool = clip_low_i32(pool - absorbed, 0i32)
+    let next_dmg = clip_low_i32(dmg - absorbed, 0i32)
+    (next_pool, next_dmg)
+}
+
+pub fn player_damage_armor(mut p: PlayerState, dmg_type: u8, dmg: i32) -> i32 {
+    let pool_idx = damage_type_armor_pool(dmg_type)
+    if pool_idx == ARMOR_BODY {
+        let res = absorb_armor_pool(p.armor_body, dmg)
+        p.armor_body = res.0
+        res.1
+    } else if pool_idx == ARMOR_FIRE {
+        let res = absorb_armor_pool(p.armor_fire, dmg)
+        p.armor_fire = res.0
+        res.1
+    } else if pool_idx == ARMOR_SPIRIT {
+        let res = absorb_armor_pool(p.armor_spirit, dmg)
+        p.armor_spirit = res.0
+        res.1
+    } else {
+        dmg
+    }
+}
+
+fn add_armor_cap(cur: i32, add: i32, cap: i32) -> (bool, i32) {
+    if add <= 0i32 || cur >= cap {
+        return (false, cur)
+    }
+    (true, clip_high_i32(cur + add, cap))
+}
+
+fn pickup_armor(mut p: PlayerState, kind: i16) -> bool {
+    let body_add = 0i32
+    let body_cap = 0i32
+    let fire_add = 0i32
+    let fire_cap = 0i32
+    let spirit_add = 0i32
+    let spirit_cap = 0i32
+    if kind == ITEM_ARMOR_BASIC {
+        body_add = 0x320i32
+        body_cap = 0x640i32
+        fire_add = 0x320i32
+        fire_cap = 0x640i32
+        spirit_add = 0x320i32
+        spirit_cap = 0x640i32
+    } else if kind == ITEM_ARMOR_BODY {
+        body_add = 0x640i32
+        body_cap = 0x640i32
+    } else if kind == ITEM_ARMOR_FIRE {
+        fire_add = 0x640i32
+        fire_cap = 0x640i32
+    } else if kind == ITEM_ARMOR_SPIRIT {
+        spirit_add = 0x640i32
+        spirit_cap = 0x640i32
+    } else if kind == ITEM_ARMOR_SUPER {
+        body_add = 0xc80i32
+        body_cap = 0xc80i32
+        fire_add = 0xc80i32
+        fire_cap = 0xc80i32
+        spirit_add = 0xc80i32
+        spirit_cap = 0xc80i32
+    } else {
+        return false
+    }
+    let rb = add_armor_cap(p.armor_body, body_add, body_cap)
+    let rf = add_armor_cap(p.armor_fire, fire_add, fire_cap)
+    let rs = add_armor_cap(p.armor_spirit, spirit_add, spirit_cap)
+    p.armor_body = rb.1
+    p.armor_fire = rf.1
+    p.armor_spirit = rs.1
+    rb.0 || rf.0 || rs.0
+}
+
+fn item_picnum(kind: i16) -> i16 {
+    if kind == ITEM_WEAPON_SHOTGUN {
+        559i16
+    } else if kind == ITEM_WEAPON_FLARE {
+        524i16
+    } else if kind == ITEM_AMMO_SHELLS_FEW || kind == ITEM_AMMO_SHELLS {
+        812i16
+    } else if kind == ITEM_AMMO_FLARES {
+        816i16
+    } else if kind == ITEM_KEY_SKULL {
+        2552i16
+    } else if kind == ITEM_KEY_DAGGER {
+        2555i16
+    } else if kind == ITEM_FIRST_AID {
+        519i16
+    } else if kind == ITEM_LIFE_ESSENCE {
+        2169i16
+    } else if kind == ITEM_LIFE_SEED {
+        2433i16
+    } else if kind == ITEM_ARMOR_BODY {
+        2586i16
+    } else if kind == ITEM_ARMOR_FIRE {
+        2578i16
+    } else if kind == ITEM_ARMOR_SUPER {
+        2594i16
+    } else {
+        812i16
+    }
+}
+
+pub fn spawn_dropped_item(mut world: World, kind: i16, x: i32, y: i32, z: i32, sect: SectorId) -> SpriteId {
+    world.actors.spawn(
+        x, y, z, 0i16, sect, STAT_ITEM, kind,
+        item_picnum(kind), 0x80u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8,
+        XIdx { raw: 0u16 }, 0i32,
+    )
+}
+
+pub fn step_pickups_and_proximity(mut world: World, mut cmds: Vec<WorldCmd>) {
+    if world.player.dead {
+        return
+    }
+    let px = world.player.x.to_f64()
+    let py = world.player.y.to_f64()
+    let pz = world.player.z
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_ITEM {
+            continue
+        }
+        let kind = world.actors.kind[ai]
+        if kind < 40i16 || kind > 146i16 {
+            continue
+        }
+        let dx = world.actors.pos_x[ai].to_f64() - px
+        let dy = world.actors.pos_y[ai].to_f64() - py
+        let dz = abs_i32(world.actors.pos_z[ai] - pz)
+        if dx * dx + dy * dy <= 512.0f64 * 512.0f64 && dz <= 8192i32 {
+            let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            cmds.push(WorldCmd.PickupItem { sprite: id, kind: kind })
+        }
+    }
+}
+
+pub fn apply_pickup_item_cmds(mut world: World, sprite_id: SpriteId, kind: i16, mut cmds: Vec<WorldCmd>) {
+    if !world.actors.is_live(sprite_id) {
+        return
+    }
+    let picked = false
+    let sfx_id = SFX_PICK_AMMO
+
+    if kind >= ITEM_KEY_SKULL && kind < ITEM_KEY_MAX {
+        let bit = 1u32 << (kind - ITEM_KEY_SKULL).to_u32()
+        if (world.player.keys_mask & bit) == 0u32 {
+            world.player.keys_mask = world.player.keys_mask | bit
+            picked = true
+            sfx_id = SFX_PICK_KEY
+        }
+    } else if kind == ITEM_WEAPON_FLARE {
+        let need_wpn = !world.player.has_weapon[WPN_FLARE.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_FLARES] < 100i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_FLARE.to_u64()] = true
+            world.player.ammo[AMMO_FLARES] = clip_range_i32(world.player.ammo[AMMO_FLARES] + 9i32, 0i32, 100i32)
+            if need_wpn && world.player.cur_weapon == WPN_PITCHFORK {
+                world.player.next_weapon = WPN_FLARE
+            }
+            picked = true
+            sfx_id = SFX_PICK_WEAPON
+        }
+    } else if kind == ITEM_WEAPON_SHOTGUN {
+        let need_wpn = !world.player.has_weapon[WPN_SHOTGUN.to_u64()]
+        let need_ammo = world.player.ammo[AMMO_SHELLS] < 100i32
+        if need_wpn || need_ammo {
+            world.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
+            world.player.ammo[AMMO_SHELLS] = clip_range_i32(world.player.ammo[AMMO_SHELLS] + 8i32, 0i32, 100i32)
+            if need_wpn && world.player.cur_weapon < WPN_SHOTGUN {
+                world.player.next_weapon = WPN_SHOTGUN
+            }
+            picked = true
+            sfx_id = SFX_PICK_WEAPON
+        }
+    } else if kind == ITEM_AMMO_SHELLS_FEW {
+        if world.player.ammo[AMMO_SHELLS] < 100i32 {
+            world.player.ammo[AMMO_SHELLS] = clip_range_i32(world.player.ammo[AMMO_SHELLS] + 4i32, 0i32, 100i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_SHELLS {
+        if world.player.ammo[AMMO_SHELLS] < 100i32 {
+            world.player.ammo[AMMO_SHELLS] = clip_range_i32(world.player.ammo[AMMO_SHELLS] + 15i32, 0i32, 100i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_AMMO_FLARES {
+        if world.player.ammo[AMMO_FLARES] < 100i32 {
+            world.player.ammo[AMMO_FLARES] = clip_range_i32(world.player.ammo[AMMO_FLARES] + 8i32, 0i32, 100i32)
+            picked = true
+            sfx_id = SFX_PICK_AMMO
+        }
+    } else if kind == ITEM_FIRST_AID {
+        if world.player.hp < 1600i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 1600i32, 0i32, 1600i32)
+            picked = true
+            sfx_id = SFX_PICK_HEAL
+        }
+    } else if kind == ITEM_MED_POUCH {
+        if world.player.hp < 1600i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 800i32, 0i32, 1600i32)
+            picked = true
+            sfx_id = SFX_PICK_HEAL
+        }
+    } else if kind == ITEM_LIFE_ESSENCE {
+        if world.player.hp < 1600i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 320i32, 0i32, 1600i32)
+            picked = true
+            sfx_id = SFX_PICK_HEAL
+        }
+    } else if kind == ITEM_LIFE_SEED {
+        if world.player.hp < 3200i32 {
+            world.player.hp = clip_range_i32(world.player.hp + 1600i32, 0i32, 3200i32)
+            picked = true
+            sfx_id = SFX_PICK_HEAL
+        }
+    } else if kind >= ITEM_ARMOR_BASIC && kind <= ITEM_ARMOR_SUPER {
+        if pickup_armor(mut world.player, kind) {
+            picked = true
+            sfx_id = SFX_PICK_ARMOR
+        }
+    } else if kind == ITEM_TWO_GUNS {
+        world.player.two_guns_timer = 3600i32
+        picked = true
+        sfx_id = SFX_PICK_POWERUP
+    } else if kind == ITEM_BEAST_VISION {
+        world.player.beast_vision_timer = 3600i32
+        picked = true
+        sfx_id = SFX_PICK_POWERUP
+    } else if kind == ITEM_WEAPON_TOMMY || kind == ITEM_WEAPON_NAPALM {
+        picked = true
+        sfx_id = SFX_PICK_WEAPON
+    } else if kind == ITEM_AMMO_SPRAY
+        || kind == ITEM_AMMO_TNT_BUNDLE
+        || kind == ITEM_AMMO_TNT_BOX
+        || kind == ITEM_AMMO_PROX
+        || kind == ITEM_AMMO_REMOTE
+        || kind == ITEM_AMMO_VOODOO
+        || kind == ITEM_AMMO_TOMMY_DRUM
+        || kind == ITEM_AMMO_GASOLINE
+    {
+        picked = true
+        sfx_id = SFX_PICK_AMMO
+    }
+
+    if picked {
+        let ai = sprite_id.index.to_u64()
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let xsp = world.geo.x_sprites[xi]
+            if xsp.pickup && xsp.tx_id > 0u32 {
+                let cmd = if xsp.command != 0u32 { xsp.command.to_u8() } else { CMD_ON }
+                cmds.push(WorldCmd.FireEvent {
+                    src_type: OBJ_SPRITE,
+                    src_idx: sprite_id.index,
+                    tx_id: xsp.tx_id.to_u16(),
+                    cmd: cmd,
+                    causer: world.player.sprite_id,
+                    delay_ticks: 0u16,
+                })
+            }
+        }
+        world.player.pickup_effect = 30i32
+        emit_audio(mut world, sfx_id, 1i32, world.player.x, world.player.y, world.player.z, 0u8, 255u8, 0i32)
+        set_player_msg(mut world, MSG_PICKUP, 45u16)
+        let _d = world.actors.despawn(sprite_id)
+    }
+}
+
+pub fn apply_pickup_item(mut world: World, sprite_id: SpriteId, kind: i16) {
+    let cmds: Vec<WorldCmd> = Vec.new()
+    apply_pickup_item_cmds(mut world, sprite_id, kind, mut cmds)
+    if cmds.len() > 0u64 {
+        apply_commands(mut world, cmds)
+    }
+}

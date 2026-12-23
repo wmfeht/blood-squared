@@ -166,7 +166,7 @@ fn make_synth_qav(tpf: i32, callbacks: [i32], tiles: [formats.QavTileFrame]) -> 
 test "wire struct sizes and LE serialization match phase2 spec" {
     assert std.mem.size_of<QavQuad>() == QAV_QUAD_BYTES
     assert std.mem.size_of<AudioEvent>() == AUDIO_EVENT_BYTES
-    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_BYTES
+    assert std.mem.size_of<HudSnapshot>() == HUD_SNAPSHOT_EXT_BYTES
 
     let buf: Vec<u8> = Vec.new()
     for _i in 0u64..64u64 {
