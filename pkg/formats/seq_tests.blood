@@ -1,0 +1,169 @@
+namespace formats
+
+fn build_test_seq_frame() -> Vec<u8> {
+    let f: Vec<u8> = Vec.zeroed_u8(8u64)
+    let fm = f.view_of_mut()
+    write_bits_le(mut fm, 0u64, 12u32, 1234u32)  // tile
+    write_bits_le(mut fm, 12u64, 1u32, 1u32)     // transparent
+    write_bits_le(mut fm, 13u64, 1u32, 1u32)     // transparent2
+    write_bits_le(mut fm, 14u64, 1u32, 1u32)     // blockable
+    write_bits_le(mut fm, 15u64, 1u32, 1u32)     // hittable
+    write_bits_le(mut fm, 16u64, 8u32, 64u32)    // xrepeat
+    write_bits_le(mut fm, 24u64, 8u32, 48u32)    // yrepeat
+    write_bits_le(mut fm, 32u64, 8u32, 0xECu32)  // shade = -20
+    write_bits_le(mut fm, 40u64, 5u32, 13u32)    // pal
+    write_bits_le(mut fm, 45u64, 1u32, 1u32)     // trigger
+    write_bits_le(mut fm, 46u64, 1u32, 1u32)     // smoke
+    write_bits_le(mut fm, 47u64, 1u32, 1u32)     // autoaim
+    write_bits_le(mut fm, 48u64, 1u32, 1u32)     // pushable
+    write_bits_le(mut fm, 49u64, 1u32, 1u32)     // play_sound
+    write_bits_le(mut fm, 50u64, 1u32, 1u32)     // invisible
+    write_bits_le(mut fm, 51u64, 1u32, 1u32)     // xflip
+    write_bits_le(mut fm, 52u64, 1u32, 1u32)     // yflip
+    write_bits_le(mut fm, 53u64, 4u32, 2u32)     // tile2 -> 1234 | (2 << 12) = 9426
+    write_bits_le(mut fm, 57u64, 7u32, 0x55u32)  // reserved
+    f
+}
+
+fn build_test_seq(n_frames: i16, trailing: u64) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.new()
+    buf.push_bytes(SEQ_MAGIC)
+    buf.push_u16_le(SEQ_VERSION.to_u16())
+    buf.push_u16_le(n_frames.to_u16())
+    buf.push_u16_le(12u16)
+    buf.push_u16_le(300u16)
+    buf.push_u32_le(5u32)
+    if n_frames > 0i16 {
+        let frame = build_test_seq_frame()
+        for _i in 0i16..n_frames {
+            buf.push_bytes(frame.view_of())
+        }
+    }
+    for _t in 0u64..trailing {
+        buf.push_byte(0xAAu8)
+    }
+    buf
+}
+
+test "Seq parse synthetic valid with tile2 and 8 trailing bytes" {
+    let raw = build_test_seq(2i16, 8u64)
+    assert raw.len() == 16u64 + 16u64 + 8u64
+    let s = Seq.parse(raw.view_of())?
+    assert s.version == SEQ_VERSION
+    assert s.n_frames == 2i16
+    assert s.ticks_per_frame == 12i16
+    assert s.sound_id == 300i16
+    assert s.flags == 5i32
+    assert s.frames.len() == 2u64
+    let f = s.frames[0]
+    assert f.tile == 1234u16
+    assert f.tile2 == 2u8
+    assert f.full_tile() == (1234i32 | (2i32 << 12i32))
+    assert f.transparent
+    assert f.transparent2
+    assert f.blockable
+    assert f.hittable
+    assert f.xrepeat == 64u8
+    assert f.yrepeat == 48u8
+    assert f.shade == -20i8
+    assert f.pal == 13u8
+    assert f.trigger
+    assert f.smoke
+    assert f.autoaim
+    assert f.pushable
+    assert f.play_sound
+    assert f.invisible
+    assert f.xflip
+    assert f.yflip
+    assert f.reserved == 0x55u8
+}
+
+test "Seq parse error cases" {
+    let bad_magic = build_test_seq(0i16, 0u64)
+    bad_magic[0] = 0x58u8
+    let e_magic = try {
+        let _s = Seq.parse(bad_magic.view_of())?
+        false
+    } catch {
+        FormatError.BadMagic => true,
+        _ => ?,
+    }
+    assert e_magic
+
+    let bad_ver = build_test_seq(0i16, 0u64)
+    bad_ver.put_u16_le(4u64, 0x0200u16)
+    let e_ver = try {
+        let _s = Seq.parse(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e_ver
+
+    let neg = build_test_seq(-1i16, 0u64)
+    let e_neg = try {
+        let _s = Seq.parse(neg.view_of())?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e_neg
+
+    let trunc = build_test_seq(2i16, 0u64)
+    let e_trunc = try {
+        let _s = Seq.parse(trunc.view_range(0u64, trunc.len() - 1u64))?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e_trunc
+
+    let short: [u8; 8] = [0u8; 8]
+    let e_short = try {
+        let _s = Seq.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e_short
+}
+
+test "real BLOOD.RFF parses all 396 SEQ lumps including 57 with 8 trailing bytes" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let rff = Rff.parse(rff_bytes.view_of())?
+
+        let seq_count: u64 = 0u64
+        let trailing_8_count: u64 = 0u64
+        for i in 0u64..rff.lump_count() {
+            let .Some(e) = rff.entry(i) else {
+                continue
+            }
+            let elen = e.ext_len.to_u64()
+            if elen == 3u64 && e.ext[0] == 0x53u8 && e.ext[1] == 0x45u8 && e.ext[2] == 0x51u8 {
+                let raw = rff.read_lump(i)?
+                let s = Seq.parse(raw.view_of())?
+                let expected = 16u64 + s.n_frames.to_u64() * 8u64
+                assert s.frames.len() == s.n_frames.to_u64()
+                if raw.len() == expected + 8u64 {
+                    trailing_8_count = trailing_8_count + 1u64
+                }
+                seq_count = seq_count + 1u64
+            }
+        }
+        assert seq_count == 396u64
+        assert trailing_8_count == 57u64
+
+        let skull_raw = rff.read_by_name("SKULL", "SEQ")?
+        assert skull_raw.len() == 88u64
+        let skull = Seq.parse(skull_raw.view_of())?
+        assert skull.n_frames == 8i16
+        assert skull.ticks_per_frame == 12i16
+        assert skull.frames.len() == 8u64
+    }
+}

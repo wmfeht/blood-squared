@@ -1,0 +1,219 @@
+namespace formats
+
+fn build_test_qav(n_frames: i32, tpf: i32, dur: i32, cb0: i32) -> Vec<u8> {
+    let buf: Vec<u8> = Vec.new()
+    buf.push_bytes(QAV_MAGIC)
+    buf.push_u16_le(QAV_VERSION.to_u16())
+    buf.push_u16_le(0u16)
+    buf.push_u32_le(n_frames.to_u32())
+    buf.push_u32_le(tpf.to_u32())
+    buf.push_u32_le(dur.to_u32())
+    buf.push_u32_le(160u32)
+    buf.push_u32_le(199u32)
+    buf.push_u32_le(0u32)
+    buf.push_u32_le(0u32)
+    if n_frames > 0i32 {
+        for fi in 0i32..n_frames {
+            let cb = if fi == 0i32 { cb0 } else { -1i32 }
+            buf.push_u32_le(cb.to_u32())
+            // SOUNDINFO (8 bytes)
+            buf.push_u32_le(420u32)
+            buf.push_byte(1u8)
+            buf.push_byte(2u8)
+            buf.push_byte(3u8)
+            buf.push_byte(0u8)
+            // TILE_FRAME[8] (192 bytes)
+            for ti in 0i32..8i32 {
+                if ti == 0i32 {
+                    buf.push_u32_le(3222u32)
+                    buf.push_u32_le((-10i32).to_u32())
+                    buf.push_u32_le(20u32)
+                    buf.push_u32_le(77824u32)
+                    buf.push_u32_le((QAV_STAT_TRANS1 | QAV_STAT_TRANS2 | QAV_STAT_YFLIP).to_u32())
+                    buf.push_byte((-128i8).to_u8())
+                    buf.push_byte(2u8)
+                    buf.push_u16_le(1920u16)
+                } else {
+                    for _z in 0i32..24i32 {
+                        buf.push_byte(0u8)
+                    }
+                }
+            }
+        }
+    }
+    buf
+}
+
+test "Qav parse synthetic valid and negative callback_id" {
+    let raw = build_test_qav(2i32, 5i32, 10i32, -1i32)
+    assert raw.len() == 36u64 + 2u64 * 204u64
+    let q = Qav.parse(raw.view_of())?
+    assert q.version == QAV_VERSION
+    assert q.n_frames == 2i32
+    assert q.ticks_per_frame == 5i32
+    assert q.duration == 10i32
+    assert q.origin_x == 160i32
+    assert q.origin_y == 199i32
+    assert q.frames.len() == 2u64
+    assert q.frames[0].callback_id == -1i32
+    assert q.frames[0].sound.sound == 420i32
+    assert q.frames[0].sound.priority == 1u8
+    assert q.frames[0].sound.snd_flags == 2u8
+    assert q.frames[0].sound.snd_range == 3u8
+    let t = q.frames[0].tiles[0]
+    assert t.picnum == 3222i32
+    assert t.x == -10i32
+    assert t.y == 20i32
+    assert t.z == 77824i32
+    assert (t.stat & QAV_STAT_TRANS_MASK) == 0x21i32
+    assert (t.stat & QAV_STAT_YFLIP) == 0x4i32
+    assert t.shade == -128i8
+    assert t.palnum == 2u8
+    assert t.angle == 1920u16
+}
+
+test "Qav parse error cases" {
+    let bad_magic = build_test_qav(0i32, 5i32, 0i32, 0i32)
+    bad_magic[0] = 0x58u8
+    let e_magic = try {
+        let _q = Qav.parse(bad_magic.view_of())?
+        false
+    } catch {
+        FormatError.BadMagic => true,
+        _ => ?,
+    }
+    assert e_magic
+
+    let bad_ver = build_test_qav(0i32, 5i32, 0i32, 0i32)
+    bad_ver.put_u16_le(4u64, 0x0100u16)
+    let e_ver = try {
+        let _q = Qav.parse(bad_ver.view_of())?
+        false
+    } catch {
+        FormatError.UnsupportedVersion => true,
+        _ => ?,
+    }
+    assert e_ver
+
+    let neg = build_test_qav(0i32, 5i32, 0i32, 0i32)
+    neg.put_u32_le(8u64, (-1i32).to_u32())
+    let e_neg = try {
+        let _q = Qav.parse(neg.view_of())?
+        false
+    } catch {
+        FormatError.Corrupt => true,
+        _ => ?,
+    }
+    assert e_neg
+
+    let over = build_test_qav(0i32, 5i32, 0i32, 0i32)
+    over.put_u32_le(8u64, (QAV_MAX_FRAMES + 1i32).to_u32())
+    let e_over = try {
+        let _q = Qav.parse(over.view_of())?
+        false
+    } catch {
+        FormatError.Overflow => true,
+        _ => ?,
+    }
+    assert e_over
+
+    let trunc = build_test_qav(2i32, 5i32, 10i32, 1i32)
+    let e_trunc = try {
+        let _q = Qav.parse(trunc.view_range(0u64, trunc.len() - 1u64))?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e_trunc
+
+    let short: [u8; 10] = [0u8; 10]
+    let e_short = try {
+        let _q = Qav.parse(short)?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e_short
+}
+
+test "real BLOOD.RFF parses all 134 QAV lumps and weapon spot checks" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let rff = Rff.parse(rff_bytes.view_of())?
+
+        let qav_count: u64 = 0u64
+        for i in 0u64..rff.lump_count() {
+            let .Some(e) = rff.entry(i) else {
+                continue
+            }
+            let elen = e.ext_len.to_u64()
+            if elen == 3u64 && e.ext[0] == 0x51u8 && e.ext[1] == 0x41u8 && e.ext[2] == 0x56u8 {
+                let raw = rff.read_lump(i)?
+                let q = Qav.parse(raw.view_of())?
+                assert q.n_frames.to_u64() == q.frames.len()
+                qav_count = qav_count + 1u64
+            }
+        }
+        assert qav_count == 134u64
+
+        let forkup = Qav.parse(rff.read_by_name("FORKUP", "QAV")?.view_of())?
+        assert forkup.n_frames == 5i32
+        assert forkup.ticks_per_frame == 5i32
+        assert forkup.duration == 25i32
+        assert forkup.origin_x == 160i32
+        assert forkup.origin_y == 199i32
+
+        let pfork = Qav.parse(rff.read_by_name("PFORK", "QAV")?.view_of())?
+        assert pfork.n_frames == 10i32
+        assert pfork.frames[2].callback_id == 1i32
+
+        let flarfir2 = Qav.parse(rff.read_by_name("FLARFIR2", "QAV")?.view_of())?
+        assert flarfir2.n_frames == 8i32
+        assert flarfir2.ticks_per_frame == 8i32
+        assert flarfir2.frames[0].callback_id == -1i32
+        assert flarfir2.frames[1].callback_id == 1i32
+
+        let shotf1 = Qav.parse(rff.read_by_name("SHOTF1", "QAV")?.view_of())?
+        assert shotf1.n_frames == 8i32
+        assert shotf1.frames[0].callback_id == 1i32
+
+        let shotf3 = Qav.parse(rff.read_by_name("SHOTF3", "QAV")?.view_of())?
+        assert shotf3.n_frames == 8i32
+        assert shotf3.frames[0].callback_id == 2i32
+        let found_z77824 = false
+        let found_shade_neg128 = false
+        for fi in 0u64..shotf3.frames.len() {
+            let f = shotf3.frames[fi]
+            for ti in 0u64..8u64 {
+                if f.tiles[ti].z == 77824i32 {
+                    found_z77824 = true
+                }
+                if f.tiles[ti].shade == -128i8 {
+                    found_shade_neg128 = true
+                }
+            }
+        }
+        assert found_z77824
+        assert found_shade_neg128
+
+        let shotl1 = Qav.parse(rff.read_by_name("SHOTL1", "QAV")?.view_of())?
+        assert shotl1.n_frames == 14i32
+        assert shotl1.frames[5].callback_id == 1i32
+        let found_angle_1920 = false
+        for fi in 0u64..shotl1.frames.len() {
+            let f = shotl1.frames[fi]
+            for ti in 0u64..8u64 {
+                if f.tiles[ti].angle == 1920u16 {
+                    found_angle_1920 = true
+                }
+            }
+        }
+        assert found_angle_1920
+
+        let credits = Qav.parse(rff.read_by_name("CREDITS", "QAV")?.view_of())?
+        assert credits.n_frames == 1160i32
+    }
+}

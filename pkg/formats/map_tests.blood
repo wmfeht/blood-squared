@@ -295,3 +295,202 @@ test "map error handling" {
     }
     assert e2
 }
+
+test "decode_xsector full 480-bit layout and edge fields" {
+    let xs: Vec<u8> = Vec.zeroed_u8(60u64)
+    let xsm = xs.view_of_mut()
+    write_bits_le(mut xsm, 14u64, 1u32, 1u32)        // state
+    write_bits_le(mut xsm, 15u64, 17u32, 0x12345u32) // busy (preserved)
+    write_bits_le(mut xsm, 32u64, 16u32, 0xABCDu32)  // data
+    write_bits_le(mut xsm, 48u64, 10u32, 777u32)     // tx_id
+    write_bits_le(mut xsm, 58u64, 3u32, 1u32)        // busy_wave_a
+    write_bits_le(mut xsm, 61u64, 3u32, 3u32)        // busy_wave_b
+    write_bits_le(mut xsm, 64u64, 10u32, 888u32)     // rx_id
+    write_bits_le(mut xsm, 74u64, 8u32, 5u32)        // command
+    write_bits_le(mut xsm, 82u64, 1u32, 1u32)        // trigger_on
+    write_bits_le(mut xsm, 83u64, 1u32, 1u32)        // trigger_off
+    write_bits_le(mut xsm, 84u64, 12u32, 40u32)      // busy_time_a
+    write_bits_le(mut xsm, 96u64, 12u32, 30u32)      // wait_time_a
+    write_bits_le(mut xsm, 108u64, 1u32, 1u32)       // rest_state
+    write_bits_le(mut xsm, 109u64, 1u32, 1u32)       // interruptable
+    write_bits_le(mut xsm, 110u64, 8u32, 0xFEu32)    // amplitude = -2
+    write_bits_le(mut xsm, 144u64, 8u32, 0xF0u32)    // shade = -16
+    write_bits_le(mut xsm, 183u64, 3u32, 5u32)       // key
+    write_bits_le(mut xsm, 191u64, 1u32, 1u32)       // wall_push
+    write_bits_le(mut xsm, 194u64, 12u32, 25u32)     // busy_time_b
+    write_bits_le(mut xsm, 206u64, 12u32, 15u32)     // wait_time_b
+    write_bits_le(mut xsm, 220u64, 4u32, 9u32)       // ceil_pal
+    xs.put_u32_le(28u64, (-1000i32).to_u32())        // off_ceil_z (bit 224)
+    xs.put_u32_le(32u64, (-2000i32).to_u32())        // on_ceil_z (bit 256)
+    xs.put_u32_le(36u64, 3000u32)                    // off_floor_z (bit 288)
+    xs.put_u32_le(40u64, 4000u32)                    // on_floor_z (bit 320)
+    write_bits_le(mut xs.view_of_mut(), 352u64, 16u32, 44u32)    // marker0
+    write_bits_le(mut xs.view_of_mut(), 368u64, 16u32, 65535u32) // marker1
+    write_bits_le(mut xs.view_of_mut(), 384u64, 1u32, 1u32)      // crush
+    write_bits_le(mut xs.view_of_mut(), 409u64, 3u32, 6u32)      // damage_type
+    write_bits_le(mut xs.view_of_mut(), 412u64, 4u32, 11u32)     // floor_pal
+    write_bits_le(mut xs.view_of_mut(), 424u64, 1u32, 1u32)      // locked
+    write_bits_le(mut xs.view_of_mut(), 425u64, 10u32, 1023u32)  // wind_vel (10 bits)
+    write_bits_le(mut xs.view_of_mut(), 435u64, 11u32, 1536u32)  // wind_ang
+    write_bits_le(mut xs.view_of_mut(), 446u64, 1u32, 1u32)      // wind_always
+    write_bits_le(mut xs.view_of_mut(), 447u64, 1u32, 1u32)      // dude_lockout
+    write_bits_le(mut xs.view_of_mut(), 448u64, 11u32, 1024u32)  // bob_theta
+    write_bits_le(mut xs.view_of_mut(), 459u64, 5u32, 31u32)     // bob_z_range
+    write_bits_le(mut xs.view_of_mut(), 464u64, 12u32, (-50i32).to_u32() & 0xFFFu32) // bob_speed
+    write_bits_le(mut xs.view_of_mut(), 479u64, 1u32, 1u32)      // bob_rotate
+
+    let d = decode_xsector(xs.view_of(), 7i32)?
+    assert d.reference == 7i32
+    assert d.state == 1u32
+    assert d.busy == 0x12345u32
+    assert d.data == 0xABCDu32
+    assert d.tx_id == 777u32
+    assert d.busy_wave_a == 1u8
+    assert d.busy_wave_b == 3u8
+    assert d.rx_id == 888u32
+    assert d.command == 5u32
+    assert d.busy_time_a == 40u16
+    assert d.wait_time_a == 30u16
+    assert d.rest_state == 1u8
+    assert d.interruptable
+    assert d.amplitude == -2i8
+    assert d.shade == -16i8
+    assert d.key == 5u8
+    assert d.wall_push
+    assert d.busy_time_b == 25u16
+    assert d.wait_time_b == 15u16
+    assert d.ceil_pal == 9u8
+    assert d.off_ceil_z == -1000i32
+    assert d.on_ceil_z == -2000i32
+    assert d.off_floor_z == 3000i32
+    assert d.on_floor_z == 4000i32
+    assert d.marker0 == 44u16
+    assert d.marker1 == 65535u16
+    assert d.crush
+    assert d.damage_type == 6u8
+    assert d.floor_pal == 11u8
+    assert d.locked
+    assert d.wind_vel == 1023u16
+    assert d.wind_ang == 1536u16
+    assert d.wind_always
+    assert d.dude_lockout
+    assert d.bob_theta == 1024u16
+    assert d.bob_z_range == 31u8
+    assert d.bob_speed == -50i16
+    assert d.bob_rotate
+}
+
+test "decode_xwall full 192-bit layout" {
+    let xw: Vec<u8> = Vec.zeroed_u8(24u64)
+    let xwm = xw.view_of_mut()
+    write_bits_le(mut xwm, 14u64, 1u32, 1u32)
+    write_bits_le(mut xwm, 15u64, 17u32, 65536u32)
+    write_bits_le(mut xwm, 32u64, 16u32, (-12i32).to_u32() & 0xFFFFu32)
+    write_bits_le(mut xwm, 48u64, 10u32, 105u32)
+    write_bits_le(mut xwm, 64u64, 10u32, 205u32)
+    write_bits_le(mut xwm, 74u64, 8u32, 3u32)
+    write_bits_le(mut xwm, 84u64, 12u32, 120u32)
+    write_bits_le(mut xwm, 96u64, 12u32, 60u32)
+    write_bits_le(mut xwm, 111u64, 8u32, 0xFBu32) // pan_x_vel = -5
+    write_bits_le(mut xwm, 119u64, 8u32, 7u32)    // pan_y_vel = 7
+    write_bits_le(mut xwm, 130u64, 3u32, 4u32)    // key = 4
+    write_bits_le(mut xwm, 133u64, 1u32, 1u32)    // trigger_push
+    write_bits_le(mut xwm, 134u64, 1u32, 1u32)    // trigger_vector
+    write_bits_le(mut xwm, 135u64, 1u32, 1u32)    // trigger_touch
+    write_bits_le(mut xwm, 138u64, 8u32, 19u32)   // xpan_frac
+    write_bits_le(mut xwm, 146u64, 8u32, 29u32)   // ypan_frac
+    write_bits_le(mut xwm, 154u64, 1u32, 1u32)    // locked
+    write_bits_le(mut xwm, 155u64, 1u32, 1u32)    // dude_lockout
+
+    let d = decode_xwall(xw.view_of(), 410i32)?
+    assert d.reference == 410i32
+    assert d.state == 1u32
+    assert d.busy == 65536u32
+    assert d.data == -12i32
+    assert d.tx_id == 105u32
+    assert d.rx_id == 205u32
+    assert d.command == 3u32
+    assert d.busy_time == 120u16
+    assert d.wait_time == 60u16
+    assert d.pan_x_vel == -5i8
+    assert d.pan_y_vel == 7i8
+    assert d.key == 4u8
+    assert d.trigger_push
+    assert d.trigger_vector
+    assert d.trigger_touch
+    assert d.xpan_frac == 19u8
+    assert d.ypan_frac == 29u8
+    assert d.locked
+    assert d.dude_lockout
+}
+
+test "decode_xsprite full 448-bit layout including 12-bit health" {
+    let xsp: Vec<u8> = Vec.zeroed_u8(56u64)
+    let xspm = xsp.view_of_mut()
+    write_bits_le(mut xspm, 14u64, 1u32, 1u32)
+    write_bits_le(mut xspm, 15u64, 17u32, 32768u32)
+    write_bits_le(mut xspm, 32u64, 10u32, 4u32)
+    write_bits_le(mut xspm, 107u64, 3u32, 1u32)    // key
+    write_bits_le(mut xspm, 110u64, 1u32, 1u32)    // push
+    write_bits_le(mut xspm, 111u64, 1u32, 1u32)    // vector
+    write_bits_le(mut xspm, 112u64, 1u32, 1u32)    // impact
+    write_bits_le(mut xspm, 176u64, 11u32, 1920u32) // goal_ang
+    write_bits_le(mut xspm, 187u64, 2u32, 3u32)     // dodge_dir = -1
+    write_bits_le(mut xspm, 216u64, 8u32, 42u32)    // lock_msg
+    write_bits_le(mut xspm, 224u64, 12u32, 0xFFFu32) // health (12 bits max = 4095)
+    write_bits_le(mut xspm, 236u64, 1u32, 1u32)     // dude_deaf
+    write_bits_le(mut xspm, 237u64, 1u32, 1u32)     // dude_ambush
+    write_bits_le(mut xspm, 238u64, 1u32, 1u32)     // dude_guard
+    write_bits_le(mut xspm, 239u64, 1u32, 1u32)     // dude_flag4
+    write_bits_le(mut xspm, 240u64, 16u32, (-7i32).to_u32() & 0xFFFFu32) // target
+    xsp.put_u32_le(32u64, 111u32)                   // target_x (bit 256)
+    xsp.put_u32_le(36u64, (-222i32).to_u32())       // target_y (bit 288)
+    xsp.put_u32_le(40u64, 333u32)                   // target_z (bit 320)
+    write_bits_le(mut xsp.view_of_mut(), 352u64, 16u32, 480u32)   // burn_time
+    write_bits_le(mut xsp.view_of_mut(), 368u64, 16u32, (-3i32).to_u32() & 0xFFFFu32) // burn_source
+    write_bits_le(mut xsp.view_of_mut(), 384u64, 16u32, 1280u32)  // height
+    write_bits_le(mut xsp.view_of_mut(), 400u64, 16u32, 99u32)    // state_timer
+
+    let d = decode_xsprite(xsp.view_of(), 537i32)?
+    assert d.reference == 537i32
+    assert d.state == 1u32
+    assert d.busy == 32768u32
+    assert d.tx_id == 4u32
+    assert d.key == 1u8
+    assert d.push
+    assert d.vector
+    assert d.impact
+    assert d.goal_ang == 1920u16
+    assert d.dodge_dir == -1i8
+    assert d.lock_msg == 42u8
+    assert d.health == 4095u16
+    assert d.dude_deaf
+    assert d.dude_ambush
+    assert d.dude_guard
+    assert d.dude_flag4
+    assert d.target == -7i16
+    assert d.target_x == 111i32
+    assert d.target_y == -222i32
+    assert d.target_z == 333i32
+    assert d.burn_time == 480u16
+    assert d.burn_source == -3i16
+    assert d.height == 1280u16
+    assert d.state_timer == 99u16
+}
+
+test "validate_map_crc32 checks short valid and corrupted buffers" {
+    let short: [u8; 46] = [0u8; 46]
+    assert !validate_map_crc32(short)
+
+    let buf: Vec<u8> = Vec.zeroed_u8(47u64)
+    buf[0] = 0x42u8
+    buf[1] = 0x4Cu8
+    buf[2] = 0x4Du8
+    buf[3] = 0x1au8
+    let crc = crc32_ieee(buf.view_range(0u64, 43u64))
+    buf.put_u32_le(43u64, crc)
+    assert validate_map_crc32(buf.view_of())
+
+    buf[10] = buf[10] ^ 1u8
+    assert !validate_map_crc32(buf.view_of())
+}

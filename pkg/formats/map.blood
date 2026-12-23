@@ -138,185 +138,34 @@ pub struct Sprite {
     pub extra: i16,
 }
 
-@derive(Copy, Eq)
-pub struct XSector {
-    pub reference: i32,
-    pub state: u32,
-    pub data: u32,
-    pub tx_id: u32,
-    pub rx_id: u32,
-    pub command: u32,
-    pub trigger_on: u32,
-    pub trigger_off: u32,
-    pub off_ceil_z: i32,
-    pub on_ceil_z: i32,
-    pub off_floor_z: i32,
-    pub on_floor_z: i32,
-}
-
-@derive(Copy, Eq)
-pub struct XWall {
-    pub reference: i32,
-    pub state: u32,
-    pub data: i32,
-    pub tx_id: u32,
-    pub rx_id: u32,
-    pub command: u32,
-    pub trigger_on: u32,
-    pub trigger_off: u32,
-}
-
-@derive(Copy, Eq)
-pub struct XSprite {
-    pub reference: i32,
-    pub state: u32,
-    pub tx_id: u32,
-    pub rx_id: u32,
-    pub command: u32,
-    pub trigger_on: u32,
-    pub trigger_off: u32,
-    pub data1: i32,
-    pub data2: i32,
-    pub data3: i32,
-    pub data4: u32,
-}
-
-fn empty_xsector() -> XSector {
-    XSector {
-        reference: -1i32,
-        state: 0u32,
-        data: 0u32,
-        tx_id: 0u32,
-        rx_id: 0u32,
-        command: 0u32,
-        trigger_on: 0u32,
-        trigger_off: 0u32,
-        off_ceil_z: 0i32,
-        on_ceil_z: 0i32,
-        off_floor_z: 0i32,
-        on_floor_z: 0i32,
+@overflow(wrap)
+fn crc32_ieee(data: [u8]) -> u32 {
+    loop (i: u64 = 0u64, crc: u32 = 0xFFFFFFFFu32) {
+        if i >= data.len() {
+            break crc ^ 0xFFFFFFFFu32
+        }
+        let c = loop (b: u32 = 0u32, acc: u32 = crc ^ data[i].to_u32()) {
+            if b >= 8u32 {
+                break acc
+            }
+            let mask = 0u32 - (acc & 1u32)
+            continue(b + 1u32, (acc >> 1u32) ^ (0xEDB88320u32 & mask))
+        }
+        continue(i + 1u64, c)
     }
 }
 
-fn empty_xwall() -> XWall {
-    XWall {
-        reference: -1i32,
-        state: 0u32,
-        data: 0i32,
-        tx_id: 0u32,
-        rx_id: 0u32,
-        command: 0u32,
-        trigger_on: 0u32,
-        trigger_off: 0u32,
+pub fn validate_map_crc32(data: [u8]) -> bool {
+    if data.len() < 47u64 {
+        return false
     }
-}
-
-fn empty_xsprite() -> XSprite {
-    XSprite {
-        reference: -1i32,
-        state: 0u32,
-        tx_id: 0u32,
-        rx_id: 0u32,
-        command: 0u32,
-        trigger_on: 0u32,
-        trigger_off: 0u32,
-        data1: 0i32,
-        data2: 0i32,
-        data3: 0i32,
-        data4: 0u32,
+    let body_len = data.len() - 4u64
+    let r = std.bytes.Reader.new(data[body_len..data.len()])
+    let expected = match r.u32_le() {
+        .Some(v) => v,
+        .None => return false,
     }
-}
-
-fn decode_xsector(buf: [u8], sector_idx: i32) -> XSector fails { FormatError } {
-    let br = BitReader.new(buf)
-    let _ref = br.read_signed(14u32)?
-    let state = br.read_unsigned(1u32)?
-    let _busy = br.read_unsigned(17u32)?
-    let data = br.read_unsigned(16u32)?
-    let tx_id = br.read_unsigned(10u32)?
-    let _busy_wave_a = br.read_unsigned(3u32)?
-    let _busy_wave_b = br.read_unsigned(3u32)?
-    let rx_id = br.read_unsigned(10u32)?
-    let command = br.read_unsigned(8u32)?
-    let trigger_on = br.read_unsigned(1u32)?
-    let trigger_off = br.read_unsigned(1u32)?
-    // Skip busyTimeA through ceilpal (12+12+1+1+8+8+1+1+8+4+1+1+1+1+8+1+1+1+1+1+3+8+11+1+1+1+1+3+1+1+1+1+1+1+1+1+12+12+1+1+4 = 140 bits).
-    br.skip_bits(140u32)?
-    let off_ceil_z = br.read_signed(32u32)?
-    let on_ceil_z = br.read_signed(32u32)?
-    let off_floor_z = br.read_signed(32u32)?
-    let on_floor_z = br.read_signed(32u32)?
-    XSector {
-        reference: sector_idx,
-        state: state,
-        data: data,
-        tx_id: tx_id,
-        rx_id: rx_id,
-        command: command,
-        trigger_on: trigger_on,
-        trigger_off: trigger_off,
-        off_ceil_z: off_ceil_z,
-        on_ceil_z: on_ceil_z,
-        off_floor_z: off_floor_z,
-        on_floor_z: on_floor_z,
-    }
-}
-
-fn decode_xwall(buf: [u8], wall_idx: i32) -> XWall fails { FormatError } {
-    let br = BitReader.new(buf)
-    let _ref = br.read_signed(14u32)?
-    let state = br.read_unsigned(1u32)?
-    let _busy = br.read_unsigned(17u32)?
-    let data = br.read_signed(16u32)?
-    let tx_id = br.read_unsigned(10u32)?
-    let _unused1 = br.read_unsigned(6u32)?
-    let rx_id = br.read_unsigned(10u32)?
-    let command = br.read_unsigned(8u32)?
-    let trigger_on = br.read_unsigned(1u32)?
-    let trigger_off = br.read_unsigned(1u32)?
-    XWall {
-        reference: wall_idx,
-        state: state,
-        data: data,
-        tx_id: tx_id,
-        rx_id: rx_id,
-        command: command,
-        trigger_on: trigger_on,
-        trigger_off: trigger_off,
-    }
-}
-
-fn decode_xsprite(buf: [u8], sprite_idx: i32) -> XSprite fails { FormatError } {
-    let br = BitReader.new(buf)
-    let _ref = br.read_signed(14u32)?
-    let state = br.read_unsigned(1u32)?
-    let _busy = br.read_unsigned(17u32)?
-    let tx_id = br.read_unsigned(10u32)?
-    let rx_id = br.read_unsigned(10u32)?
-    let command = br.read_unsigned(8u32)?
-    let trigger_on = br.read_unsigned(1u32)?
-    let trigger_off = br.read_unsigned(1u32)?
-    // Skip wave through DudeLockout (2+12+12+1+1+2+2+1+1+8+1+1+1+3+1+1+1+1+1+1+1+2+5+1+1+1+1 = 66 bits).
-    br.skip_bits(66u32)?
-    let data1 = br.read_signed(16u32)?
-    let data2 = br.read_signed(16u32)?
-    let data3 = br.read_signed(16u32)?
-    // Skip goalAng(11)+dodgeDir(2)+locked(1)+medium(2)+respawn(2) = 18 bits.
-    br.skip_bits(18u32)?
-    let data4 = br.read_unsigned(16u32)?
-    XSprite {
-        reference: sprite_idx,
-        state: state,
-        tx_id: tx_id,
-        rx_id: rx_id,
-        command: command,
-        trigger_on: trigger_on,
-        trigger_off: trigger_off,
-        data1: data1,
-        data2: data2,
-        data3: data3,
-        data4: data4,
-    }
+    crc32_ieee(data[0u64..body_len]) == expected
 }
 
 pub struct BloodMap {
