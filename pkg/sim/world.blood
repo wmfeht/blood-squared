@@ -337,7 +337,6 @@ pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     world.clock_120 = world.clock_120 + K_TICS_PER_FRAME
     let cmds: Vec<WorldCmd> = Vec.new()
 
-    // Phase A: read & kinematic integration.
     step_player(mut world, input, mut cmds)
     step_sector_motions(mut world, mut cmds)
     step_events_due(mut world, mut cmds)
@@ -345,6 +344,5 @@ pub fn sim_tick(mut world: World, assets: SimAssets, input: SimInput) {
     step_projectiles(mut world, mut cmds)
     step_pickups_and_proximity(mut world, mut cmds)
 
-    // Phase B: deterministic FIFO command application with cascade depth cap.
     apply_commands(mut world, cmds)
 }

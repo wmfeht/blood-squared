@@ -182,7 +182,7 @@ pub fn set_sector_state(mut world: World, sec_idx: u64, n_state: u32, causer: Sp
             world.geo.x_sectors[xi].stop_off = false
         } else if xs.re_trigger_a {
             let delay = xs.wait_time_a.to_u32() * 3u32
-            ev_post(mut world.events, world.tick, delay, OBJ_SECTOR, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_OFF, causer)
+            ev_post(mut world.events, world.tick, delay, OBJ_SELF_RETURN, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_OFF, causer)
         }
     } else {
         if xs.command != CMD_LINK.to_u32() && xs.trigger_off != 0u32 && xs.tx_id > 0u32 {
@@ -200,7 +200,7 @@ pub fn set_sector_state(mut world: World, sec_idx: u64, n_state: u32, causer: Sp
             world.geo.x_sectors[xi].stop_off = false
         } else if xs.re_trigger_b {
             let delay = xs.wait_time_b.to_u32() * 3u32
-            ev_post(mut world.events, world.tick, delay, OBJ_SECTOR, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_ON, causer)
+            ev_post(mut world.events, world.tick, delay, OBJ_SELF_RETURN, sec_idx.to_u16(), OBJ_SECTOR, sec_idx.to_u16(), CMD_ON, causer)
         }
     }
     true
@@ -226,7 +226,7 @@ pub fn set_wall_state(mut world: World, wall_idx: u64, n_state: u32, causer: Spr
 
     if xw.rest_state.to_u32() != n_state && xw.wait_time > 0u16 {
         let ret_cmd = if xw.rest_state != 0u8 { CMD_ON } else { CMD_OFF }
-        ev_post(mut world.events, world.tick, xw.wait_time.to_u32() * 3u32, OBJ_WALL, wall_idx.to_u16(), OBJ_WALL, wall_idx.to_u16(), ret_cmd, causer)
+        ev_post(mut world.events, world.tick, xw.wait_time.to_u32() * 3u32, OBJ_SELF_RETURN, wall_idx.to_u16(), OBJ_WALL, wall_idx.to_u16(), ret_cmd, causer)
     }
     if xw.tx_id > 0u32 && xw.command != CMD_LINK.to_u32() {
         if xw.trigger_on != 0u32 && n_state != 0u32 {
@@ -272,7 +272,7 @@ pub fn set_sprite_state(mut world: World, spr_idx: u64, n_state: u32, causer: Sp
 
     if xsp.rest_state.to_u32() != n_state && xsp.wait_time > 0u16 {
         let ret_cmd = if xsp.rest_state != 0u8 { CMD_ON } else { CMD_OFF }
-        ev_post(mut world.events, world.tick, xsp.wait_time.to_u32() * 3u32, OBJ_SPRITE, spr_idx.to_u16(), OBJ_SPRITE, spr_idx.to_u16(), ret_cmd, causer)
+        ev_post(mut world.events, world.tick, xsp.wait_time.to_u32() * 3u32, OBJ_SELF_RETURN, spr_idx.to_u16(), OBJ_SPRITE, spr_idx.to_u16(), ret_cmd, causer)
     }
     if xsp.tx_id > 0u32 && xsp.command != CMD_LINK.to_u32() {
         if xsp.trigger_on != 0u32 && n_state != 0u32 {
@@ -483,7 +483,8 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
     if xs.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
-    if xs.trigger_once && xs.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
+    let is_self_return = src_type == OBJ_SELF_RETURN
+    if !is_self_return && xs.trigger_once && xs.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
     if cmd == CMD_LOCK {
@@ -535,16 +536,15 @@ pub fn operate_sector(mut world: World, sec_idx: u64, cmd: u8, src_type: u8, src
         return
     }
 
-    if xs.trigger_once {
-        world.geo.x_sectors[xi].is_triggered = true
-    }
-
     let moving = (xs.busy & 0xffffu32) != 0u32
     if moving && !xs.interruptable {
         return
     }
     if !moving && xs.state == target_state {
         return
+    }
+    if xs.trigger_once && !is_self_return {
+        world.geo.x_sectors[xi].is_triggered = true
     }
     if stype == SECTOR_Z_MOTION || stype == SECTOR_Z_MOTION_SPRITE || stype == SECTOR_SLIDE_MARKED || stype == SECTOR_SLIDE || stype == SECTOR_ROTATE {
         start_sector_motion(mut world, sec_idx, xi, target_state, causer, mut cmds)
@@ -613,7 +613,7 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
     if xsp.locked && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
-    let is_self_return = src_type == OBJ_SPRITE && src_idx == spr_idx.to_u16()
+    let is_self_return = src_type == OBJ_SELF_RETURN
     if !is_self_return && xsp.trigger_once && xsp.is_triggered && cmd != CMD_UNLOCK && cmd != CMD_TOGGLE_LOCK {
         return
     }
@@ -777,6 +777,7 @@ pub fn handle_fire_event(
 }
 
 pub fn step_events_due(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let due: Vec<DelayedEvent> = Vec.new()
     let i = world.events.delayed.len()
     while i > 0u64 {
         i = i - 1u64
@@ -789,13 +790,16 @@ pub fn step_events_due(mut world: World, mut cmds: Vec<WorldCmd>) {
             let _pop = world.events.delayed.pop() ?? DelayedEvent {
                 due_tick: 0u32, src_type: 0u8, src_idx: 0u16, target_type: 0u8, target_idx: 0u16, cmd: 0u8, causer: SPRITE_NONE,
             }
-            if e.target_type == OBJ_SECTOR {
-                operate_sector(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
-            } else if e.target_type == OBJ_WALL {
-                operate_wall(mut world, e.target_idx.to_u64(), e.cmd, e.causer, mut cmds)
-            } else if e.target_type == OBJ_SPRITE {
-                operate_sprite(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
-            }
+            due.push(e)
+        }
+    }
+    for e in due {
+        if e.target_type == OBJ_SECTOR {
+            operate_sector(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
+        } else if e.target_type == OBJ_WALL {
+            operate_wall(mut world, e.target_idx.to_u64(), e.cmd, e.causer, mut cmds)
+        } else if e.target_type == OBJ_SPRITE {
+            operate_sprite(mut world, e.target_idx.to_u64(), e.cmd, e.src_type, e.src_idx, e.causer, mut cmds)
         }
     }
 }
@@ -803,7 +807,7 @@ pub fn step_events_due(mut world: World, mut cmds: Vec<WorldCmd>) {
 pub fn player_use_action(mut world: World, mut cmds: Vec<WorldCmd>) {
     let c = cos_build(world.player.ang).to_f64() / 1073741824.0f64
     let s = sin_build(world.player.ang).to_f64() / 1073741824.0f64
-    let dz = world.player.pitch_q16.to_f64() / 4.0f64
+    let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
     let eye_z = world.player.z - player_eye_above(world.player.posture)
     let hit = raycast_world(
         world,
@@ -825,7 +829,7 @@ pub fn player_use_action(mut world: World, mut cmds: Vec<WorldCmd>) {
         if xi > 0u64 && xi < world.geo.x_sprites.len() {
             let xsp = world.geo.x_sprites[xi]
             if xsp.push && check_key_allowed(mut world, xsp.key, true) {
-                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SPRITE, hit.sprite_id.index, world.player.sprite_id, mut cmds)
+                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id.index, world.player.sprite_id, mut cmds)
             }
         }
         return

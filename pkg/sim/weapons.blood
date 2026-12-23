@@ -10,7 +10,8 @@ pub const CB_SHOT_LOAD: i32 = 5i32
 fn aim_dir_from_player(world: World) -> (f64, f64, f64) {
     let c = cos_build(world.player.ang).to_f64() / 1073741824.0f64
     let s = sin_build(world.player.ang).to_f64() / 1073741824.0f64
-    let dz = world.player.pitch_q16.to_f64() / 4.0f64
+    // Build +Z is down and 1 XY unit = 16 Z units, so dz = -16 * (pitch_q16 / 65536).
+    let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
     (c, s, dz)
 }
 
@@ -85,14 +86,16 @@ fn handle_hitscan_impact(
         let xi = world.actors.xspr_idx[ai].raw.to_u64()
         if xi > 0u64 && xi < world.geo.x_sprites.len() {
             if world.geo.x_sprites[xi].vector {
-                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SPRITE, hit.sprite_id.index, world.player.sprite_id, mut cmds)
+                operate_sprite(mut world, ai, CMD_TOGGLE, OBJ_SYSTEM, world.player.sprite_id.index, world.player.sprite_id, mut cmds)
             }
         }
         let st = world.actors.stat[ai]
         if st == STAT_DUDE || st == STAT_THING {
+            // Pitchfork deals 17<<3 (136) to dudes and 17<<4 (272) to props/things.
+            let dmg = if dmg_type == DMG_PIERCE && st == STAT_THING { dmg_actor << 1i32 } else { dmg_actor }
             cmds.push(WorldCmd.DamageActor {
                 target: hit.sprite_id,
-                dmg: dmg_actor,
+                dmg: dmg,
                 dmg_type: dmg_type,
                 causer: world.player.sprite_id,
             })
@@ -102,9 +105,10 @@ fn handle_hitscan_impact(
 
 fn fire_pitchfork_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
     let dir = aim_dir_from_player(world)
-    let r1 = world.rng.random2(2000i32).to_f64() / 65536.0f64
-    let r2 = world.rng.random2(2000i32).to_f64() / 65536.0f64
-    let r3 = world.rng.random2(2000i32).to_f64() / 4.0f64
+    // Match NBlood Q14 XY (16384) and Q10 Z/XY (1024): 16 / 16384 == 1 / 1024.
+    let r1 = world.rng.random2(2000i32).to_f64() / 16384.0f64
+    let r2 = world.rng.random2(2000i32).to_f64() / 16384.0f64
+    let r3 = world.rng.random2(2000i32).to_f64() / 1024.0f64
     let right_x = -dir.1
     let right_y = dir.0
     let wpn_z = world.player.z - player_weapon_above(world.player.posture)
@@ -185,9 +189,9 @@ fn fire_shotgun_callback(mut world: World, n_trigger: i32, mut cmds: Vec<WorldCm
     let spread_z = if n_trigger == 1i32 { 500i32 } else { 1500i32 }
     let dmg = if n_trigger == 1i32 { 4i32 << 4i32 } else { 6i32 << 4i32 }
     for _i in 0i32..pellets {
-        let r1 = world.rng.random3(spread_xy).to_f64() / 65536.0f64
-        let r2 = world.rng.random3(spread_xy).to_f64() / 65536.0f64
-        let r3 = world.rng.random3(spread_z).to_f64() / 4.0f64
+        let r1 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
+        let r2 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
+        let r3 = world.rng.random3(spread_z).to_f64() / 1024.0f64
         let hit = raycast_world(
             world,
             world.player.x,
@@ -585,7 +589,7 @@ pub fn step_projectiles(mut world: World, mut cmds: Vec<WorldCmd>) {
                 if txi > 0u64 && txi < world.geo.x_sprites.len() {
                     let txsp = world.geo.x_sprites[txi]
                     if txsp.vector || txsp.impact {
-                        operate_sprite(mut world, ti, CMD_TOGGLE, OBJ_SPRITE, cm.hit_sprite.index, id, mut cmds)
+                        operate_sprite(mut world, ti, CMD_TOGGLE, OBJ_SYSTEM, id.index, id, mut cmds)
                     }
                 }
                 let dmg = (20i32 + world.rng.random(10i32)) << 4i32

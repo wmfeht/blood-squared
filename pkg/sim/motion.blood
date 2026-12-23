@@ -288,6 +288,27 @@ fn snapshot_base_sprite_sect(actors: ActorStore, mut motion: SectorMotion, sec_i
     }
 }
 
+fn move_marked_wall(
+    mut geo: formats.BloodMap,
+    motion: SectorMotion,
+    mut dirty: Vec<u32>,
+    wi: u64,
+    ang: i32,
+    a4: i32,
+    a5: i32,
+    dx: i32,
+    dy: i32,
+) {
+    let x = motion.base_wall_x[wi]
+    let y = motion.base_wall_y[wi]
+    if ang != 0i32 {
+        let r = rotate_point(x, y, ang, a4, a5)
+        x = r.0
+        y = r.1
+    }
+    drag_point(mut geo, motion, mut dirty, wi, x + dx, y + dy)
+}
+
 pub fn translate_sector(
     mut geo: formats.BloodMap,
     mut actors: ActorStore,
@@ -332,63 +353,30 @@ pub fn translate_sector(
         let ws = sec.wall_ptr.to_u64()
         let we = ws + sec.wall_num.to_u64()
         if we <= geo.walls.len() {
+            let dx = vc - a4
+            let dy = v8 - a5
             if b_all_walls {
                 for wi in ws..we {
-                    let x = motion.base_wall_x[wi]
-                    let y = motion.base_wall_y[wi]
-                    if vbp != 0i32 {
-                        let r = rotate_point(x, y, vbp, a4, a5)
-                        x = r.0
-                        y = r.1
-                    }
-                    drag_point(mut geo, motion, mut dirty, wi, x + vc - a4, y + v8 - a5)
+                    move_marked_wall(mut geo, motion, mut dirty, wi, vbp, a4, a5, dx, dy)
                 }
             } else {
                 for wi in ws..we {
                     let wcstat = geo.walls[wi].cstat
                     let p2i = geo.walls[wi].point2
                     if (wcstat & CSTAT_WALL_MOVE_FWD) != 0u16 {
-                        let x = motion.base_wall_x[wi]
-                        let y = motion.base_wall_y[wi]
-                        if vbp != 0i32 {
-                            let r = rotate_point(x, y, vbp, a4, a5)
-                            x = r.0
-                            y = r.1
-                        }
-                        drag_point(mut geo, motion, mut dirty, wi, x + vc - a4, y + v8 - a5)
+                        move_marked_wall(mut geo, motion, mut dirty, wi, vbp, a4, a5, dx, dy)
                         if p2i >= 0i16 && p2i.to_u64() < geo.walls.len() {
                             let p2u = p2i.to_u64()
                             if (geo.walls[p2u].cstat & 49152u16) == 0u16 {
-                                let px = motion.base_wall_x[p2u]
-                                let py = motion.base_wall_y[p2u]
-                                if vbp != 0i32 {
-                                    let r2 = rotate_point(px, py, vbp, a4, a5)
-                                    px = r2.0
-                                    py = r2.1
-                                }
-                                drag_point(mut geo, motion, mut dirty, p2u, px + vc - a4, py + v8 - a5)
+                                move_marked_wall(mut geo, motion, mut dirty, p2u, vbp, a4, a5, dx, dy)
                             }
                         }
                     } else if (wcstat & CSTAT_WALL_MOVE_REV) != 0u16 {
-                        let x = motion.base_wall_x[wi]
-                        let y = motion.base_wall_y[wi]
-                        if vbp != 0i32 {
-                            let r = rotate_point(x, y, -vbp, a4, a5)
-                            x = r.0
-                            y = r.1
-                        }
-                        drag_point(mut geo, motion, mut dirty, wi, x - (vc - a4), y - (v8 - a5))
+                        move_marked_wall(mut geo, motion, mut dirty, wi, -vbp, a4, a5, -dx, -dy)
                         if p2i >= 0i16 && p2i.to_u64() < geo.walls.len() {
                             let p2u = p2i.to_u64()
                             if (geo.walls[p2u].cstat & 49152u16) == 0u16 {
-                                let px = motion.base_wall_x[p2u]
-                                let py = motion.base_wall_y[p2u]
-                                if vbp != 0i32 {
-                                    let r2 = rotate_point(px, py, -vbp, a4, a5)
-                                    px = r2.0
-                                    py = r2.1
-                                }
-                                drag_point(mut geo, motion, mut dirty, p2u, px - (vc - a4), py - (v8 - a5))
+                                move_marked_wall(mut geo, motion, mut dirty, p2u, -vbp, a4, a5, -dx, -dy)
                             }
                         }
                     }
@@ -951,7 +939,13 @@ pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
             r_door_busy(mut world, sec_idx, next_busy, SPRITE_NONE, mut cmds)
         }
         any_moved = true
-        if status == 1u8 {
+        if status == 0u8 {
+            // Preserve bounces from v_door_busy across ticks.
+            let xsec_i = world.geo.sectors[sec_idx].extra
+            if xsec_i > 0i16 && xsec_i.to_u64() < world.geo.x_sectors.len() {
+                world.motion.active[i].busy = world.geo.x_sectors[xsec_i.to_u64()].busy.to_i32()
+            }
+        } else if status == 1u8 {
             world.motion.active[i].busy = old_busy
         } else if status == 2u8 {
             world.motion.active[i].busy = old_busy
@@ -968,6 +962,14 @@ pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
     }
 
     if any_moved && !world.player.dead {
+        let p_live = world.actors.is_live(world.player.sprite_id)
+        if p_live {
+            let pi = world.player.sprite_id.index.to_u64()
+            world.player.x = world.actors.pos_x[pi]
+            world.player.y = world.actors.pos_y[pi]
+            world.player.z = world.actors.pos_z[pi]
+            world.player.ang = world.actors.ang[pi].to_i32() & 2047i32
+        }
         let squeeze = pushmove_check(world, world.player.x, world.player.y, world.player.z, world.player.sect, PLAYER_RADIUS, player_height(world.player.posture))
         if !squeeze.ok {
             cmds.push(WorldCmd.DamagePlayer { dmg: CRUSH_DMG_PLAYER, dmg_type: DMG_FALL, causer: SPRITE_NONE })
@@ -975,6 +977,12 @@ pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.player.x = squeeze.x
             world.player.y = squeeze.y
             world.player.sect = squeeze.sect
+            if p_live {
+                let pi = world.player.sprite_id.index.to_u64()
+                world.actors.pos_x[pi] = squeeze.x
+                world.actors.pos_y[pi] = squeeze.y
+                world.actors.sect[pi] = squeeze.sect
+            }
         }
     }
 }

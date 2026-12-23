@@ -368,3 +368,86 @@ test "grant_test_weapons bit12 equips flare gun and shotgun with ammo" {
     assert w.player.ammo[AMMO_FLARES] >= 20i32
     assert w.player.ammo[AMMO_SHELLS] >= 20i32
 }
+
+test "trigger_once sprite stays latched on repeated external triggers but allows self-return" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(make_empty_sprite(800i32, 512i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_TOGGLE, 1i16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let s1 = formats.empty_xsprite()
+    s1.trigger_once = true
+    s1.push = true
+    s1.vector = true
+    s1.rest_state = 0u8
+    s1.wait_time = 2u16
+    s1.trigger_on = 1u32
+    s1.trigger_off = 1u32
+    s1.tx_id = 500u32
+    s1.command = CMD_ON.to_u32()
+    xsp.push(s1)
+
+    let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
+    let cmds: Vec<WorldCmd> = Vec.new()
+    operate_sprite(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut cmds)
+    assert w.geo.x_sprites[1].state == 1u32
+    assert w.geo.x_sprites[1].is_triggered
+    assert w.events.delayed.len() == 1u64
+
+    // Repeat external trigger passing target sprite index must NOT bypass trigger_once.
+    cmds.clear()
+    operate_sprite(mut w, 0u64, CMD_OFF, OBJ_SPRITE, 0u16, w.player.sprite_id, mut cmds)
+    assert w.geo.x_sprites[1].state == 1u32
+
+    // Self-posted auto-return (OBJ_SELF_RETURN) DOES run and returns sprite to state 0.
+    w.tick = 6u32
+    cmds.clear()
+    step_events_due(mut w, mut cmds)
+    assert w.geo.x_sprites[1].state == 0u32
+    assert cmds.len() == 1u64
+
+    // Subsequent external trigger stays latched.
+    cmds.clear()
+    operate_sprite(mut w, 0u64, CMD_TOGGLE, OBJ_SYSTEM, 0u16, w.player.sprite_id, mut cmds)
+    assert w.geo.x_sprites[1].state == 0u32
+}
+
+test "step_events_due handles one due event calling ev_kill on another without OOB" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(make_empty_sprite(100i32, 100i32, 0i32, 0i16, STAT_DECORATION.to_i16(), SWITCH_TOGGLE, 1i16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
+    ev_post(mut w.events, 0u32, 1u32, OBJ_SYSTEM, 0u16, OBJ_SPRITE, 0u16, CMD_ON, SPRITE_NONE)
+    ev_post(mut w.events, 0u32, 1u32, OBJ_SYSTEM, 0u16, OBJ_SPRITE, 0u16, CMD_OFF, SPRITE_NONE)
+    ev_post(mut w.events, 0u32, 1u32, OBJ_SYSTEM, 0u16, OBJ_SPRITE, 0u16, CMD_TOGGLE, SPRITE_NONE)
+
+    w.tick = 1u32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_events_due(mut w, mut cmds)
+    assert w.events.delayed.len() == 0u64
+}
+

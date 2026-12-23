@@ -121,7 +121,6 @@ pub fn update_sector(geo: formats.BloodMap, x: i32, y: i32, z: i32, hint_sect: S
             }
         }
 
-        // BFS capped at 255 sectors.
         let visited: Vec<bool> = Vec.with_capacity(ns)
         for _i in 0u64..ns {
             visited.push(false)
@@ -469,7 +468,6 @@ fn clip_move_single(
             }
         }
 
-        // Check blocking live sprites.
         let z_top = z_feet - headroom_z
         let na = world.actors.len()
         for ai in 0u64..na {
@@ -655,11 +653,16 @@ pub fn check_link(world: World, x: i32, y: i32, z: i32, sect: SectorId) -> Check
                 let ny = y + (p.low_y - p.up_y)
                 let low_si = p.low_sec.to_u64()
                 let z_link2 = scene.get_ceil_z_of_slope(world.geo, low_si, nx, ny)
+                // Nudge +1 away from receiving ceiling to prevent exact-equality ping-pong when vz == 0.
+                let nz = z + (z_link2 - z_link)
+                if nz <= z_link2 {
+                    nz = z_link2 + 1i32
+                }
                 return CheckLinkResult {
                     crossed: true,
                     x: nx,
                     y: ny,
-                    z: z + (z_link2 - z_link),
+                    z: nz,
                     sect: SectorId { raw: p.low_sec },
                 }
             }
@@ -674,11 +677,15 @@ pub fn check_link(world: World, x: i32, y: i32, z: i32, sect: SectorId) -> Check
                 let ny = y + (p.up_y - p.low_y)
                 let up_si = p.up_sec.to_u64()
                 let z_link2 = scene.get_floor_z_of_slope(world.geo, up_si, nx, ny)
+                let nz = z + (z_link2 - z_link)
+                if nz >= z_link2 {
+                    nz = z_link2 - 1i32
+                }
                 return CheckLinkResult {
                     crossed: true,
                     x: nx,
                     y: ny,
-                    z: z + (z_link2 - z_link),
+                    z: nz,
                     sect: SectorId { raw: p.up_sec },
                 }
             }
@@ -757,8 +764,19 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     }
 
     world.player.ang = (world.player.ang + input.yaw_delta) & 2047i32
-    // Clamp pitch to +/- 80 deg in Build Q16 slope units (tan(80 deg) * 65536 = 371671).
-    world.player.pitch_q16 = clip_range_i32(world.player.pitch_q16 + input.pitch_delta * 2048i32, -371671i32, 371671i32)
+    if input.pitch_delta != 0i32 {
+        let max_pitch_rad = 1.3962634015954636f64
+        let cur_rad = std.f64.atan(world.player.pitch_q16.to_f64() / 65536.0f64)
+        let next_rad = cur_rad + (input.pitch_delta.to_f64() * 6.283185307179586f64) / 2048.0f64
+        let clamped = if next_rad < -max_pitch_rad {
+            -max_pitch_rad
+        } else if next_rad > max_pitch_rad {
+            max_pitch_rad
+        } else {
+            next_rad
+        }
+        world.player.pitch_q16 = (std.f64.tan(clamped) * 65536.0f64).to_i32()
+    }
 
     let accel = posture_accel(world.player.posture)
     let run_mul = if (input.input_bits & INPUT_RUN) != 0u32 { 2i32 } else { 1i32 }
@@ -774,8 +792,9 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
     }
     if side != 0i32 {
         let s_imp = ((accel.to_i64() * side.to_i64()) >> 8i64).to_i32()
-        world.player.vx = world.player.vx + dmulscale30r(s_imp, s, 0i32, 0i32)
-        world.player.vy = world.player.vy - dmulscale30r(s_imp, c, 0i32, 0i32)
+        // right_gl = forward_gl x up = [-sin, 0, cos] -> Build (-sin, +cos).
+        world.player.vx = world.player.vx - dmulscale30r(s_imp, s, 0i32, 0i32)
+        world.player.vy = world.player.vy + dmulscale30r(s_imp, c, 0i32, 0i32)
     }
 
     if world.player.on_ground || underwater {
@@ -842,7 +861,6 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.player.sect = lk.sect
     }
 
-    // Sync player sprite slot if live.
     if world.actors.is_live(world.player.sprite_id) {
         let pi = world.player.sprite_id.index.to_u64()
         world.actors.pos_x[pi] = world.player.x
@@ -852,7 +870,6 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.actors.sect[pi] = world.player.sect
     }
 
-    // Camera bob & weapon sway.
     let speed = std.f32.sqrt((dx * dx + dy * dy).to_f32())
     if world.player.on_ground && speed > 1.0f32 {
         let pace: u32 = if world.player.posture == POSTURE_CROUCH {
@@ -872,7 +889,6 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.player.sway_y = world.player.sway_y - (world.player.sway_y >> 2i32)
     }
 
-    // Enter / exit sector triggers.
     if world.player.sect.raw != old_sect.raw {
         let old_si = old_sect.raw.to_u64()
         if old_si < world.geo.sectors.len() {

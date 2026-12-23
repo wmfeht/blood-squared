@@ -56,6 +56,7 @@ pub const CHANNEL_LEVEL_START: u16 = 7u16
 pub const OBJ_WALL: u8 = 0u8
 pub const OBJ_SPRITE: u8 = 3u8
 pub const OBJ_SECTOR: u8 = 6u8
+pub const OBJ_SELF_RETURN: u8 = 254u8
 pub const OBJ_SYSTEM: u8 = 255u8
 
 pub const INPUT_FIRE: u32 = 1u32

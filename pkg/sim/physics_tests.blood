@@ -148,3 +148,196 @@ test "get_wave_value endpoints and rotate_point 100 cycles zero drift" {
     assert lx == bx
     assert ly == by
 }
+
+test "pitch_q16 sign and scale match aim_dir_from_player, flare vz, and strafe right" {
+    let w = make_box_world(-65536i32, 0i32)
+    w.player.ang = 0i32
+    w.player.pitch_q16 = 65536i32
+    let dir = aim_dir_from_player(w)
+    // +45 deg looking UP: Build +Z is down so dz must be -16.0 per Build XY unit.
+    assert std.f64.abs(dir.0 - 1.0f64) < 0.001f64
+    assert std.f64.abs(dir.1) < 0.001f64
+    assert std.f64.abs(dir.2 + 16.0f64) < 0.001f64
+
+    w.player.has_weapon[WPN_FLARE.to_u64()] = true
+    w.player.ammo[AMMO_FLARES] = 5i32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    fire_flare_callback(mut w, mut cmds)
+    let saw_neg_vz = for c in cmds {
+        match c {
+            .SpawnMissile { vz, .. } => break vz < 0i32,
+            _ => {}
+        }
+    } else { false }
+    assert saw_neg_vz
+
+    // Strafe right at ang=0 (east) must move toward +Y in Build (+Z in GL).
+    let w2 = make_box_world(-16384i32, 0i32)
+    w2.player.ang = 0i32
+    let y0 = w2.player.y
+    let inp = SimInput.empty()
+    inp.move_side = 127i32
+    inp.pitch_delta = 10i32
+    let assets = SimAssets.empty()
+    sim_tick(mut w2, assets, inp)
+    assert w2.player.y > y0
+    // 10 Build ang units ~= 1.758 deg -> tan(1.758 deg) * 65536 ~= 2011 (not 20480!).
+    assert w2.player.pitch_q16 > 1500i32 && w2.player.pitch_q16 < 2600i32
+}
+
+test "raycast_world handles mid-sector slope, 1WAY vs BLOCK_HITSCAN, and broken kWallGib" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    let s0 = make_empty_sector(0i16, 4i16, -32768i32, 0i32)
+    s0.floor_stat = scene.CSTAT_SEC_SLOPED
+    s0.floor_heinum = -1024i16
+    secs.push(s0)
+    secs.push(make_empty_sector(4i16, 4i16, -32768i32, 0i32))
+
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, 7i16, 1i16, CSTAT_WALL_1WAY))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+
+    walls.push(make_empty_wall(1024i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 4i16, 1i16, 0i16, 0u16))
+
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xw1 = formats.empty_xwall()
+    xw1.trigger_vector = true
+    xw.push(xw1)
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+    // Visual CSTAT_WALL_1WAY (32) must NOT block hitscan.
+    let h_pass = raycast_world(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 2000.0f64, w.player.sprite_id, false)
+    assert h_pass.hit_type == HIT_WALL
+    assert h_pass.wall_idx == 5i32
+
+    // CSTAT_WALL_BLOCK_HITSCAN (64) MUST block hitscan.
+    w.geo.walls[1].cstat = CSTAT_WALL_BLOCK_HITSCAN
+    let h_blk = raycast_world(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 2000.0f64, w.player.sprite_id, false)
+    assert h_blk.hit_type == HIT_WALL
+    assert h_blk.wall_idx == 1i32
+
+    // Broken kWallGib (511) with trigger_vector still true MUST let hitscan pass through!
+    w.geo.walls[1].lotag = WALL_GIB
+    w.geo.walls[1].extra = 1i16
+    w.geo.walls[1].cstat = CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN
+    kill_wall_gib(mut w, 1u64)
+    let h_gib_after = raycast_world(w, 512i32, 512i32, -8192i32, SectorId { raw: 0u16 }, 1.0f64, 0.0f64, 0.0f64, 2000.0f64, w.player.sprite_id, false)
+    assert h_gib_after.hit_type == HIT_WALL
+    assert h_gib_after.wall_idx == 5i32
+
+    // Mid-sector sloped floor hit (t_plane < t_wall).
+    let w_slope = World.from_map(make_test_map(
+        {
+            let ss: Vec<formats.Sector> = Vec.new()
+            let sx = make_empty_sector(0i16, 4i16, -65536i32, 0i32)
+            sx.floor_stat = scene.CSTAT_SEC_SLOPED
+            sx.floor_heinum = 1024i16
+            ss.push(sx)
+            ss
+        },
+        {
+            let ww: Vec<formats.Wall> = Vec.new()
+            ww.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+            ww.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+            ww.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+            ww.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+            ww
+        },
+        Vec.new(),
+        Vec.new(),
+        Vec.new(),
+        Vec.new(),
+    ))
+    let h_sl = raycast_world(w_slope, 1024i32, 512i32, -8000i32, SectorId { raw: 0u16 }, 0.0f64, 1.0f64, 20.0f64, 2000.0f64, SPRITE_NONE, false)
+    assert h_sl.hit_type == HIT_SECTOR_FLOOR
+    assert h_sl.dist < 1500.0f64
+}
+
+test "multi-tick v_door_busy bounce persists across step_sector_motions" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    let s0 = make_empty_sector(0i16, 4i16, -16384i32, 0i32)
+    s0.lotag = SECTOR_Z_MOTION
+    s0.extra = 1i16
+    secs.push(s0)
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(2048i32, 2048i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 2048i32, 0i16, -1i16, -1i16, 0u16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let d1 = formats.empty_xsector()
+    d1.off_ceil_z = -16384i32
+    d1.on_ceil_z = 0i32
+    d1.off_floor_z = 0i32
+    d1.on_floor_z = 0i32
+    d1.busy_time_a = 10u16
+    d1.busy_time_b = 10u16
+    d1.busy_wave_a = 1u8
+    d1.busy_wave_b = 1u8
+    d1.interruptable = true
+    xs.push(d1)
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+
+    let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+    w.geo.x_sectors[1].busy = 10000u32
+    add_busy(mut w.motion, 0u16, BUSY_KIND_VDOOR, 10000i32, 2000i32)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_sector_motions(mut w, mut cmds)
+    let synced_busy = w.motion.active[0].busy
+    assert synced_busy == w.geo.x_sectors[1].busy.to_i32()
+    assert synced_busy < 18000i32
+}
+
+test "check_link does not ping-pong immediately when vz == 0" {
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(make_empty_sector(0i16, 4i16, -16384i32, 0i32))
+    secs.push(make_empty_sector(4i16, 4i16, 8192i32, 24576i32))
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 3i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 0i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 0i32, 5i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 0i32, 6i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(1024i32, 1024i32, 7i16, -1i16, -1i16, 0u16))
+    walls.push(make_empty_wall(0i32, 1024i32, 4i16, -1i16, -1i16, 0u16))
+    let sps: Vec<formats.Sprite> = Vec.new()
+    sps.push(make_empty_sprite(512i32, 512i32, 0i32, 0i16, STAT_MARKER.to_i16(), MARKER_UP_STACK, 1i16))
+    sps.push(make_empty_sprite(512i32, 512i32, 8192i32, 1i16, STAT_MARKER.to_i16(), MARKER_LOW_STACK, 2i16))
+    let xs: Vec<formats.XSector> = Vec.new()
+    xs.push(formats.empty_xsector())
+    let xw: Vec<formats.XWall> = Vec.new()
+    xw.push(formats.empty_xwall())
+    let xsp: Vec<formats.XSprite> = Vec.new()
+    xsp.push(formats.empty_xsprite())
+    let x1 = formats.empty_xsprite()
+    x1.data1 = 1i32
+    xsp.push(x1)
+    let x2 = formats.empty_xsprite()
+    x2.data1 = 1i32
+    xsp.push(x2)
+    let w = World.from_map(make_test_map(move secs, move walls, move sps, move xs, move xw, move xsp))
+
+    let down = check_link(w, 512i32, 512i32, 0i32, SectorId { raw: 0u16 })
+    assert down.crossed
+    assert down.sect.raw == 1u16
+    assert down.z > 8192i32
+    let back = check_link(w, down.x, down.y, down.z, down.sect)
+    assert !back.crossed
+}
+

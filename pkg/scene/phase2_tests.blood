@@ -56,7 +56,6 @@ test "RorPair captures marker XY and refresh_ror_pairs triggers full_rebuild_pen
     let sc = build_scene(m, ts)
     assert !sc.full_rebuild_pending
 
-    // Moving an unrelated Z value does not trigger refresh; moving floor_z of up_sec does.
     m.sectors[0].floor_z = -4096i32
     sc.mark_sector_dirty(0u32)
     let _r = sc.rebuild_dirty(m, ts)

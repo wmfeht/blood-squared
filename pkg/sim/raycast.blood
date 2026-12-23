@@ -174,13 +174,6 @@ fn is_sprite_ray_target(world: World, ai: u64, is_use: bool) -> bool {
         return true
     }
     if has_xspr && world.geo.x_sprites[xi].vector {
-        let kind = world.actors.kind[ai]
-        if kind == SWITCH_TOGGLE || kind == SWITCH_ONE_WAY || kind == SWITCH_COMBO {
-            return true
-        }
-        if (world.actors.cstat[ai] & CSTAT_SPR_BLOCK_HITSCAN) != 0u16 {
-            return true
-        }
         return true
     }
     false
@@ -238,7 +231,6 @@ pub fn raycast_world(
             }
         }
 
-        // Check mid-sector sloped floor and ceiling intersection before best_wall_t.
         let fl_hit = ray_plane_t(world.geo, cur_sec, true, ox, oy, oz, dir_x, dir_y, dir_z)
         let ce_hit = ray_plane_t(world.geo, cur_sec, false, ox, oy, oz, dir_x, dir_y, dir_z)
         let plane_t = rem + 1.0f64
@@ -260,7 +252,6 @@ pub fn raycast_world(
             rem
         }
 
-        // Test live actors in current sector before accepting wall/plane hit.
         let best_spr_t = seg_limit
         let best_spr = SPRITE_NONE
         let target_sec = cur_sec.to_u16()
@@ -303,7 +294,6 @@ pub fn raycast_world(
             }
         }
 
-        // Handle mid-sector plane hit (or ROR crossing!).
         if plane_kind != HIT_NONE && plane_t < best_wall_t {
             let hx = (ox + plane_t * dir_x).to_i32()
             let hy = (oy + plane_t * dir_y).to_i32()
@@ -370,6 +360,7 @@ pub fn raycast_world(
         let xw_vec = has_xw && world.geo.x_walls[xwi.to_u64()].trigger_vector
         let xw_push = has_xw && world.geo.x_walls[xwi.to_u64()].trigger_push
         let is_gib_wall = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16
+        let broken_gib = w.lotag == WALL_GIB && (w.cstat & CSTAT_WALL_BLOCK_HITSCAN) == 0u16
 
         if w.next_sector < 0i16 || w.next_sector.to_u64() >= ns {
             return RaycastHit {
@@ -389,8 +380,8 @@ pub fn raycast_world(
         let nfz = plane_z_f64(world.geo, nsi, true, hx.to_f64(), hy.to_f64())
         let hzf = hz.to_f64()
 
-        // Hitscan blocks on CSTAT_WALL_BLOCK_HITSCAN (64), NOT visual mask bit CSTAT_WALL_1WAY (32).
-        let block_hit = (!is_use && ((w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16 || is_gib_wall || xw_vec))
+        // Hitscan blocks on CSTAT_WALL_BLOCK_HITSCAN (64), NOT visual mask bit CSTAT_WALL_1WAY (32) or broken kWallGib.
+        let block_hit = (!is_use && ((w.cstat & CSTAT_WALL_BLOCK_HITSCAN) != 0u16 || is_gib_wall || (xw_vec && !broken_gib)))
         let block_use = (is_use && (xw_push || (w.cstat & CSTAT_WALL_BLOCK) != 0u16))
         let block_face = hzf < ncz || hzf > nfz
         let nsec_wall_push = false
