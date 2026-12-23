@@ -223,6 +223,7 @@ pub fn SoundBank.read_sfx_pcm(b: SoundBank, sfx_id: i32) -> (SfxHeader, Vec<u8>)
 - `SoundBank.parse` validates the `RFF` container via `Rff.parse(data)`.
 - `read_sfx_header`: looks up `(sfx_id, "SFX")`, requires `len >= 20`, reads 5 LE `i32`s (`rel_vol`, `pitch`, `pitch_range`, `format`, `loop_start`), copies up to `min(first_nul, 8)` ASCII bytes from `buf[20..]` into `raw_name`.
 - `read_sfx_pcm`: calls `read_sfx_header`, returns `FormatError.NotFound` if `raw_name_len == 0`, looks up `(raw_name, "RAW")` case-insensitively (decrypting first 256 B via `Rff.read_by_name`), returns `(hdr, pcm)`. Zero allocations beyond the returned lump buffer.
+  - **`raw_name` → `str` lookup note:** `Rff.read_by_name(name: str, ext: str)` accepts `str`, not `[u8]`. Convert `raw_name[0..raw_name_len]` using `std.bytes.Bytes.new()` + `push_bytes` + `to_str_ascii()` (returning `FormatError.Corrupt` on non-ASCII bytes, matching `pkg/wasm/exports.blood:354-361`), avoiding any change to `pkg/formats/rff.blood`. (Alternatively, adding a byte-slice `Rff.read_by_name_bytes(name: [u8], ext: str)` avoids the temp `Bytes` allocation; if chosen, add `pkg/formats/rff.blood` to Wave 3a's file ownership list.)
 
 ---
 
@@ -234,9 +235,10 @@ Parsed directly from retail `BLOOD.RFF` → `E1M1.MAP` (`111,431` B, `ver=0x0700
 
 **CRITICAL EMPIRICAL FINDINGS:**
 - **ALL `46` enemies** have `health = 0`, `deaf = 0`, `guard = 0`, `ambush = 0`, `flag4 = 0`, `tx = 0`, `rx = 0`, `cmd = 0`, `respawn = 0` on disk. Runtime HP is always seeded from `dudeInfo[type - 200].startHealth << 4`.
-- **`lS`/`lB`/`lC`/`lSkill` spawn filtering is MANDATORY (`blood.cpp:698-700`):** Without it, **both** Coop and Single-Player cultists spawn stacked on top of each other (`spr=390` + `spr=544`, `spr=402` + `spr=546`), duplicating enemies and breaking key logic!
-  - Exclusion rule (skip spawn if true): `(l_skill & (1 << skill)) != 0 || (is_sp && l_s) || (is_bb && l_b) || (is_coop && l_c) || (is_teams && l_t)`.
-  - Default Phase 3 game mode: Single Player, skill `2` (Pink on the Inside, `1 << 2 = 4`). Note `spr=202` (`219` Bat) has `lSk=15` (`0b01111`), so it **only spawns on Extra Crispy (skill `4`)**!
+- **`lS`/`lB`/`lC`/`lSkill` spawn filtering is MANDATORY (`blood.cpp:695-705`):** It runs on **ALL sprites with `statnum < kMaxStatus && extra > 0`** (not just enemies!). Without it, **both** Coop and Single-Player cultists and weapons spawn stacked on top of each other (`spr=390` + `spr=544`, `spr=402` + `spr=546`, `spr=10` + `spr=389`), duplicating enemies and breaking key logic!
+  - Exclusion rule (skip/remove if true): `(l_skill & (1 << skill)) != 0 || (is_sp && l_s) || (is_bb && l_b) || (is_coop && l_c) || (is_teams && l_t)`.
+  - **CRITICAL 1:1 sprite-index invariant:** Always **preserve 1:1 `ActorStore` index == `.MAP` sprite index** by populating every map sprite first and then calling `actors.despawn(id)` on filtered sprites (mirroring `DeleteSprite(i)` at `blood.cpp:702`), **never** compacting/skipping during push! This keeps `rx_buckets`, `motion.base_sprite_*`, teleport marker `543`, exit switch `537`, and all existing `integration_tests.blood` indices valid.
+  - Default Phase 3 game mode: Single Player, **skill `2` (`Lightly Broiled`)** (`0`=Still Kicking, `1`=Pink on the Inside, `2`=Lightly Broiled, `3`=Well Done, `4`=Extra Crispy; `1 << 2 = 4`). Note `spr=202` (`219` Bat) has `lSk=15` (`0b01111`), so it **only spawns on Extra Crispy (skill `4`)**!
 
 | `lotag` | Count | NBlood Name | `spr` IDs & Key Details (`(x, y, z)`, `sec`, `ang`, `pic`, `rep`, `lSBC`, `lSk`, `key`/`drop`) |
 |---:|---:|---|---|
@@ -345,34 +347,44 @@ When `seq_frame.trigger` is true on a frame transition inside `step_seq_actors`,
 
 ### 4.3 Exact `AiState` FSMs (`aicult.cpp`, `aizomba.cpp`, `aibat.cpp`, `airat.cpp`, `ai.cpp`)
 
-Replace NBlood's `AISTATE*` function pointers with flat `enum AiState` stored per actor in `ActorStore` (`ai_state: Vec<AiState>`, `ai_timer: Vec<u16>`, `seq_cb: Vec<SeqCallback>`, `burn_time: Vec<u16>`, `burn_source: Vec<SpriteId>`):
+Replace NBlood's `AISTATE*` function pointers with flat `enum AiState` stored per actor in `ActorStore`, adding these new SoA fields alongside existing `target`/`target_z`/`goal_ang`:
+- `ai_state: Vec<AiState>`, `ai_timer: Vec<u16>`, `seq_cb: Vec<SeqCallback>`
+- `target_x: Vec<i32>`, `target_y: Vec<i32>` (for hearing/goto target positions; `target_z` already exists)
+- `medium: Vec<u8>`, `dodge_dir: Vec<i8>`, `dude_slope: Vec<i32>`, `init_type: Vec<i16>` (for burn/water checks, dodge steering, aim slope, and reset/respawn tracking)
+- `burn_time: Vec<u16>`, `burn_source: Vec<SpriteId>`
 
 - **Sight & Hearing (`aiThinkTarget`, `ai.cpp:1273-1310`):**
   - Check `Chance(alertChance)` (`32768 = 50%`), player alive & not invisible.
   - Horizontal distance `nDist = approxDist(dx, dy)`. Reject if `nDist > seeDist && nDist > hearDist`.
-  - Line of sight via `cansee` (reuses `raycast_world` wall/slope check without hitting sprites).
-  - If `nDist < seeDist && abs(deltaAngle) <= periphery` → lock target & activate.
-  - Else if `nDist < hearDist` (or alerted by player weapon fire via `aiAlertRadius`!) → set target `(x, y, z)` & activate.
-  - Respect `dudeDeaf` (ignore hearing), `dudeGuard` (stay put until hit/seen closely), `dudeAmbush` (wait in idle until close/hit).
+  - **`cansee` runs BEFORE both sight-cone and `hearDist` checks** (reuses `raycast_world` wall/slope check without hitting sprites).
+  - *NBlood quirk:* `aiThinkTarget` itself does **NOT** check `dudeDeaf`/`dudeGuard`/`dudeAmbush` (those flags are handled by callers/activation paths; `E1M1` has `0` dudes with any of those flags set anyway).
+  - If `nDist < seeDist && abs(deltaAngle) <= periphery` → lock `target = player` & activate.
+  - Else if `nDist < hearDist` (or alerted by player weapon fire via `aiAlertRadius`) → set `target_x/y/z` & activate.
 - **`202` Cultist Shotgun (`aicult.cpp:132-154, 395-440`):**
   - States: `CultistIdle` (`+0`) → `CultistChase` (`+9`) / `CultistDodge` (`+9`, `90` tics) / `CultistGoto` (`+9`, `600` tics) / `CultistSearch` (`+9`, `1800` tics) → `CultistSFire` (`+6`, `60` tics, `cb=CultistShot`) → `CultistRecoil` (`+5`).
   - Fire condition: `nDist < 0x3200` (`12,800`), `abs(deltaAngle) < 28`, clear `HitScan` (doesn't shoot allied `202`/`201`).
   - `CultistShot` callback: `8× kVectorShell` (`dmg=4<<4`), aim error `dx/dy += Random2((5 - skill) * 1000 - 500)`, `dz += Random2((5 - skill) * 500)`, plus per-pellet `Random3(1000), Random3(1000), Random3(500)`. SFX: `1001` or `1002` (50/50). Alert SFX: `1003..1007`. Death SFX: `1018` or `1019` (`1018 + Random(2)`).
 - **`203` Axe Zombie & `205` Buried Axe Zombie (`aizomba.cpp:57-101, 269-286`):**
-  - `205` starts in `ZombieEIdle` (`+12` `ZOMB1I2`), hears player within `hearDist = 5120`, plays SFX `1100` (`AZOMRISE`), transitions to `ZombieEUp` (`+9`, `180` tics) → `ZombieEUp2` (`+0`, sets `kind = 203` & `CSTAT_SPR_BLOCK`, `entryEZombie`) → `ZombieASearch` (`+8`).
+  - `205` starts in `ZombieEIdle` (`+12` `ZOMB1I2`), hears player within `hearDist = 5120`, plays SFX `1100` (`AZOMRISE`), transitions to `ZombieEUp` (`+9`, `180` tics) → `ZombieEUp2` (`+0`, `entryEZombie` sets `kind = 203` and **`flags |= 1` (`kPhysMove`)** — NOT `CSTAT_SPR_BLOCK`! Set `CSTAT_SPR_BLOCK` at spawn/emerge if missing for blocking semantics) → `ZombieASearch` (`+8`).
   - `203` states: `ZombieAIdle` (`+0`) → `ZombieAChase` (`+8`) / `ZombieAPonder` (`+0`) / `ZombieAGoto` (`+8`, `1800` tics) / `ZombieASearch` (`+8`, `1800` tics) → `ZombieAHack` (`+6`, `80` tics, `cb=ZombieHack`) → `ZombieARecoil` (`+5`) / `ZombieARecoil2` (`+1`, `360` tics → `ZombieAStand` `+11` SFX `1102`).
   - Attack condition: `nDist < 0x400` (`1,024`) and `abs(deltaAngle) < 85`.
   - `ZombieHack` callback: `kVectorAxe` (`vec[10]`, **`dmg=18<<4 = 288`**, `maxDist=1024`), SFX `1101` (`AZOMSWIP`). Alert/roam/pain/death SFX: `1103..1109`.
 - **`219` Bat (`aibat.cpp:54-100, 195-215, 318`):**
   - Flying enemy at player eye Z (`MoveFly`/`MoveSwoop` vertical steering). Attack at `nDist < 0x200` (`512`) and `abs(height2 - height) < 0x2000`.
-  - `BatBite` callback: `kVectorBatBite` (`vec[6]`, **`dmg=4<<4 = 64`**, `maxDist=921`). SFX: `2000..2005`.
+  - `BatBite` callback: `kVectorBatBite` (`vec[6]`, **`dmg=4<<4 = 64`**, `maxDist=921`). **Guard `target == SPRITE_NONE` (`-1`):** transition back to `BatSearch` per NBlood's workaround at `aibat.cpp:84-88`. SFX: `2000..2005`.
 - **`220` Rat (`airat.cpp:49-69, 126`):**
   - Floor-hugging fast scurry. Attack at `nDist < 0x399` (`921`) and `abs(deltaAngle) < 85`.
-  - `RatBite` callback: `kVectorRatBite` (`vec[16]`, **`dmg=4<<4 = 64`**, `maxDist=921`). SFX: `2100..2105`.
-- **Burning Transition (`actor.h:211-215`, `actor.cpp:2978-2988`):**
+  - `RatBite` callback: `kVectorRatBite` (`vec[16]`, **`dmg=4<<4 = 64`**, `maxDist=921`). Only fire when **`IsPlayerSprite(pTarget)`** (`airat.cpp:67-68`). SFX: `2100..2105`.
+- **Burning Transition (`actor.h:211-215`, `actor.cpp:2978-2988, 5758-5786`, `ai.cpp:960-969, 1051-1062`):**
   - Flare hit attaches stuck flare (`stat = STAT_FLARE (14)`, `picnum = 2123`, `burn_time = min(burn_time + nTime, 2400)` for dudes / `1200` for things).
-  - Each `30 Hz` tick while `burn_time > 0`: decrement `burn_time -= 4`, apply periodic `kDamageBurn` tick.
-  - When `202` dies from `kDamageBurn` on dry land (`medium == 0`): mutate `kind = 240` (`kDudeBurningCultist`), reset HP to `30 << 4`, switch to `seqStartID = 4096` running/flailing state until burning death (`SFX 351` / `718` / `1018..1019`). Same for `203`/`205` → `241` (`kDudeBurningZombieAxe`, HP `12 << 4`).
+  - **Exact `burnTick` rule (`actor.cpp:5758-5786`):**
+    - For **non-burning** dudes with `burn_time > 0`: decrement `burn_time = max(burn_time - 4, 0)` and apply `kDamageBurn, 8` per tick.
+    - For **already-burning** dude types (`240`, `241`, etc.): do **NOT** decrement `burn_time`; apply `kDamageBurn, 8` per tick until death!
+  - **Non-lethal burning mutation (`aiDamageSprite`, `ai.cpp:960-969, 1051-1062`):**
+    - When `nDmgType == kDamageBurn && raw_health <= dudeInfo.fleeHealth` (NOTE: NBlood compares **raw `pXSprite->health`** directly against **`fleeHealth` (`10`) — NOT `fleeHealth << 4`!** Meanwhile **`actHealDude` DOES shift `<< 4`**!):
+      - `202` → `240` (`kDudeBurningCultist`, `actHealDude(30, 30)` → `480` raw HP, `SFX 361` + `1031..1032`)
+      - `203`/`205` → `241` (`kDudeBurningZombieAxe`, `actHealDude(12, 12)` → `192` raw HP, `SFX 361` + `1106`)
+  - **Lethal burn death (`actKillDude`, `actor.cpp:2978-2988`):** Only mutates `202` (plus `201`/`247`/`248`) → `240` when `damageType == kDamageBurn && medium == 0` (`kMediumNormal`). It does **NOT** mutate `203`/`205` → `241` (that happens exclusively in `aiDamageSprite` above!).
 - **Death & Key Drops (`actor.cpp:3052-3071`):**
   - If `xsp.key > 0`: spawn item `100 + xsp.key - 1` at enemy position (**`spr=544` drops Skull Key `100`; `spr=546` drops Dagger Key `103`!**).
   - If `xsp.drop_msg > 0`: spawn item `xsp.drop_msg` (`spr=401, 200, 226` drop Life Essence `109`).
@@ -417,6 +429,11 @@ if pool > 0i32 {
 ```
 At `pool = 0`: `0%` absorbed. At `pool = 1600` (`100` armor): `~56%` absorbed. At `pool = 3200` (`200` armor): **`87.5%` absorbed**.
 
+**Existing Phase 2 Bugs in `pkg/sim` That Wave 3b MUST Fix:**
+- **`DMG_*` constants (`pkg/sim/types.blood:127-130`) are misaligned with NBlood `DAMAGE_TYPE`:** Currently `DMG_PIERCE = 4` (collides with `kDamageDrown = 4`!) and `DMG_FLAME = 5` (collides with `kDamageSpirit = 5`, which would wrongly drain **Spirit** armor `armor[2]` instead of **Fire** armor `armor[1]`!). Replace with exact NBlood enum: `DMG_FALL = 0`, `DMG_BURN = 1`, `DMG_BULLET = 2`, `DMG_EXPLODE = 3`, `DMG_DROWN = 4`, `DMG_SPIRIT = 5`, `DMG_TESLA = 6`. Audit all callers (`pkg/sim/weapons.blood:95, 132, 208, 597`, `pkg/sim/motion.blood:739, 745, 757, 762, 975`).
+- **`ITEM_*` constants (`pkg/sim/types.blood:116-118`) are swapped:** Currently `ITEM_LIFE_ESSENCE = 107` and `ITEM_FIRST_AID = 109`! Fix to `ITEM_DOCTOR_BAG = 107`, `ITEM_MED_POUCH = 108`, `ITEM_LIFE_ESSENCE = 109`, `ITEM_LIFE_SEED = 110`.
+- **Outdated pickup amounts/caps (`pkg/sim/triggers.blood:900-967`):** Current code grants `+4` shells for Shotgun `41` (should be `+8`) and Box `68` (should be `+15`; add `67` Few = `+4`), `+8` flares for Flare Gun `43` (should be `+9`), `+320` / cap `3200` for `107`, `+320` / cap `1600` for `108`, `+800` / cap `1600` for `109`. Move and correct all pickup logic into `pkg/sim/items.blood`.
+
 ### 5.2 Complete `E1M1` Pickup Table (`actor.cpp:1147-1430`, `player.cpp:71-111, 160-173, 1242-1435`)
 
 | `lotag` | Item | Effect / Amount / Cap | SFX | Notes |
@@ -443,11 +460,11 @@ At `pool = 0`: `0%` absorbed. At `pool = 1600` (`100` armor): `~56%` absorbed. A
 3. Emit `WorldCmd.PlaySfx` with exact pickup SFX ID (`776..782`).
 4. Despawn actor (`actCheckRespawn` is MP-only — in SP always despawn).
 
-### 5.3 Explosions (`explodeInfo[0..7]`, `actExplodeSprite`, `actRadiusDamage`)
+### 5.3 Explosions (`explodeInfo[0..7]`, `actExplodeSprite`, `ConcussSprite`, `actRadiusDamage`)
 
-Verified from `NBlood/source/blood/src/actor.cpp:2268-2355, 2716-2758, 5100-5248`:
+Verified from `NBlood/source/blood/src/actor.cpp:2268-2355, 2635-2677, 2716-2785, 5100-5256, 5529-5645`:
 
-| Idx | Name / Usage | `repeat` | `dmg` | `dmgRng` | `radius` | `dmgType`/param (`at10`*) | `burn` | `ticks` | `quake` | `flash` |
+| Idx | Name / Usage | `repeat` | `dmg` | `dmgRng` | `radius` | `at10` (`force`/dmg) | `burn` | `ticks` | `quake` | `flash` |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `0` | `kExplosionSmall` (TNT stick) | `40` | `10` | `10` | `75` | `450` | `0` | `60` | `80` | `40` |
 | `1` | `kExplosionStandard` (TNT bundle / **`459` Exploder**) | `80` | `20` | `10` | `150` | `900` | `0` | `60` | `160` | `60` |
@@ -458,16 +475,26 @@ Verified from `NBlood/source/blood/src/actor.cpp:2268-2355, 2716-2758, 5100-5248
 | `6` | `kExplosionFireball` | `40` | `20` | `10` | `120` | `0` | `10` | `30` | `60` | `40` |
 | `7` | `kExplosionNapalm` | `80` | `20` | `10` | `150` | `800` | `5` | `60` | `160` | `60` |
 
-*(\*In NBlood `explodeInfo`, `radius` is shifted left `4` (`nDist <<= 4`, e.g., `225 << 4 = 3,600` Build XY units for barrel!). Field `at10` is `force`/`wind` scalar in `actRadiusDamage`, while `kDamageExplode (3)` is the damage type.)*
+**Two Distinct Damage Mechanisms (do NOT conflate!):**
+1. **`actExplodeSprite` → `kStatExplosion` → `ConcussSprite` (`actor.cpp:5100-5256, 5529-5645, 2635-2677`):**
+   - `actExplodeSprite` moves the sprite into `stat = kStatExplosion (2)`, setting `data1 = ticks`, `data2 = quakeEffect`, `data3 = flashEffect`, `target = 0`.
+   - Each tick while `data1 > 0`, `kStatExplosion` checks sectors/walls within `radius` (NOTE: `CheckProximity` uses `radius << 4`, e.g., barrel `225 << 4 = 3,600` Build XY units!), triggers affected `XWall`s with `kCmdWallImpact`, and loops over `kStatDude` and `kStatThing` sprites in range:
+     - **`explodeInfo[].dmg` (one-shot `kDamageFall`):** Dealt **only ONCE per explosion** (`if (pExplodeInfo->dmg && pXSprite->target == 0)` → set `target = 1`) as `kDamageFall`, `(dmg + Random(dmgRng)) << 4`, **ONLY to the first `kStatDude` in range** (never `kStatThing`).
+     - **`ConcussSprite` (inverse-square `kDamageExplode` + knockback):** Uses `at10` (`450`, `900`, `1350`, etc.) as both damage and knockback scalar:
+       ```text
+       dx = target.x - exp.x;  dy = target.y - exp.y;  dz = (target.z - exp.z) >> 4
+       dist2 = 0x40000 + dx*dx + dy*dy + dz*dz
+       concuss_dmg = scale(0x40000, at10, dist2)
+       ```
+       Applies velocity impulse scaled by `size / mass` (if `kPhysMove`), then calls `actDamageSprite(..., kDamageExplode, concuss_dmg)`.
+     - **Shake/flash:** Adds `divscale16(data2, (dx>>4)^2 + (dy>>4)^2 + (dz>>8)^2 + 0x40000)` to player `flickerEffect` (`actor.cpp:5630-5641`).
+2. **`actRadiusDamage` (`actor.cpp:2716-2785`):** Separate **linear** falloff helper (`baseDmg + ((nDist - dist) * distDmg) / nDist`, shifted `<< 4`) used by special weapons/effects (NOT by `actExplodeSprite`!).
 
-- **`actRadiusDamage` falloff:**
-  - `dist = sqrt(dx*dx + dy*dy + (dz>>4)*(dz>>4))`
-  - If `dist <= (radius << 4)`: `dmg = dist == 0 ? base + distDmg : base + ((nDist - dist) * distDmg) / nDist`, applied as `dmg << 4` raw `kDamageExplode`.
 - **Chain reactions & `E1M1` props:**
-  - `400` TNT Barrel (`thingInfo[0]`, `startHealth = 25` → `400` raw HP): explodes with `explodeInfo[2]`, spawns `SEQ 4` (`EXPLC2`), plays `SFX 305` (`EXPLODCL`). Destroys nearby barrels (short `burn`/delay), `408` WallCracks, `416` GibObjs, `417` ExplodeObjs, and damages dudes/player.
+  - `400` TNT Barrel (`thingInfo[0]`, `startHealth = 25` → `400` raw HP): explodes with `explodeInfo[2]`, spawns `SEQ 4` (`EXPLC2`), plays `SFX 305` (`EXPLODCL`). Destroys nearby barrels, `408` WallCracks, `416` GibObjs, `417` ExplodeObjs, and damages dudes/player.
   - `459` Exploder (`statnum = 11`): on `kCmdOn` trigger (from `408` WallCracks `rx=108/111` or `spr=500` `rx=134`), spawns `explodeInfo[1]`, `SEQ 4`, `SFX 304` (`EXPLODCM`).
-  - `408` WallCrack: breaks on `kDamageExplode` / flare hit, fires `tx_id` (`108, 109, 110, 111`) with `kCmdOn`, opening secret sectors & firing `459` Exploders.
-  - `416` GibObj / `417` ExplodeObj: when `hp <= 0`, fire `tx_id` (`kCmdOff`), play break SFX (`300`/`301`/`312`/`313`/`315`), despawn.
+  - `408` WallCrack: on break (`hp <= 0`), `actor.cpp:3512` calls `trTriggerSprite(..., kCmdOff, nSource)` (overridden by `xsp.command` when non-zero; all 4 `E1M1` WallCracks set **`cmd = 1` (`kCmdOn`)**!), firing `tx_id` (`108, 109, 110, 111`) and moving to `kStatFree` (`triggers.cpp:385-388`).
+  - `416` GibObj / `417` ExplodeObj: when `hp <= 0`, fire `tx_id` (`kCmdOff`, overridden by `xsp.command`), play break SFX (`300`/`301`/`312`/`313`/`315`), despawn.
 
 ### 5.4 Screen Flashes ABI Decision: Extend `HudSnapshot` `64` B → `80` B
 
@@ -498,12 +525,11 @@ All `28` Phase 0–2 exports remain intact (`b2_sim_tick` now writes `80` B `Hud
 |---|---|---|
 | `b2_load_sounds_rff` | `(h: u64, data: [u8]) -> i32` | Parses `SOUNDS.RFF` into `Session.sounds: Option<formats.SoundBank>`. **Does NOT clear `s.world` or `s.scene`** (sound bank is fully independent of map/geometry/sim!). Returns lump count `>= 0` (`1,747` on retail), `B2_ERR_PARSE (-2)`, or `B2_ERR_BAD_HANDLE (-1)`. |
 | `b2_sfx_pcm_len` | `(h: u64, sfx_id: i32) -> i32` | Resolves `sfx_id → rawName → RAW` lump byte length. Returns `>= 0`, `B2_ERR_NO_RFF (-4)` if `s.sounds` is `.None`, `B2_ERR_NOT_FOUND (-5)` for missing/dangling `sfx_id`, or `B2_ERR_BAD_HANDLE (-1)`. |
-| `b2_sfx_pcm` | `(h: u64, sfx_id: i32, mut out_meta: [i32], mut out_pcm: [u8]) -> i32` | Writes **`[sample_rate, rel_vol, pitch_q16, loop_start]`** (`4 × i32`) into `out_meta` (`len >= 4`) and raw unsigned 8-bit PCM into `out_pcm` (`len >= pcm_len`). Returns PCM bytes copied `>= 0`, `B2_ERR_BUFFER_TOO_SMALL (-8)`, `B2_ERR_NO_RFF (-4)`, `B2_ERR_NOT_FOUND (-5)`, or `B2_ERR_BAD_HANDLE (-1)`. |
+| `b2_sfx_pcm` | `(h: u64, sfx_id: i32, mut out_meta: [i32], mut out_pcm: [u8]) -> i32` | Writes **`[sample_rate, rel_vol, pitch_q16, loop_start, pitch_range]`** (`5 × i32`, requires **`out_meta.len() >= 5`**!) and raw unsigned 8-bit PCM into `out_pcm` (`len >= pcm_len`). Returns PCM bytes copied `>= 0`, `B2_ERR_BUFFER_TOO_SMALL (-8)`, `B2_ERR_NO_RFF (-4)`, `B2_ERR_NOT_FOUND (-5)`, or `B2_ERR_BAD_HANDLE (-1)`. |
 
-**Note on `pitch_range`:** Optionally pass `pitch_range` via `out_meta[4]` if `out_meta.len() >= 5` (backward compatible with `4 × i32`!).
 **`std.hot` lease safety:** All exports taking slices use `try_box_lease<Session>` + unconditional `rc` + `box_restore<Session>` with no `?`, no early return, and no traps.
 **Memory & WASM size budget:**
-- `SOUNDS.RFF` (`27.23 MiB`) lives inside WASM linear memory **only while loaded** (`Session.sounds`). Peak linear memory during sequential loading: `~9.2 MiB` `BLOOD.RFF` + `~25 MiB` `TileSet` + `~27.2 MiB` `SOUNDS.RFF` + `~1 MiB` `World`/`Scene` ≈ **`~65–85 MiB`** (well within browser WASM 2–4 GiB limits).
+- During `b2_load_sounds_rff`, `withTempBytes` (`27.23 MiB`) and `Rff.parse`'s `owned` copy (`27.23 MiB`) coexist simultaneously alongside `BLOOD.RFF` (`~9.2 MiB`), `TileSet` (`~25 MiB`), and `World`/`Scene` (`~1 MiB`). Peak WASM linear memory is therefore **`~90–100 MiB`** (and note WASM linear memory **never shrinks** once grown — still comfortably inside browser limits; freeing the temp JS slice via `blood_free` immediately lets Blood reuse that space for later allocations).
 - On `b2_load_rff`, `b2_load_art`, or `b2_load_map`, keep `s.sounds` intact so the user never has to re-drop `SOUNDS.RFF` when switching maps!
 - **`web/blood2.wasm` gzipped ceiling:** **`< 250 KB`** (baseline `111.6 KB`; Phase 3 `sound.blood` + `SEQ` runtime + AI + explosions add an estimated `~35–60 KB` gzipped → **`~150–175 KB`** projected).
 
@@ -513,9 +539,12 @@ All `28` Phase 0–2 exports remain intact (`b2_sim_tick` now writes `80` B `Hud
 - **Asset ingestion & persistence:** Accept `SOUNDS.RFF` and optional `blood02.ogg..blood09.ogg` via existing file input & drag-and-drop; persist in IndexedDB (`web/idb.js`) and auto-load on refresh. Graceful **silent fallback** if `SOUNDS.RFF` is not loaded.
 - **Lazy PCM cache:** `Map<sfxId, { buffer: AudioBuffer, relVol: number, pitchQ16: number, pitchRange: number, loopStart: number, sampleRate: number } | null>`. On first play of `sfxId`, call `wasm.sfxPcm(sfxId)`, convert `(u8 - 128) / 128.0` into a mono `AudioBuffer(1, len, sampleRate)`, cache `null` for dangling/missing IDs (`14` retail bugs) so they are never queried twice.
 - **Volume normalization:** Because retail `SFX.relVol` spans **`10..350`** (NOT `0..255`), compute `gain = Math.min(1.5, (evt.vol / 255) * (meta.relVol / 100)) * masterSfxGain`.
-- **3D spatialization (`AudioEvent.flags & 1`):** Create `PannerNode` with `panningModel = "HRTF"`, `distanceModel = "inverse"`, `refDistance = 4.0`, `maxDistance = 128.0`, `rolloffFactor = 1.0`. Sync `AudioContext.listener` `positionX/Y/Z`, `forwardX/Y/Z`, and `upX/Y/Z` every frame from `hud.eyePos`, `viewYaw = hud.yawRad + Math.PI / 2`, and `hud.pitchRad`.
-- **Voice/channel management:** Track `Map<chanId, { src, gain, panner }>` when `chanId >= 0`. If `stop_existing` (`flags & 4`) or an active voice occupies `chanId`, stop & disconnect it before starting the new source. Cap concurrent voices (`32`, matching NBlood `kChannelMax = 32`).
-- **Looping & pitch:** If `flags & 2` or `loopStart >= 0`: set `src.loop = true`, `src.loopStart = Math.max(0, loopStart) / sampleRate`, `src.loopEnd = buffer.duration`. Set `src.playbackRate.value = pitchQ16 > 0 ? pitchQ16 / 65536 : meta.pitchQ16 / 65536` (with optional `±meta.pitchRange / 65536` jitter if `pitchRange > 0`).
+- **3D spatialization (`AudioEvent.flags & 1`):** Create `PannerNode` with `panningModel = "HRTF"`, `distanceModel = "inverse"`, `refDistance = 4.0`, `maxDistance = 128.0`, `rolloffFactor = 1.0`. Sync `AudioContext.listener` every frame from `hud.eyePos`, `vy = hud.yawRad + Math.PI * 0.5`, and `p = hud.pitchRad`, using the exact right-handed basis matching `build_to_gl` and `mat4LookDir` (`web/gl_renderer.js:41-55`):
+  - `forward = [Math.sin(vy) * Math.cos(p), Math.sin(p), -Math.cos(vy) * Math.cos(p)]`
+  - `up      = [-Math.sin(vy) * Math.sin(p), Math.cos(p), Math.cos(vy) * Math.sin(p)]`
+- **`AudioEvent.flags` wire bits (distinct from NBlood `sfxPlay3DSound` `nFlags` bits `2`/`4`!):** Define in `pkg/sim/constants.blood`: `AUDIO_FLAG_3D = 1u8`, `AUDIO_FLAG_LOOP = 2u8`, `AUDIO_FLAG_STOP_EXISTING = 4u8`. Do **not** pass raw NBlood `nFlags` directly onto the wire (in NBlood `sfx.cpp:179-185`, bits `2` and `4` suppress overlapping sounds rather than controlling loop/replace!).
+- **Voice/channel management:** Track `Map<chanId, { src, gain, panner }>` when `chanId >= 0`. If `AUDIO_FLAG_STOP_EXISTING` (`flags & 4`) or an active voice occupies `chanId`, stop & disconnect it before starting the new source. Cap concurrent voices (`32`, matching NBlood `kChannelMax = 32`).
+- **Looping & pitch:** Match `sfx.cpp:179`: when **`chanId < 0`**, force one-shot (`loopStart = -1`, ignore `AUDIO_FLAG_LOOP`) so unkeyed sounds can never loop forever! When `chanId >= 0` and (`(flags & 2) !== 0 || meta.loopStart >= 0`), set `src.loop = true`, `src.loopStart = Math.max(0, meta.loopStart) / meta.sampleRate`, `src.loopEnd = buffer.duration`. Set `src.playbackRate.value = pitchQ16 > 0 ? pitchQ16 / 65536 : meta.pitchQ16 / 65536` (with optional `±meta.pitchRange / 65536` jitter if `meta.pitchRange > 0`).
 - **Optional `.ogg` music:** `HTMLAudioElement` looping `blood02.ogg` (or selected track) with separate Music volume slider & mute toggle.
 
 ### 6.3 Classic Blood HUD (`web/hud.js`) & Verified Retail Tile IDs
@@ -538,7 +567,8 @@ Empirically verified from `NBlood/source/blood/src/view.cpp:1892-1975` and retai
 | Mini-bar background | `2201` | **`68×26`**, `(0, 0)` | `(34, 187)` (optional compact mode) |
 
 **Rendering Architecture Decision — WebGL2 2D Quads reusing `u_atlas`/`u_tile_meta`/`u_plu`/`u_pal`:**
-- Extend `web/gl_qav.js` (or add `web/hud.js` building an array of `QavQuad`-compatible records and passing them to a shared `drawUiQuads()` helper inside the `640×480` offscreen FBO right after `qav_prog`).
+- **Capacity & UV-crop requirement:** Existing `web/gl_qav.js` hard-caps `MAX_QAV_QUADS = 8` and emits full `[0, 1]` UVs only — insufficient for the classic Blood status bar (`~60+` quads: background, 3 HP digits, 3 ammo digits, 9×3 ammo matrix, 3×3 armor digits, 3 gauges, 6 keys, 2 run LEDs, pack digits) and cropped `TileHGauge` (`2207..2209`, `2260`).
+- **Fix in Wave 3c:** Either add a separate `createGlUi(gl, atlas)` helper or generalize `gl_qav.js` with **`MAX_UI_QUADS = 96`** (separate dynamic VBO/draw call or expanded buffer) and optional **`u0, v0, u1, v1` / `cropRatioX`** per quad so `TileHGauge` renders cleanly as a cropped horizontal slice inside the `640×480` offscreen FBO right after `qav_prog`.
 - **Why this beats an offscreen 2D canvas:** Zero duplicate tile extraction/PNG decoding, crisp exact indexed-palette shading & nearest-neighbor scaling inside the `640×480` FBO, handles screen palette/tint uniformly, supports arbitrary FPS with zero CPU pixel copies.
 - Keep lightweight DOM text strictly for transient messages (`Locked`, `Picked up ...`, `Level complete`, `Dead`) and the optional debug/FPS bar.
 
@@ -556,14 +586,20 @@ Empirically verified from `NBlood/source/blood/src/view.cpp:1892-1975` and retai
 
 **Implementation (`web/gl_shaders.js` + `web/gl_renderer.js`):**
 - Bind `u_cur_pal = hud.palId` (`0..4`).
-- Add a single fullscreen additive/offset tint uniform **`uniform vec3 u_screen_tint;`** applied on the final FBO present/blit pass (or in a lightweight fullscreen tint quad after world + QAV + HUD so the classic status bar flashes subtly too, or before HUD if cleaner):
+- **Dual-sign tint math (`NBlood/source/blood/src/view.cpp:3365-3385`):**
   ```js
-  let r = pickup + Math.min(pain, 85) * 2 - blind;
-  let g = pickup - Math.min(pain, 85) * 3 - blind;
-  let b = -pickup - Math.min(pain, 85) * 3 - blind;
-  u_screen_tint = [clamp(r, -255, 255) / 255, clamp(g, -255, 255) / 255, clamp(b, -255, 255) / 255];
+  // chokeEffect (drowning tint: R -= choke>>6, G -= choke>>5, B -= choke>>6) is 0 until drowning is implemented
+  let r = pickup + Math.min(pain, 85) * 2 - blind - (choke >> 6);
+  let g = pickup - Math.min(pain, 85) * 3 - blind - (choke >> 5);
+  let b = -pickup - Math.min(pain, 85) * 3 - blind - (choke >> 6);
+  const addRgb = [Math.max(0, r) / 255, Math.max(0, g) / 255, Math.max(0, b) / 255];
+  const subRgb = [Math.max(0, -r) / 255, Math.max(0, -g) / 255, Math.max(0, -b) / 255];
   ```
-- Matches `NBlood/source/blood/src/view.cpp:3365-3385` identically!
+- **Renderbuffer constraint (`web/gl_renderer.js:194-204, 489`):** Because `fboColor` is currently a `WebGLRenderbuffer` presented via `gl.blitFramebuffer`, it **cannot be sampled by a post-process shader**, and WebGL2 cannot apply positive + negative RGB deltas in a single blend draw. Use **two fullscreen tint blend passes** over the FBO right before `blitFramebuffer` (keeping `Renderbuffer` intact with zero extra texture bandwidth):
+  1. If any `addRgb > 0`: `gl.blendEquation(gl.FUNC_ADD)`, `gl.blendFunc(gl.ONE, gl.ONE)`, draw fullscreen quad outputting `vec4(addRgb, 1.0)`.
+  2. If any `subRgb > 0`: `gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT)`, `gl.blendFunc(gl.ONE, gl.ONE)`, draw fullscreen quad outputting `vec4(subRgb, 1.0)`.
+  3. Restore `gl.blendEquation(gl.FUNC_ADD)` and disable `gl.BLEND`.
+  *(Alternative: convert `fboColor` to an `RGBA8` `TEXTURE_2D` and apply `clamp(src + tint, 0.0, 1.0)` in a single fullscreen present shader replacing `blitFramebuffer` — equally valid; pick one cleanly in Wave 3c.)*
 
 ---
 
@@ -573,7 +609,7 @@ Six existing code files are at or near the 1,000-line hard cap and **must** be s
 
 | Current File (LOC) | Phase 3 Split Modules | Target LOC Each |
 |---|---|---:|
-| `pkg/sim/types.blood` (`896`) | `constants.blood` (stat/cmd/item/sfx/qav/dude IDs) + `wire.blood` (`QavQuad`, `AudioEvent`, `HudSnapshot` `80` B, LE writers) + `types.blood` (`ActorStore`, `World`, `PlayerState`, `Rng`, `SimAssets`) | `~260` + `~180` + `~520` |
+| `pkg/sim/types.blood` (`896`) | `constants.blood` (stat/cmd/item/sfx/qav/dude IDs — **fix swapped `ITEM_*` & misaligned `DMG_*`!**) + `wire.blood` (`QavQuad`, `AudioEvent`, `HudSnapshot` `80` B, LE writers) + `types.blood` (`ActorStore` + AI/burn fields, `World`, `PlayerState`, `Rng`, `SimAssets`) | `~260` + `~180` + `~540` |
 | `pkg/sim/collision.blood` (`947`) | `math.blood` (trig/fixed-point/`approx_dist`/`mulscale`) + `collision.blood` (`inside`, `update_sector`, `get_z_range`, `clip_move`) + `player.blood` (`step_player`, `POSTURE`, `armor`, flashes, `check_link`) | `~180` + `~480` + `~420` |
 | `pkg/sim/motion.blood` (`988`) | `motion.blood` (`trInit`, `DragPoint`, `600/602/614/616/617/604`) + `motion_ops.blood` (`TranslateSector`, `RotatePoint`, `ZTranslateSector`, crush/bounce) | `~540` + `~480` |
 | `pkg/sim/triggers.blood` (`967`) | `triggers.blood` (`eventq`, `rx` buckets, `Set*State`, `ev_post`/`ev_kill`) + `trigger_ops.blood` (switches `20/21/22`, `kWallGib`, locked/key checks, `handle_fire_event`) | `~500` + `~520` |
@@ -596,7 +632,7 @@ Every `.blood` and `.js` file in the repo will remain comfortably **`<= 650` lin
 |---|---|---|---|---|
 | **Wave 3a** | `feat/formats-sounds` | **Yes** (with 3b) | `pkg/formats/sound.blood`, `pkg/formats/sound_tests.blood` | `SoundBank`, `SfxHeader`, `snd_get_rate`, 8-byte/NUL `rawName` cap, graceful `NotFound` for `14` dangling refs, unit + real `SOUNDS.RFF` tests. |
 | **Wave 3b** | `feat/sim-ai` | **Yes** (with 3a) | `pkg/sim/{constants,wire,types,math,collision,player,motion,motion_ops,triggers,trigger_ops,seq_runtime,ai,ai_dudes,explosions,items,weapons,world}.blood`, `pkg/sim/*_tests.blood` | Proactive splits (§7), `SimAssets` `131` `SEQ` loader, `AiState` FSMs (`202/203/205/219/220/240/241`), `lS`/`lB`/`lC`/`lSkill` spawn filter, key drops (`544`/`546`), 3-pool `armorData[5]`, full `E1M1` pickups, `explodeInfo` chains, `HudSnapshot` `80` B flashes/pal. |
-| **Wave 3c** | `feat/phase3-play` | **No** (after 3a+3b) | `pkg/wasm/{exports,sound_exports,sim_exports}.blood`, `pkg/wasm/exports_tests.blood`, `web/{asset_loader,audio,hud,gl_qav,gl_renderer,gl_shaders,wasm_buffers,wasm_client,play_loop,host,index.html}`, `web/e2e_wasm_test.mjs` | `3` new `b2_*` exports (`31` total), `80` B `HudSnapshot`, 3 Wave 2c R2 hardening fixes (§1.1), `web/audio.js`, `web/hud.js`, screen tint pass, JS splits (§7). |
+| **Wave 3c** | `feat/phase3-play` | **No** (after 3a+3b) | `pkg/wasm/{exports,sound_exports,sim_exports}.blood`, `pkg/wasm/exports_tests.blood`, `web/{asset_loader,audio,hud,gl_qav,gl_renderer,gl_shaders,wasm_buffers,wasm_client,play_loop,host,index.html}`, `web/e2e_wasm_test.mjs` | `3` new `b2_*` exports (`31` total), `80` B `HudSnapshot`, 3 Wave 2c R2 hardening fixes (§1.1), `web/audio.js`, `web/hud.js` (with `MAX_UI_QUADS = 96` + UV crop), dual-sign screen tint pass, JS splits (§7). *(`web/idb.js` already stores arbitrary `{ name, ... }` records with `keyPath: "name"` and needs NO changes!)* |
 
 ### 8.2 Verification Gates
 
@@ -606,7 +642,7 @@ Every `.blood` and `.js` file in the repo will remain comfortably **`<= 650` lin
 - **Wave 3b (`blood check`, `blood lint`, `blood test pkg/sim`):**
   - `std.mem.size_of` asserts: `QavQuad == 32`, `AudioEvent == 28`, **`HudSnapshot == 80`**.
   - `SimAssets.from_rff` loads all `131` retail `SEQ` lumps cleanly.
-  - Spawn filter test on real `E1M1`: SP skill `2` spawns `544` (NOT `390`), `546` (NOT `402`), `389` (NOT `10`), excludes `202` bat (`lSk=15`).
+  - Spawn filter test on real `E1M1`: SP skill `2` (`Lightly Broiled`) **preserves 1:1 `ActorStore` indices** (despawns in-place), spawns `544` (NOT `390`), `546` (NOT `402`), `389` (NOT `10`), excludes `202` bat (`lSk=15`), and keeps `spr=537` / `spr=543` at their authored indices.
   - AI tests: `202` sight/hear aggro + shotgun fire + `key=1` drop (`544` → Skull Key `100`!), `205` buried emerge → `203` chase/axe hack, `219` bat fly/bite, `220` rat scurry/bite, burning flare transition (`202 → 240`, `203 → 241`).
   - Armor absorption tests: `Body`/`Fire`/`Spirit`/`Basic`/`Super` caps & exact `scale(pool, 0, 3200, dmg/4, 7*dmg/8)` formula.
   - Explosion chain test: shoot `400` TNT Barrel (`spr=81`) → `explodeInfo[2]` damages nearby actors & triggers `408` WallCrack (`spr=79`) → opens secret `sec=25` + fires `459` Exploders (`spr=82..86`).
@@ -632,9 +668,9 @@ Every `.blood` and `.js` file in the repo will remain comfortably **`<= 650` lin
 | `lS`/`lB`/`lC`/`lSkill` overlap | Without SP filtering, `390`+`544`, `402`+`546`, and `10`+`389` spawn on exact same coordinates | Implement `blood.cpp:698-700` filter during `World.from_map`; SP mode authenticates key drops from `544`/`546` |
 | `14` dangling `SFX → RAW` refs | Retail `SOUNDS.RFF` ships `14` broken SFX (incl. 9-char `PODSQUIS`) | Cap `rawName` at `min(first_nul, 8)`, return `FormatError.NotFound` / `B2_ERR_NOT_FOUND`, cache `null` in `web/audio.js` |
 | `SFX.relVol` exceeds `255` | Retail values span **`10..350`** | Normalize via `relVol / 100` clamped gain in `web/audio.js` |
-| `PAL[4]` `INVULN1` identical to `PAL[0]` | `0` byte diffs across all `256` entries in retail `BLOOD.RFF` | Implement exact `PAL` selection + `u_screen_tint` shader matching `view.cpp:3331-3385` |
+| `PAL[4]` `INVULN1` identical to `PAL[0]` | `0` byte diffs across all `256` entries in retail `BLOOD.RFF` | Implement exact `PAL` selection + dual-sign tint blend passes (or RGBA8 texture present shader) matching `view.cpp:3331-3385` |
 | `459` Exploder uses `statnum == 11` | `kStatTraps = 11`, NOT `kStatThing = 4` | Never gate trigger/explosion lookup solely on `statnum == 4` |
-| `SOUNDS.RFF` memory (~27.2 MiB) | Parsed in WASM linear memory | Load independently (no `s.world`/`s.scene` reset), decode `RAW → AudioBuffer` lazily on first play |
+| `SOUNDS.RFF` memory (~27.2 MiB) | `withTempBytes` + `Rff.parse` `owned` copy coexist during load (**~90–100 MiB** peak; WASM linear memory never shrinks) | Load independently (no `s.world`/`s.scene` reset), `blood_free` temp immediately, decode `RAW → AudioBuffer` lazily on first play |
 | Near-1,000-line code files | `motion` (988), `triggers` (967), `collision` (947), `host.js` (908), `types` (896), `wasm_client.js` (792) | Execute §7 split plan before adding Phase 3 logic |
 | `blood 0.0.19` constraints | `BUG-001` (`SystemFs`), `BUG-002` (shift adopts RHS type), `BUG-003` (`slice_mut`), single-writer `.blood/` lock | Follow documented workarounds; run `blood` commands sequentially per worktree |
 
