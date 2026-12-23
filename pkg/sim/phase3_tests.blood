@@ -599,3 +599,91 @@ test "real E1M1 ground enemies, death SEQ frames, and dropped key stay grounded"
         assert saw_skull
     }
 }
+
+test "cultist attack timing respects 60-tic stateTicks, no fire-state turn, and ally dodge" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let secs: Vec<formats.Sector> = Vec.new()
+        secs.push(make_empty_sector(0i16, 4i16, -32768i32, 0i32))
+        let walls: Vec<formats.Wall> = Vec.new()
+        walls.push(make_empty_wall(0i32, 0i32, 1i16, -1i16, -1i16, 0u16))
+        walls.push(make_empty_wall(8192i32, 0i32, 2i16, -1i16, -1i16, 0u16))
+        walls.push(make_empty_wall(8192i32, 4096i32, 3i16, -1i16, -1i16, 0u16))
+        walls.push(make_empty_wall(0i32, 4096i32, 0i16, -1i16, -1i16, 0u16))
+        let xs: Vec<formats.XSector> = Vec.new()
+        xs.push(formats.empty_xsector())
+        let xw: Vec<formats.XWall> = Vec.new()
+        xw.push(formats.empty_xwall())
+        let xsp: Vec<formats.XSprite> = Vec.new()
+        xsp.push(formats.empty_xsprite())
+        let w = World.from_map(make_test_map(move secs, move walls, Vec.new(), move xs, move xw, move xsp))
+
+        w.player.x = 512i32
+        w.player.y = 2048i32
+        w.actors.pos_x[w.player.sprite_id.index.to_u64()] = 512i32
+        w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 2048i32
+        w.player.hp = 10000i32
+
+        let c = w.actors.spawn(2512i32, 2048i32, 0i32, 1024i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+        let ci = c.index.to_u64()
+        w.actors.ai_state[ci] = AiState.CultistChase
+        ai_set_target_sprite(mut w, ci, w.player.sprite_id)
+
+        // Move player vertically so CultistSFire must not rotate toward the player.
+        let init_cmds: Vec<WorldCmd> = Vec.new()
+        ai_new_state(mut w, assets, ci, AiState.CultistSFire, mut init_cmds)
+        w.actors.ang[ci] = 1024i16
+        w.player.y = 3048i32
+        w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 3048i32
+        // After 10 sim ticks (40 120Hz ticks), SEQ 11526 (24 ticks) is done, but stateTicks (60) is not.
+        run_ticks(mut w, assets, 10u32)
+        assert w.actors.ai_state[ci] == AiState.CultistSFire
+        assert !seq_is_playing(w, ci)
+        assert w.actors.ang[ci] == 1024i16
+
+        // Reset facing player straight on and count shots over 60 sim ticks (2.0s).
+        w.player.y = 2048i32
+        w.actors.pos_y[w.player.sprite_id.index.to_u64()] = 2048i32
+        w.actors.pos_x[ci] = 2512i32
+        w.actors.pos_y[ci] = 2048i32
+        w.actors.ang[ci] = 1024i16
+        let fire_cmds: Vec<WorldCmd> = Vec.new()
+        ai_new_state(mut w, assets, ci, AiState.CultistChase, mut fire_cmds)
+        apply_commands_assets(mut w, assets, fire_cmds)
+        w.pending_audio.clear()
+        let shots = 0u32
+        for _t in 0u32..60u32 {
+            sim_tick(mut w, assets, SimInput.empty())
+            for ev in w.pending_audio {
+                if ev.sfx_id == SFX_CULTIST_FIRE_1 || ev.sfx_id == SFX_CULTIST_FIRE_1 + 1i32 {
+                    shots = shots + 1u32
+                }
+            }
+            w.pending_audio.clear()
+        }
+        assert shots >= 1u32 && shots <= 4u32
+
+        // Placing another shotgun cultist directly in line of fire triggers CultistDodge.
+        w.actors.tile_h[ci] = 106u16
+        ground_actor_to_floor(mut w, ci)
+        let ally = w.actors.spawn(1512i32, 2048i32, 0i32, 1024i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+        let alli = ally.index.to_u64()
+        w.actors.tile_h[alli] = 106u16
+        ground_actor_to_floor(mut w, alli)
+        w.actors.pos_x[ci] = 2512i32
+        w.actors.pos_y[ci] = 2048i32
+        w.actors.ang[ci] = 1024i16
+        let chase_cmds: Vec<WorldCmd> = Vec.new()
+        ai_new_state(mut w, assets, ci, AiState.CultistChase, mut chase_cmds)
+        apply_commands_assets(mut w, assets, chase_cmds)
+        let saw_dodge = false
+        for _t in 0u32..6u32 {
+            sim_tick(mut w, assets, SimInput.empty())
+            if w.actors.ai_state[ci] == AiState.CultistDodge {
+                saw_dodge = true
+            }
+        }
+        assert saw_dodge
+    }
+}

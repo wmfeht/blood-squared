@@ -134,12 +134,27 @@ pub fn seq_cb_rat_bite(mut world: World, target: SpriteId, mut cmds: Vec<WorldCm
     }
 }
 
-fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds: Vec<WorldCmd>) {
+fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
     if st == .CultistIdle {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         return
     }
     let timer_done = world.actors.ai_timer[ai] <= 0i32
+    if st == .CultistSFire {
+        // Timed attack state (aicult.cpp:74): moveFunc is NULL and exit ignores early SEQ end.
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.CultistChase, mut cmds)
+        }
+        return
+    }
+    if st == .CultistRecoil {
+        if !seq_is_playing(world, ai) {
+            ai_new_state(mut world, assets, ai, AiState.CultistDodge, mut cmds)
+        }
+        return
+    }
     let tgt = world.actors.target[ai]
     let has_tgt = world.actors.is_live(tgt) && !world.player.dead
     let dx = if has_tgt { world.actors.pos_x[tgt.index.to_u64()] - world.actors.pos_x[ai] } else { world.actors.target_x[ai] - world.actors.pos_x[ai] }
@@ -148,14 +163,6 @@ fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut c
     let goal_ang = get_angle(dx, dy)
     let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
 
-    if st == .CultistSFire || st == .CultistRecoil {
-        if timer_done || !seq_is_playing(world, ai) {
-            ai_new_state(mut world, assets, ai, AiState.CultistChase, mut cmds)
-        } else if st == .CultistSFire {
-            ai_move_turn(mut world, ai, goal_ang)
-        }
-        return
-    }
     if st == .CultistBurnGoto || st == .CultistBurnSearch {
         let wander = (world.actors.ang[ai].to_i32() + world.rng.random2(64i32)) & 2047i32
         ai_move_turn(mut world, ai, wander)
@@ -174,7 +181,9 @@ fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut c
         return
     }
     if !has_tgt {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         ai_move_turn(mut world, ai, goal_ang)
         ai_move_forward(mut world, ai, 12i32)
         if timer_done {
@@ -183,7 +192,7 @@ fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut c
         return
     }
     ai_move_turn(mut world, ai, goal_ang)
-    if dist < 0x3200i32 && d_ang < 28i32 {
+    if think_tick && dist < 0x3200i32 && d_ang < 28i32 {
         let eye_z = world.actors.pos_z[ai] - dude_eye_above(world, ai)
         let ti = tgt.index.to_u64()
         let tgt_eye_above = if tgt.index == world.player.sprite_id.index && tgt.gen == world.player.sprite_id.gen {
@@ -194,40 +203,78 @@ fn step_cultist(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut c
             0i32
         }
         let tgt_z = world.actors.pos_z[ti] - tgt_eye_above
-        if cansee_geom(world, world.actors.pos_x[ai], world.actors.pos_y[ai], eye_z, world.actors.sect[ai], world.actors.pos_x[ti], world.actors.pos_y[ti], tgt_z, world.actors.sect[ti]) {
-            ai_new_state(mut world, assets, ai, AiState.CultistSFire, mut cmds)
+        let ox = world.actors.pos_x[ai]
+        let oy = world.actors.pos_y[ai]
+        let tx = world.actors.pos_x[ti]
+        let ty = world.actors.pos_y[ti]
+        if cansee_geom(world, ox, oy, eye_z, world.actors.sect[ai], tx, ty, tgt_z, world.actors.sect[ti]) {
+            let self_id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+            let rdx = (tx - ox).to_f64()
+            let rdy = (ty - oy).to_f64()
+            let rdz = (tgt_z - eye_z).to_f64()
+            let rxy = std.f64.sqrt(rdx * rdx + rdy * rdy)
+            let hit = if rxy > 1.0f64 {
+                raycast_world(
+                    world, ox, oy, eye_z, world.actors.sect[ai],
+                    rdx / rxy, rdy / rxy, rdz / rxy,
+                    rxy, self_id, false,
+                )
+            } else {
+                raycast_miss()
+            }
+            // Dodge instead of shooting another cultist in the line of fire (aicult.cpp:427-445).
+            if hit.hit_type == HIT_SPRITE && world.actors.is_live(hit.sprite_id) && world.actors.kind[hit.sprite_id.index.to_u64()] == DUDE_CULTIST_SHOTGUN {
+                ai_new_state(mut world, assets, ai, AiState.CultistDodge, mut cmds)
+            } else {
+                ai_new_state(mut world, assets, ai, AiState.CultistSFire, mut cmds)
+            }
             return
         }
     }
     ai_move_forward(mut world, ai, 16i32)
 }
 
-fn step_zombie(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds: Vec<WorldCmd>) {
+fn step_zombie(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
     if st == .ZombieEIdle {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         return
     }
     let timer_done = world.actors.ai_timer[ai] <= 0i32
     if st == .ZombieEUp {
-        if timer_done || !seq_is_playing(world, ai) {
+        if timer_done {
             ai_new_state(mut world, assets, ai, AiState.ZombieEUp2, mut cmds)
         }
         return
     }
-    if st == .ZombieAIdle || st == .ZombieAPonder {
-        ai_think_target(mut world, assets, ai, mut cmds)
-        if st == .ZombieAPonder && timer_done {
-            ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
+    if st == .ZombieAIdle {
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
         }
         return
     }
-    if st == .ZombieAHack || st == .ZombieARecoil || st == .ZombieARecoil2 || st == .ZombieAStand {
-        if timer_done || !seq_is_playing(world, ai) {
-            if st == .ZombieARecoil2 {
-                ai_new_state(mut world, assets, ai, AiState.ZombieAStand, mut cmds)
-            } else {
-                ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
-            }
+    if st == .ZombieAHack {
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAPonder, mut cmds)
+        }
+        return
+    }
+    if st == .ZombieARecoil2 {
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAStand, mut cmds)
+        }
+        return
+    }
+    if st == .ZombieARecoil {
+        if !seq_is_playing(world, ai) {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAPonder, mut cmds)
+        }
+        return
+    }
+    if st == .ZombieAStand {
+        if !seq_is_playing(world, ai) {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
         }
         return
     }
@@ -247,13 +294,25 @@ fn step_zombie(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cm
     let dist = approx_dist(dx, dy)
     let goal_ang = get_angle(dx, dy)
     let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
+    if st == .ZombieAPonder {
+        ai_move_turn(mut world, ai, goal_ang)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.ZombieAChase, mut cmds)
+        }
+        return
+    }
     ai_move_turn(mut world, ai, goal_ang)
-    if has_tgt && dist < 0x400i32 && d_ang < 85i32 {
+    if think_tick && has_tgt && dist < 0x400i32 && d_ang < 85i32 {
         ai_new_state(mut world, assets, ai, AiState.ZombieAHack, mut cmds)
         return
     }
     if !has_tgt {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         if timer_done {
             ai_new_state(mut world, assets, ai, AiState.ZombieAIdle, mut cmds)
             return
@@ -262,14 +321,22 @@ fn step_zombie(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cm
     ai_move_forward(mut world, ai, 16i32)
 }
 
-fn step_bat(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds: Vec<WorldCmd>) {
+fn step_bat(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
     if st == .BatIdle {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         return
     }
     let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .BatBite || st == .BatRecoil {
-        if timer_done || !seq_is_playing(world, ai) {
+    if st == .BatBite {
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.BatChase, mut cmds)
+        }
+        return
+    }
+    if st == .BatRecoil {
+        if !seq_is_playing(world, ai) {
             ai_new_state(mut world, assets, ai, AiState.BatChase, mut cmds)
         }
         return
@@ -282,12 +349,14 @@ fn step_bat(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds:
     let dist = approx_dist(tx - world.actors.pos_x[ai], ty - world.actors.pos_y[ai])
     let goal_ang = get_angle(tx - world.actors.pos_x[ai], ty - world.actors.pos_y[ai])
     ai_move_turn(mut world, ai, goal_ang)
-    if has_tgt && dist < 0x200i32 && abs_i32(tz - world.actors.pos_z[ai]) < 0x2000i32 {
+    if think_tick && has_tgt && dist < 0x200i32 && abs_i32(tz - world.actors.pos_z[ai]) < 0x2000i32 {
         ai_new_state(mut world, assets, ai, AiState.BatBite, mut cmds)
         return
     }
     if !has_tgt {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         if timer_done {
             ai_new_state(mut world, assets, ai, AiState.BatIdle, mut cmds)
             return
@@ -296,14 +365,22 @@ fn step_bat(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds:
     ai_move_fly(mut world, ai, tz)
 }
 
-fn step_rat(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds: Vec<WorldCmd>) {
+fn step_rat(mut world: World, assets: SimAssets, ai: u64, st: AiState, think_tick: bool, mut cmds: Vec<WorldCmd>) {
     if st == .RatIdle {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         return
     }
     let timer_done = world.actors.ai_timer[ai] <= 0i32
-    if st == .RatBite || st == .RatRecoil {
-        if timer_done || !seq_is_playing(world, ai) {
+    if st == .RatBite {
+        if timer_done {
+            ai_new_state(mut world, assets, ai, AiState.RatChase, mut cmds)
+        }
+        return
+    }
+    if st == .RatRecoil {
+        if !seq_is_playing(world, ai) {
             ai_new_state(mut world, assets, ai, AiState.RatChase, mut cmds)
         }
         return
@@ -316,12 +393,14 @@ fn step_rat(mut world: World, assets: SimAssets, ai: u64, st: AiState, mut cmds:
     let goal_ang = get_angle(dx, dy)
     let d_ang = abs_i32(angle_diff(world.actors.ang[ai].to_i32(), goal_ang))
     ai_move_turn(mut world, ai, goal_ang)
-    if has_tgt && dist < 0x399i32 && d_ang < 85i32 {
+    if think_tick && has_tgt && dist < 0x399i32 && d_ang < 85i32 {
         ai_new_state(mut world, assets, ai, AiState.RatBite, mut cmds)
         return
     }
     if !has_tgt {
-        ai_think_target(mut world, assets, ai, mut cmds)
+        if think_tick {
+            ai_think_target(mut world, assets, ai, mut cmds)
+        }
         if timer_done {
             ai_new_state(mut world, assets, ai, AiState.RatIdle, mut cmds)
             return
@@ -349,15 +428,17 @@ pub fn step_ai(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>) {
         if world.actors.ai_timer[ai] > 0i32 {
             world.actors.ai_timer[ai] = clip_low_i32(world.actors.ai_timer[ai] - step, 0i32)
         }
+        // Matches NBlood ai.cpp:1396: stagger thinkFunc to 7.5 Hz.
+        let think_tick = (world.tick & 3u32) == (ai & 3u64).to_u32()
         let kind = world.actors.kind[ai]
         if kind == DUDE_CULTIST_SHOTGUN || kind == DUDE_BURNING_CULTIST {
-            step_cultist(mut world, assets, ai, st, mut cmds)
+            step_cultist(mut world, assets, ai, st, think_tick, mut cmds)
         } else if kind == DUDE_ZOMBIE_AXE || kind == DUDE_ZOMBIE_BURIED || kind == DUDE_BURNING_ZOMBIE {
-            step_zombie(mut world, assets, ai, st, mut cmds)
+            step_zombie(mut world, assets, ai, st, think_tick, mut cmds)
         } else if kind == DUDE_BAT {
-            step_bat(mut world, assets, ai, st, mut cmds)
+            step_bat(mut world, assets, ai, st, think_tick, mut cmds)
         } else if kind == DUDE_RAT {
-            step_rat(mut world, assets, ai, st, mut cmds)
+            step_rat(mut world, assets, ai, st, think_tick, mut cmds)
         }
     }
 }

@@ -241,7 +241,7 @@ pub fn ai_new_state(mut world: World, assets: SimAssets, ai: u64, state: AiState
             seq_spawn(mut world, assets, ai, base + 7i16, SeqCallback.None, mut cmds)
         }
         .RatBite => {
-            world.actors.ai_timer[ai] = 40i32
+            world.actors.ai_timer[ai] = 120i32
             seq_spawn(mut world, assets, ai, base + 6i16, SeqCallback.RatBite, mut cmds)
         }
         .RatRecoil => {
