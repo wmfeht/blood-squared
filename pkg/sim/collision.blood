@@ -780,8 +780,11 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
 
     let accel = posture_accel(world.player.posture)
     let run_mul = if (input.input_bits & INPUT_RUN) != 0u32 { 2i32 } else { 1i32 }
-    let fwd = clip_range_i32(input.move_fwd, -127i32, 127i32) * run_mul
-    let side = clip_range_i32(input.move_side, -127i32, 127i32) * run_mul
+    let fwd_raw = clip_range_i32(input.move_fwd, -127i32, 127i32)
+    let side_raw = clip_range_i32(input.move_side, -127i32, 127i32)
+    // NBlood controls.cpp:467 uses keyMove = (1 + run) << 10 (1024 walk / 2048 run).
+    let fwd = ((fwd_raw * 1024i32) / 127i32) * run_mul
+    let side = ((side_raw * 1024i32) / 127i32) * run_mul
     let c = cos_build(world.player.ang)
     let s = sin_build(world.player.ang)
 
@@ -797,13 +800,10 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.player.vy = world.player.vy + dmulscale30r(s_imp, c, 0i32, 0i32)
     }
 
-    if world.player.on_ground || underwater {
-        world.player.vx = world.player.vx - (world.player.vx >> 3i32)
-        world.player.vy = world.player.vy - (world.player.vy >> 3i32)
-    } else {
-        world.player.vx = world.player.vx - (world.player.vx >> 5i32)
-        world.player.vy = world.player.vy - (world.player.vy >> 5i32)
-    }
+    // NBlood actor.cpp:5896-5899 actAirDrag (5376 water, 128 air) before MoveDude.
+    let air_drag = if underwater { 5376i32 } else { 128i32 }
+    world.player.vx = world.player.vx - mulscale16(world.player.vx, air_drag)
+    world.player.vy = world.player.vy - mulscale16(world.player.vy, air_drag)
 
     let dx = world.player.vx >> 12i32
     let dy = world.player.vy >> 12i32
@@ -850,6 +850,17 @@ pub fn step_player(mut world: World, input: SimInput, mut cmds: Vec<WorldCmd>) {
         world.player.z = zr.ceil_z + h
         if world.player.vz < 0i32 {
             world.player.vz = 0i32
+        }
+    }
+
+    // NBlood actor.cpp:2359,4923-4929 gDudeDrag = 0x2a00 ground friction after MoveDude z check.
+    if !underwater && world.player.on_ground {
+        let dude_drag = 0x2a00i32
+        world.player.vx = world.player.vx - mulscale16(world.player.vx, dude_drag)
+        world.player.vy = world.player.vy - mulscale16(world.player.vy, dude_drag)
+        if abs_i32(world.player.vx) + abs_i32(world.player.vy) < 0x1000i32 {
+            world.player.vx = 0i32
+            world.player.vy = 0i32
         }
     }
 
