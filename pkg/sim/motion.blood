@@ -320,7 +320,13 @@ pub fn step_sector_motions(mut world: World, mut cmds: Vec<WorldCmd>) {
             world.motion.active[i].busy = old_busy
             world.motion.active[i].delta_busy_per_120hz = -world.motion.active[i].delta_busy_per_120hz
         } else if status == 3u8 {
-            sector_end_sound(mut world, sec_idx, (next_busy >> 16i32).to_u32(), mut cmds)
+            let xsec_i = world.geo.sectors[sec_idx].extra
+            let settled_state = if xsec_i > 0i16 && xsec_i.to_u64() < world.geo.x_sectors.len() {
+                world.geo.x_sectors[xsec_i.to_u64()].busy >> 16u32
+            } else {
+                (next_busy >> 16i32).to_u32()
+            }
+            sector_end_sound(mut world, sec_idx, settled_state, mut cmds)
             let last = world.motion.active.len() - 1u64
             if i != last {
                 world.motion.active[i] = world.motion.active[last]

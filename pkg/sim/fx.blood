@@ -21,7 +21,8 @@ const FX_PIC_CHIP_SHARD: i16 = 2620i16
 const FX_PIC_ROCK_SHARD: i16 = 2406i16
 const FX_PIC_PAPER_SHARD: i16 = 3511i16
 const FX_PIC_SMOKE: i16 = 1128i16
-const FX_PIC_SHELL: i16 = 2269i16
+const FX_PIC_SHELL_BRASS: i16 = 2634i16
+const FX_PIC_SHELL_SHOTGUN: i16 = 2604i16
 
 pub const GIB_GLASS_T: i32 = 0i32
 pub const GIB_GLASS_S: i32 = 1i32
@@ -50,14 +51,20 @@ fn next_fx_seq(head: u32) -> u32 {
 
 // Pre-allocated STAT_FX pool prevents gib bursts from churning ActorStore.free_list.
 pub fn init_fx_pool(mut world: World) {
-    let existing: u32 = 0u32
+    let used = [false; 128]
     let na = world.actors.len()
     for ai in 0u64..na {
         if world.actors.alive[ai] && world.actors.stat[ai] == STAT_FX && world.actors.init_type[ai] == FX_POOL_TAG {
-            existing = existing + 1u32
+            let slot = world.actors.goal_ang[ai]
+            if slot >= 0i16 && slot.to_u64() < 128u64 {
+                used[slot.to_u64()] = true
+            }
         }
     }
-    while existing < FX_MAX_ACTIVE {
+    for slot_idx in 0u64..128u64 {
+        if used[slot_idx] {
+            continue
+        }
         let id = world.actors.spawn(
             0i32,
             0i32,
@@ -80,9 +87,8 @@ pub fn init_fx_pool(mut world: World) {
         )
         let ai = id.index.to_u64()
         world.actors.init_type[ai] = FX_POOL_TAG
-        world.actors.goal_ang[ai] = existing.to_i16()
+        world.actors.goal_ang[ai] = slot_idx.to_i16()
         world.actors.timer[ai] = 0u16
-        existing = existing + 1u32
     }
 }
 
@@ -240,8 +246,9 @@ pub fn fx_spawn_shell(mut world: World, x: i32, y: i32, z: i32, ang: i16, sect: 
     let vx = dmulscale30r(speed << 12i32, cos_build(side_ang), 0i32, 0i32)
     let vy = dmulscale30r(speed << 12i32, sin_build(side_ang), 0i32, 0i32)
     let vz = -(420i32 + world.rng.random(180i32)) << 8i32
-    let rep: u8 = if is_shotgun { 18u8 } else { 12u8 }
-    let _id = fx_spawn(mut world, sect, x, y, z, vx, vy, vz, FX_PIC_SHELL, rep, rep, -16i8, 0u8, 0u16, 45u16, true)
+    let pic = if is_shotgun { FX_PIC_SHELL_SHOTGUN } else { FX_PIC_SHELL_BRASS }
+    let rep: u8 = if is_shotgun { 7u8 } else { 6u8 }
+    let _id = fx_spawn(mut world, sect, x, y, z, vx, vy, vz, pic, rep, rep, -16i8, 0u8, 0u16, 45u16, true)
 }
 
 /// Maps NBlood 0-indexed GIBTYPE (gib.cpp:226-258) to FX debris bursts.
@@ -583,5 +590,19 @@ test "fx ring cap, breakable 328 drop_msg=109, invisible 416 guard, explosions, 
         act_kill_dude(mut w, assets, c.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
         act_kill_dude(mut w, assets, r.index.to_u64(), DMG_BULLET, 50i32, w.player.sprite_id, mut kcmds)
         assert w.kills_found == 1u16
+
+        // check_key_allowed records 1-indexed key ID in msg_item_kind.
+        w.player.keys_mask = 0u32
+        assert !check_key_allowed(mut w, 4u8, true)
+        assert w.player.msg_id == MSG_LOCKED
+        assert w.player.msg_item_kind == 4i32
+
+        // kill_wall_gib on E1M1 wall=180 (data=12) emits SFX_GLASS_HIT (300) and shatter FX.
+        w.pending_audio.clear()
+        kill_wall_gib(mut w, 180u64)
+        let saw_glass = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_GLASS_HIT { break true }
+        } else { false }
+        assert saw_glass
     }
 }

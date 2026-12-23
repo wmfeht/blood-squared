@@ -9,6 +9,7 @@ pub fn check_key_allowed(mut world: World, key: u8, from_player: bool) -> bool {
         return true
     }
     if from_player {
+        world.player.msg_item_kind = key.to_i32()
         set_player_msg(mut world, MSG_LOCKED, 60u16)
     }
     false
@@ -22,15 +23,57 @@ pub fn kill_wall_gib(mut world: World, wall_idx: u64) {
     let clear_mask = 65535u16 ^ (CSTAT_WALL_BLOCK | CSTAT_WALL_MASKED | CSTAT_WALL_BLOCK_HITSCAN)
     world.geo.walls[wall_idx].cstat = world.geo.walls[wall_idx].cstat & clear_mask
     let xwi = world.geo.walls[wall_idx].extra
+    let gib_type: i32 = -1i32
+    let already_broken = false
     if xwi > 0i16 && xwi.to_u64() < world.geo.x_walls.len() {
+        let xw = world.geo.x_walls[xwi.to_u64()]
+        already_broken = xw.state != 0u32
+        gib_type = clip_range_i32(xw.data, 0i32, 31i32)
         world.geo.x_walls[xwi.to_u64()].state = 1u32
         world.geo.x_walls[xwi.to_u64()].busy = 65536u32
     }
-    if wall_idx < world.motion.wall_to_sec.len() {
-        let s1 = world.motion.wall_to_sec[wall_idx]
-        if s1 != 0xFFFFu16 {
-            mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, s1.to_u64())
+    let owner_sec: u16 = if wall_idx < world.motion.wall_to_sec.len() {
+        world.motion.wall_to_sec[wall_idx]
+    } else {
+        0xFFFFu16
+    }
+    if !already_broken && gib_type > 0i32 && owner_sec != 0xFFFFu16 {
+        let w = world.geo.walls[wall_idx]
+        let s1u = owner_sec.to_u64()
+        if w.point2 >= 0i16 && w.point2.to_u64() < world.geo.walls.len() && s1u < world.geo.sectors.len() {
+            let p2 = world.geo.walls[w.point2.to_u64()]
+            let cx = (w.x + p2.x) >> 1i32
+            let cy = (w.y + p2.y) >> 1i32
+            let cz_top = scene.get_ceil_z_of_slope(world.geo, s1u, cx, cy)
+            let fz_bot = scene.get_floor_z_of_slope(world.geo, s1u, cx, cy)
+            if w.next_sector >= 0i16 && w.next_sector.to_u64() < world.geo.sectors.len() {
+                let ns = w.next_sector.to_u64()
+                let cz2 = scene.get_ceil_z_of_slope(world.geo, ns, cx, cy)
+                let fz2 = scene.get_floor_z_of_slope(world.geo, ns, cx, cy)
+                cz_top = clip_low_i32(cz_top, cz2)
+                fz_bot = clip_high_i32(fz_bot, fz2)
+            }
+            let cz = (cz_top + fz_bot) >> 1i32
+            // NBlood GibWall (gib.cpp:501-502, triggers.cpp:735-737) uses 0-indexed data as GIBTYPE.
+            let break_sfx = if gib_type == GIB_GLASS_T || gib_type == GIB_GLASS_S || gib_type == GIB_GLASS_COMBO_1 || gib_type == GIB_GLASS_COMBO_2 {
+                SFX_GLASS_HIT
+            } else if gib_type == GIB_WOOD_SHARD || gib_type == GIB_WOOD_COMBO {
+                SFX_SPLINTER_WOOD
+            } else if gib_type == GIB_METAL_SHARD {
+                SFX_REND_METAL
+            } else if gib_type == GIB_ROCK_SHARDS {
+                SFX_SHATTER_STONE
+            } else {
+                0i32
+            }
+            if break_sfx > 0i32 {
+                emit_audio(mut world, break_sfx, -1i32, cx, cy, cz, AUDIO_FLAG_3D, 255u8, 0i32)
+            }
+            gib_sprite(mut world, cx, cy, cz, SectorId { raw: owner_sec }, gib_type)
         }
+    }
+    if owner_sec != 0xFFFFu16 {
+        mark_sector_and_neighbors_dirty(world.geo, mut world.dirty_sectors, owner_sec.to_u64())
     }
     let nw = world.geo.walls[wall_idx].next_wall
     if nw >= 0i16 && nw.to_u64() < world.geo.walls.len() {
