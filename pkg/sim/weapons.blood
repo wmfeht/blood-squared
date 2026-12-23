@@ -187,7 +187,7 @@ fn fire_shotgun_callback(mut world: World, n_trigger: i32, mut cmds: Vec<WorldCm
     world.player.ammo[AMMO_SHELLS] = if avail > n_trigger { avail - n_trigger } else { 0i32 }
 }
 
-fn dispatch_qav_callback(mut world: World, cb_kind: i32, cb_id: i32, mut cmds: Vec<WorldCmd>) {
+fn dispatch_qav_callback(mut world: World, assets: SimAssets, cb_kind: i32, cb_id: i32, mut cmds: Vec<WorldCmd>) {
     if cb_kind == CB_FORK_FIRE {
         fire_pitchfork_callback(mut world, mut cmds)
     } else if cb_kind == CB_FLARE_FIRE {
@@ -195,15 +195,16 @@ fn dispatch_qav_callback(mut world: World, cb_kind: i32, cb_id: i32, mut cmds: V
     } else if cb_kind == CB_SHOT_SINGLE {
         fire_shotgun_callback(mut world, 1i32, mut cmds)
     } else if cb_kind == CB_SHOT_DOUBLE {
-        fire_shotgun_callback(mut world, 2i32, mut cmds)
+        let n_trig = if cb_id > 0i32 { clip_range_i32(cb_id, 1i32, 4i32) } else { 2i32 }
+        fire_shotgun_callback(mut world, n_trig, mut cmds)
     } else {
-        let _handled = dispatch_extra_qav_callback(mut world, cb_kind, cb_id, mut cmds)
+        let _handled = dispatch_extra_qav_callback(mut world, assets, cb_kind, cb_id, mut cmds)
     }
 }
 
-/// Mirrors NBlood QAV::Play (qav.cpp:92-140); fires strictly when callback_id > 0.
-pub fn qav_play(
+fn qav_play_with_assets(
     mut world: World,
+    assets: SimAssets,
     qav: formats.Qav,
     start: i32,
     end: i32,
@@ -226,7 +227,7 @@ pub fn qav_play(
             let fr = qav.frames[frame.to_u64()]
             // Retail FLARFIR2 encodes -1 on non-firing frames; only callback_id > 0 fires.
             if fr.callback_id > 0i32 && cb_kind != CB_NONE {
-                dispatch_qav_callback(mut world, cb_kind, fr.callback_id, mut cmds)
+                dispatch_qav_callback(mut world, assets, cb_kind, fr.callback_id, mut cmds)
                 fired = fired + 1u32
             }
         }
@@ -234,6 +235,18 @@ pub fn qav_play(
         ticks = ticks + tpf
     }
     fired
+}
+
+/// Mirrors NBlood QAV::Play (qav.cpp:92-140); fires strictly when callback_id > 0.
+pub fn qav_play(
+    mut world: World,
+    qav: formats.Qav,
+    start: i32,
+    end: i32,
+    cb_kind: i32,
+    mut cmds: Vec<WorldCmd>,
+) -> u32 {
+    qav_play_with_assets(mut world, SimAssets.empty(), qav, start, end, cb_kind, mut cmds)
 }
 
 /// Mirrors NBlood StartQAV (weapon.cpp:301-311): runs Play(-4, 0) BEFORE subtracting kTicsPerFrame (4).
@@ -247,7 +260,7 @@ pub fn start_qav(mut world: World, assets: SimAssets, qav_id: i16, cb_kind: i32,
             world.player.weapon_qav = qav_id
             world.player.weapon_timer = qav.duration
             world.player.qav_callback = cb_kind
-            let fired = qav_play(mut world, qav, -4i32, 0i32, cb_kind, mut cmds)
+            let fired = qav_play_with_assets(mut world, assets, qav, -4i32, 0i32, cb_kind, mut cmds)
             world.player.weapon_timer = world.player.weapon_timer - K_TICS_PER_FRAME.to_i32()
             if world.player.weapon_timer < 0i32 {
                 world.player.weapon_timer = 0i32
@@ -267,7 +280,7 @@ fn weapon_play_tick(mut world: World, assets: SimAssets, mut cmds: Vec<WorldCmd>
     match assets.qavs[idx] {
         .Some(qav) => {
             let n_ticks = qav.duration - world.player.weapon_timer
-            let _fired = qav_play(mut world, qav, n_ticks - K_TICS_PER_FRAME.to_i32(), n_ticks, world.player.qav_callback, mut cmds)
+            let _fired = qav_play_with_assets(mut world, assets, qav, n_ticks - K_TICS_PER_FRAME.to_i32(), n_ticks, world.player.qav_callback, mut cmds)
         }
         .None => {}
     }
@@ -345,7 +358,7 @@ pub fn step_weapons(mut world: World, assets: SimAssets, input: SimInput, mut cm
 
     // If akimbo just kicked in or expired while holding shotgun, reconcile state cleanly.
     if world.player.cur_weapon == WPN_SHOTGUN {
-        if akimbo_active_for(world.player, WPN_SHOTGUN) && world.player.weapon_state == 3i8 {
+        if akimbo_active_for(world.player, WPN_SHOTGUN) && (world.player.weapon_state == 3i8 || world.player.weapon_state == 2i8) {
             world.player.weapon_state = 7i8
         } else if !akimbo_active_for(world.player, WPN_SHOTGUN) && world.player.weapon_state == 7i8 {
             world.player.weapon_state = default_shotgun_state(world.player)

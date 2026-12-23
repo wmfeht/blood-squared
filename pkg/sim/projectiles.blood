@@ -245,6 +245,7 @@ pub fn spawn_napalm_ball_actor(
     owner: SpriteId,
     charges: u16,
 ) -> SpriteId {
+    let clamped = clip_range_i32(charges.to_i32(), 0i32, 12i32)
     let id = world.actors.spawn(
         x, y, z, ang, sect, STAT_THING, THING_NAPALM_BALL,
         3281i16, CSTAT_SPR_BLOCK_HITSCAN, -128i8, 0u8, 32u8, 32u8, 32u8, 0i8, 0i8,
@@ -255,7 +256,8 @@ pub fn spawn_napalm_ball_actor(
     world.actors.vel_y[i] = vy
     world.actors.vel_z[i] = vz
     world.actors.owner[i] = owner
-    world.actors.timer[i] = if charges > 0u16 { NAPALM_BALL_TICKS } else { 1u16 }
+    world.actors.ai_timer[i] = clamped
+    world.actors.timer[i] = if clamped > 0i32 { (clamped * 10i32).to_u16() } else { 1u16 }
     world.actors.flags[i] = THING_FLAG_THROWN
     id
 }
@@ -294,7 +296,7 @@ pub fn detonate_remote_bombs(mut world: World, owner: SpriteId, mut cmds: Vec<Wo
             continue
         }
         let b_owner = world.actors.owner[ai]
-        if owner.gen != 0u16 && b_owner.gen != 0u16 && (b_owner.index != owner.index || b_owner.gen != owner.gen) {
+        if owner.gen == 0u16 || b_owner.index != owner.index || b_owner.gen != owner.gen {
             continue
         }
         let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
@@ -563,11 +565,17 @@ pub fn step_armed_things(mut world: World, mut cmds: Vec<WorldCmd>) {
                 }
             }
         } else if kind == THING_NAPALM_BALL {
-            if hit_surface && (world.actors.timer[ai] % 10u16) == 0u16 {
+            let charges = world.actors.ai_timer[ai]
+            if hit_surface && charges > 0i32 && (world.actors.timer[ai] % 10u16) == 0u16 {
                 let info = explode_info(EXPLOSION_NAPALM)
-                act_radius_damage(mut world, owner, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], info.radius << 4i32, DMG_BURN, 10i32, 10i32, mut cmds)
+                act_radius_damage(mut world, owner, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], info.radius << 4i32, DMG_BURN, 10i32 + charges, 10i32, mut cmds)
+                world.actors.ai_timer[ai] = charges - 1i32
             }
-            if world.actors.timer[ai] == 0u16 {
+            if world.actors.timer[ai] == 0u16 || world.actors.ai_timer[ai] <= 0i32 {
+                if world.actors.ai_timer[ai] > 0i32 {
+                    let info = explode_info(EXPLOSION_NAPALM)
+                    act_radius_damage(mut world, owner, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai], info.radius << 4i32, DMG_BURN, 10i32 + world.actors.ai_timer[ai] * 3i32, 10i32, mut cmds)
+                }
                 cmds.push(WorldCmd.ExplodeSprite { target: id, causer: owner })
             } else {
                 world.actors.timer[ai] = world.actors.timer[ai] - 1u16
