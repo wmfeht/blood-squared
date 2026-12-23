@@ -1,0 +1,747 @@
+namespace sim
+
+pub const CB_FLARE_ALT: i32 = 6i32
+pub const CB_TOMMY_FIRE: i32 = 7i32
+pub const CB_TOMMY_ALT: i32 = 8i32
+pub const CB_NAPALM_FIRE: i32 = 9i32
+pub const CB_NAPALM_ALT: i32 = 10i32
+pub const CB_SPRAY_FIRE: i32 = 11i32
+pub const CB_SPRAY_THROW: i32 = 12i32
+pub const CB_SPRAY_DROP: i32 = 13i32
+pub const CB_TNT_THROW: i32 = 14i32
+pub const CB_TNT_DROP: i32 = 15i32
+pub const CB_TNT_BOOM: i32 = 16i32
+pub const CB_PROX_THROW: i32 = 17i32
+pub const CB_PROX_DROP: i32 = 18i32
+pub const CB_REMOTE_THROW: i32 = 19i32
+pub const CB_REMOTE_DROP: i32 = 20i32
+pub const CB_REMOTE_DET: i32 = 21i32
+pub const CB_FLARE_AKIMBO_FIRE: i32 = 22i32
+pub const CB_FLARE_AKIMBO_ALT: i32 = 23i32
+pub const CB_TOMMY_AKIMBO_FIRE: i32 = 24i32
+pub const CB_NAPALM_AKIMBO_FIRE: i32 = 25i32
+
+const THROW_CHARGE_STEP: i32 = 1092i32
+const THROW_CHARGE_MAX: i32 = 65536i32
+const SPRAY_THROW_AMMO: i32 = 288i32
+const TNT_DEFAULT_FUSE_TICKS: u16 = 90u16
+const SPRAY_DEFAULT_FUSE_TICKS: u16 = 60u16
+
+pub fn weapon_ammo_slot(wpn: u8) -> i8 {
+    if wpn == WPN_FLARE {
+        AMMO_FLARES.to_i8()
+    } else if wpn == WPN_SHOTGUN {
+        AMMO_SHELLS.to_i8()
+    } else if wpn == WPN_TOMMY {
+        AMMO_BULLETS.to_i8()
+    } else if wpn == WPN_NAPALM {
+        AMMO_GASOLINE.to_i8()
+    } else if wpn == WPN_TNT {
+        AMMO_TNT.to_i8()
+    } else if wpn == WPN_SPRAY {
+        AMMO_SPRAY.to_i8()
+    } else if wpn == WPN_PROX {
+        AMMO_PROX.to_i8()
+    } else if wpn == WPN_REMOTE {
+        AMMO_REMOTE.to_i8()
+    } else {
+        AMMO_NONE
+    }
+}
+
+pub fn akimbo_active_for(p: PlayerState, wpn: u8) -> bool {
+    if p.two_guns_timer <= 0i32 {
+        return false
+    }
+    if wpn == WPN_FLARE {
+        p.ammo[AMMO_FLARES] >= 2i32
+    } else if wpn == WPN_SHOTGUN {
+        p.ammo[AMMO_SHELLS] >= 4i32
+    } else if wpn == WPN_TOMMY {
+        p.ammo[AMMO_BULLETS] >= 2i32
+    } else if wpn == WPN_NAPALM {
+        p.ammo[AMMO_GASOLINE] >= 2i32
+    } else {
+        false
+    }
+}
+
+pub fn default_weapon_state(p: PlayerState, wpn: u8) -> i8 {
+    if wpn == WPN_SHOTGUN {
+        if akimbo_active_for(p, WPN_SHOTGUN) {
+            7i8
+        } else if p.ammo[AMMO_SHELLS] > 1i32 {
+            3i8
+        } else if p.ammo[AMMO_SHELLS] == 1i32 {
+            2i8
+        } else {
+            1i8
+        }
+    } else if wpn == WPN_TNT || wpn == WPN_SPRAY {
+        3i8
+    } else if wpn == WPN_PROX {
+        7i8
+    } else if wpn == WPN_REMOTE {
+        if p.ammo[AMMO_REMOTE] > 0i32 { 10i8 } else { 11i8 }
+    } else {
+        0i8
+    }
+}
+
+pub fn extra_idle_qav(p: PlayerState) -> i16 {
+    let wpn = p.cur_weapon
+    if wpn == WPN_FLARE {
+        if akimbo_active_for(p, WPN_FLARE) { QAV_FLARE_AKIMBO_IDLE } else { QAV_FLARE_IDLE }
+    } else if wpn == WPN_SHOTGUN {
+        if akimbo_active_for(p, WPN_SHOTGUN) && p.weapon_state == 7i8 {
+            QAV_SHOT_AKIMBO_IDLE
+        } else if p.weapon_state == 3i8 {
+            QAV_SHOT_IDLE_2
+        } else if p.weapon_state == 2i8 {
+            QAV_SHOT_IDLE_1
+        } else {
+            QAV_SHOT_IDLE_EMPTY
+        }
+    } else if wpn == WPN_TOMMY {
+        if akimbo_active_for(p, WPN_TOMMY) { QAV_TOMMY_AKIMBO_IDLE } else { QAV_TOMMY_IDLE }
+    } else if wpn == WPN_NAPALM {
+        if akimbo_active_for(p, WPN_NAPALM) { QAV_NAPALM_AKIMBO_IDLE } else { QAV_NAPALM_IDLE }
+    } else if wpn == WPN_TNT {
+        QAV_TNT_IDLE
+    } else if wpn == WPN_PROX {
+        QAV_PROX_IDLE
+    } else if wpn == WPN_REMOTE {
+        if p.weapon_state == 11i8 || p.ammo[AMMO_REMOTE] <= 0i32 { QAV_REMOTE_IDLE_2 } else { QAV_REMOTE_IDLE_1 }
+    } else if wpn == WPN_SPRAY {
+        QAV_SPRAY_IDLE
+    } else {
+        -1i16
+    }
+}
+
+pub fn extra_raise_qav(p: PlayerState, wpn: u8) -> i16 {
+    if wpn == WPN_FLARE {
+        if akimbo_active_for(p, WPN_FLARE) { QAV_FLARE_AKIMBO_UP } else { QAV_FLARE_UP }
+    } else if wpn == WPN_SHOTGUN {
+        if akimbo_active_for(p, WPN_SHOTGUN) { QAV_SHOT_AKIMBO_UP } else { QAV_SHOT_UP }
+    } else if wpn == WPN_TOMMY {
+        if akimbo_active_for(p, WPN_TOMMY) { QAV_TOMMY_AKIMBO_UP } else { QAV_TOMMY_UP }
+    } else if wpn == WPN_NAPALM {
+        if akimbo_active_for(p, WPN_NAPALM) { QAV_NAPALM_AKIMBO_UP } else { QAV_NAPALM_UP }
+    } else if wpn == WPN_TNT {
+        QAV_TNT_UP
+    } else if wpn == WPN_PROX {
+        QAV_PROX_UP
+    } else if wpn == WPN_REMOTE {
+        if p.ammo[AMMO_REMOTE] > 0i32 { QAV_REMOTE_UP_1 } else { QAV_REMOTE_UP_2 }
+    } else if wpn == WPN_SPRAY {
+        QAV_SPRAY_LIGHT
+    } else {
+        -1i16
+    }
+}
+
+pub fn extra_lower_qav(p: PlayerState, wpn: u8) -> i16 {
+    if wpn == WPN_FLARE {
+        if akimbo_active_for(p, WPN_FLARE) { QAV_FLARE_AKIMBO_DOWN } else { QAV_FLARE_DOWN }
+    } else if wpn == WPN_SHOTGUN {
+        if akimbo_active_for(p, WPN_SHOTGUN) { QAV_SHOT_AKIMBO_DOWN } else { QAV_SHOT_DOWN }
+    } else if wpn == WPN_TOMMY {
+        if akimbo_active_for(p, WPN_TOMMY) { QAV_TOMMY_AKIMBO_DOWN } else { QAV_TOMMY_DOWN }
+    } else if wpn == WPN_NAPALM {
+        if akimbo_active_for(p, WPN_NAPALM) { QAV_NAPALM_AKIMBO_DOWN } else { QAV_NAPALM_DOWN }
+    } else if wpn == WPN_TNT {
+        QAV_TNT_DOWN
+    } else if wpn == WPN_PROX {
+        QAV_PROX_DOWN
+    } else if wpn == WPN_REMOTE {
+        if p.weapon_state == 11i8 || p.ammo[AMMO_REMOTE] <= 0i32 { QAV_REMOTE_DOWN_2 } else { QAV_REMOTE_DOWN_1 }
+    } else if wpn == WPN_SPRAY {
+        QAV_SPRAY_DOWN
+    } else {
+        -1i16
+    }
+}
+
+fn weapon_selectable(p: PlayerState, wpn: u8) -> bool {
+    if !p.has_weapon[wpn.to_u64()] {
+        return false
+    }
+    if wpn == WPN_PITCHFORK || wpn == WPN_REMOTE {
+        return true
+    }
+    let slot = weapon_ammo_slot(wpn)
+    if slot < 0i8 {
+        return true
+    }
+    p.ammo[slot.to_u64()] > 0i32
+}
+
+fn select_slot6_cycle(p: PlayerState) -> u8 {
+    let cw = p.cur_weapon
+    if cw == WPN_TNT {
+        if weapon_selectable(p, WPN_PROX) { return WPN_PROX }
+        if p.has_weapon[WPN_REMOTE.to_u64()] && p.ammo[AMMO_REMOTE] > 0i32 { return WPN_REMOTE }
+    } else if cw == WPN_PROX {
+        if p.has_weapon[WPN_REMOTE.to_u64()] && p.ammo[AMMO_REMOTE] > 0i32 { return WPN_REMOTE }
+        if weapon_selectable(p, WPN_TNT) { return WPN_TNT }
+    } else if cw == WPN_REMOTE {
+        if weapon_selectable(p, WPN_TNT) { return WPN_TNT }
+        if weapon_selectable(p, WPN_PROX) { return WPN_PROX }
+    } else {
+        if weapon_selectable(p, WPN_TNT) { return WPN_TNT }
+        if weapon_selectable(p, WPN_PROX) { return WPN_PROX }
+        if p.has_weapon[WPN_REMOTE.to_u64()] && p.ammo[AMMO_REMOTE] > 0i32 { return WPN_REMOTE }
+    }
+    WPN_NONE
+}
+
+fn cycle_order_index(wpn: u8) -> i32 {
+    if wpn == WPN_PITCHFORK { 0i32 }
+    else if wpn == WPN_FLARE { 1i32 }
+    else if wpn == WPN_SHOTGUN { 2i32 }
+    else if wpn == WPN_TOMMY { 3i32 }
+    else if wpn == WPN_NAPALM { 4i32 }
+    else if wpn == WPN_TNT { 5i32 }
+    else if wpn == WPN_PROX { 6i32 }
+    else if wpn == WPN_REMOTE { 7i32 }
+    else if wpn == WPN_SPRAY { 8i32 }
+    else { 0i32 }
+}
+
+fn cycle_order_weapon(idx: i32) -> u8 {
+    if idx == 0i32 { WPN_PITCHFORK }
+    else if idx == 1i32 { WPN_FLARE }
+    else if idx == 2i32 { WPN_SHOTGUN }
+    else if idx == 3i32 { WPN_TOMMY }
+    else if idx == 4i32 { WPN_NAPALM }
+    else if idx == 5i32 { WPN_TNT }
+    else if idx == 6i32 { WPN_PROX }
+    else if idx == 7i32 { WPN_REMOTE }
+    else { WPN_SPRAY }
+}
+
+pub fn select_requested_weapon_ext(p: PlayerState, input_bits: u32) -> u8 {
+    let slot = (input_bits >> INPUT_WPN_SLOT_SHIFT) & INPUT_WPN_SLOT_MASK
+    if slot == 6u32 {
+        let s6 = select_slot6_cycle(p)
+        if s6 != WPN_NONE && s6 != p.cur_weapon {
+            return s6
+        }
+    } else if slot >= 1u32 && slot <= 7u32 {
+        let su = slot.to_u8()
+        if weapon_selectable(p, su) && su != p.cur_weapon {
+            return su
+        }
+    }
+    if (input_bits & INPUT_NEXT_WPN) != 0u32 {
+        let ci = cycle_order_index(p.cur_weapon)
+        for _step in 0i32..9i32 {
+            ci = (ci + 1i32) % 9i32
+            let cand = cycle_order_weapon(ci)
+            if weapon_selectable(p, cand) && cand != p.cur_weapon {
+                return cand
+            }
+        }
+    }
+    if (input_bits & INPUT_PREV_WPN) != 0u32 {
+        let ci = cycle_order_index(p.cur_weapon)
+        for _step in 0i32..9i32 {
+            ci = (ci + 8i32) % 9i32
+            let cand = cycle_order_weapon(ci)
+            if weapon_selectable(p, cand) && cand != p.cur_weapon {
+                return cand
+            }
+        }
+    }
+    WPN_NONE
+}
+
+fn perp_offset_pos(world: World, lateral_offset: i32) -> (i32, i32, i32) {
+    let ang_perp = world.player.ang + 512i32
+    let ox = world.player.x + dmulscale30r(lateral_offset, cos_build(ang_perp), 0i32, 0i32)
+    let oy = world.player.y + dmulscale30r(lateral_offset, sin_build(ang_perp), 0i32, 0i32)
+    let oz = world.player.z - player_weapon_above(world.player.posture)
+    (ox, oy, oz)
+}
+
+pub fn fire_flare_ext_callback(mut world: World, lateral_offset: i32, alt: bool, mut cmds: Vec<WorldCmd>) {
+    let use_alt = alt && world.player.ammo[AMMO_FLARES] >= 8i32
+    let cost = if use_alt { 8i32 } else { 1i32 }
+    if world.player.ammo[AMMO_FLARES] < cost {
+        return
+    }
+    world.player.ammo[AMMO_FLARES] = world.player.ammo[AMMO_FLARES] - cost
+    let dir = aim_dir_from_player(world)
+    let speed = if use_alt { FLARE_ALT_VEL_PER_TICK } else { FLARE_VEL_PER_TICK }
+    let kind = if use_alt { MISSILE_FLARE_ALT } else { MISSILE_FLARE_REGULAR }
+    let pos = perp_offset_pos(world, lateral_offset)
+    let vx = (dir.0 * speed.to_f64()).to_i32()
+    let vy = (dir.1 * speed.to_f64()).to_i32()
+    let vz = (dir.2 * speed.to_f64()).to_i32()
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_FLARE_FIRE,
+        chan_id: 2i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: pos.2,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    cmds.push(WorldCmd.SpawnMissile {
+        kind: kind,
+        x: pos.0,
+        y: pos.1,
+        z: pos.2,
+        vx: vx,
+        vy: vy,
+        vz: vz,
+        ang: world.player.ang.to_i16(),
+        sect: world.player.sect,
+        owner: world.player.sprite_id,
+    })
+}
+
+fn fire_single_tommy_ray(mut world: World, lateral_offset: i32, dx: f64, dy: f64, dz: f64, dmg: i32, spread_xy: i32, spread_z: i32, mut cmds: Vec<WorldCmd>) {
+    let pos = perp_offset_pos(world, lateral_offset)
+    let r1 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
+    let r2 = world.rng.random3(spread_xy).to_f64() / 16384.0f64
+    let r3 = world.rng.random3(spread_z).to_f64() / 1024.0f64
+    let hit = raycast_world(
+        world,
+        pos.0,
+        pos.1,
+        pos.2,
+        world.player.sect,
+        dx + r1,
+        dy + r2,
+        dz + r3,
+        12288.0f64,
+        world.player.sprite_id,
+        false,
+    )
+    handle_hitscan_impact(mut world, hit, dmg, DMG_BULLET, false, mut cmds)
+}
+
+pub fn fire_tommy_callback(mut world: World, akimbo: bool, mut cmds: Vec<WorldCmd>) {
+    let cost = if akimbo && world.player.ammo[AMMO_BULLETS] >= 2i32 { 2i32 } else { 1i32 }
+    if world.player.ammo[AMMO_BULLETS] <= 0i32 {
+        return
+    }
+    let dir = aim_dir_from_player(world)
+    let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_TOMMY_FIRE,
+        chan_id: -1i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: wpn_z,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    if cost == 2i32 {
+        fire_single_tommy_ray(mut world, -120i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, mut cmds)
+        fire_single_tommy_ray(mut world, 120i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, mut cmds)
+    } else {
+        fire_single_tommy_ray(mut world, 0i32, dir.0, dir.1, dir.2, 7i32 << 4i32, 1200i32, 400i32, mut cmds)
+    }
+    world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - cost, 0i32)
+}
+
+pub fn fire_tommy_spread_callback(mut world: World, cb_id: i32, mut cmds: Vec<WorldCmd>) {
+    if world.player.ammo[AMMO_BULLETS] <= 0i32 {
+        return
+    }
+    let trig = clip_range_i32(cb_id, 1i32, 14i32)
+    let sweep = (112i32 * (trig - 1i32)) / 14i32 - 56i32
+    let ang = (world.player.ang + sweep) & 2047i32
+    let dx = cos_build(ang).to_f64() / 1073741824.0f64
+    let dy = sin_build(ang).to_f64() / 1073741824.0f64
+    let dz = -world.player.pitch_q16.to_f64() / 4096.0f64
+    let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_TOMMY_FIRE,
+        chan_id: -1i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: wpn_z,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    let use_akimbo = world.player.two_guns_timer > 0i32 && world.player.ammo[AMMO_BULLETS] >= 2i32
+    if use_akimbo {
+        fire_single_tommy_ray(mut world, -120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
+        fire_single_tommy_ray(mut world, 120i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
+        world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - 2i32, 0i32)
+    } else {
+        fire_single_tommy_ray(mut world, 0i32, dx, dy, dz, 20i32 << 4i32, 600i32, 300i32, mut cmds)
+        world.player.ammo[AMMO_BULLETS] = clip_low_i32(world.player.ammo[AMMO_BULLETS] - 1i32, 0i32)
+    }
+}
+
+pub fn fire_napalm_callback(mut world: World, lateral_offset: i32, mut cmds: Vec<WorldCmd>) {
+    if world.player.ammo[AMMO_GASOLINE] <= 0i32 {
+        return
+    }
+    world.player.ammo[AMMO_GASOLINE] = world.player.ammo[AMMO_GASOLINE] - 1i32
+    let dir = aim_dir_from_player(world)
+    let pos = perp_offset_pos(world, lateral_offset)
+    let vx = (dir.0 * NAPALM_VEL_PER_TICK.to_f64()).to_i32()
+    let vy = (dir.1 * NAPALM_VEL_PER_TICK.to_f64()).to_i32()
+    let vz = (dir.2 * NAPALM_VEL_PER_TICK.to_f64()).to_i32()
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_NAPALM_FIRE,
+        chan_id: 2i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: pos.2,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    cmds.push(WorldCmd.SpawnMissile {
+        kind: MISSILE_FIREBALL_NAPALM,
+        x: pos.0,
+        y: pos.1,
+        z: pos.2,
+        vx: vx,
+        vy: vy,
+        vz: vz,
+        ang: world.player.ang.to_i16(),
+        sect: world.player.sect,
+        owner: world.player.sprite_id,
+    })
+}
+
+fn throw_speed_30hz(throw_power: i32) -> (i32, i32) {
+    let q16_speed = mulscale16(throw_power, 0x177777i32) + 0x66666i32
+    (q16_speed, q16_speed >> 12i32)
+}
+
+fn launch_vel_from_power(world: World, throw_power: i32, slope_bias: i32) -> (i32, i32, i32) {
+    let sp = throw_speed_30hz(throw_power)
+    let c = cos_build(world.player.ang)
+    let s = sin_build(world.player.ang)
+    let vx = dmulscale30r(sp.1, c, 0i32, 0i32) + (world.player.vx >> 13i32)
+    let vy = dmulscale30r(sp.1, s, 0i32, 0i32) + (world.player.vy >> 13i32)
+    let slope = (-world.player.pitch_q16 >> 2i32) + slope_bias
+    let vz = ((sp.0.to_i64() * slope.to_i64()) >> 14i64).to_i32() + (world.player.vz / 2i32)
+    (vx, vy, vz)
+}
+
+pub fn alt_fire_napalm_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
+    let avail = world.player.ammo[AMMO_GASOLINE]
+    if avail <= 0i32 {
+        return
+    }
+    let charges = clip_high_i32(avail, 12i32)
+    world.player.ammo[AMMO_GASOLINE] = avail - charges
+    let v = launch_vel_from_power(world, 0x8000i32, -4730i32)
+    let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+    let _id = spawn_napalm_ball_actor(
+        mut world,
+        world.player.x,
+        world.player.y,
+        wpn_z,
+        v.0,
+        v.1,
+        v.2,
+        world.player.ang.to_i16(),
+        world.player.sect,
+        world.player.sprite_id,
+        charges.to_u16(),
+    )
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_NAPALM_FIRE,
+        chan_id: 2i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: wpn_z,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+}
+
+pub fn fire_spray_callback(mut world: World, mut cmds: Vec<WorldCmd>) {
+    if world.player.ammo[AMMO_SPRAY] <= 0i32 {
+        return
+    }
+    world.player.ammo[AMMO_SPRAY] = clip_low_i32(world.player.ammo[AMMO_SPRAY] - 4i32, 0i32)
+    let dir = aim_dir_from_player(world)
+    let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+    let vx = (dir.0 * SPRAY_VEL_PER_TICK.to_f64()).to_i32()
+    let vy = (dir.1 * SPRAY_VEL_PER_TICK.to_f64()).to_i32()
+    let vz = (dir.2 * SPRAY_VEL_PER_TICK.to_f64()).to_i32()
+    cmds.push(WorldCmd.PlaySfx {
+        sfx_id: SFX_SPRAY_FIRE,
+        chan_id: 1i32,
+        x: world.player.x,
+        y: world.player.y,
+        z: wpn_z,
+        flags: AUDIO_FLAG_3D,
+        vol: 255u8,
+        pitch_q16: 0i32,
+    })
+    cmds.push(WorldCmd.SpawnMissile {
+        kind: MISSILE_FLAME_SPRAY,
+        x: world.player.x,
+        y: world.player.y,
+        z: wpn_z,
+        vx: vx,
+        vy: vy,
+        vz: vz,
+        ang: world.player.ang.to_i16(),
+        sect: world.player.sect,
+        owner: world.player.sprite_id,
+    })
+}
+
+pub fn dispatch_extra_qav_callback(mut world: World, cb_kind: i32, cb_id: i32, mut cmds: Vec<WorldCmd>) -> bool {
+    if cb_kind == CB_FLARE_ALT {
+        fire_flare_ext_callback(mut world, 0i32, true, mut cmds)
+    } else if cb_kind == CB_FLARE_AKIMBO_FIRE {
+        let ofs = if cb_id == 3i32 { 120i32 } else if cb_id == 2i32 { -120i32 } else { 0i32 }
+        fire_flare_ext_callback(mut world, ofs, false, mut cmds)
+    } else if cb_kind == CB_FLARE_AKIMBO_ALT {
+        let ofs = if cb_id == 3i32 { 120i32 } else if cb_id == 2i32 { -120i32 } else { 0i32 }
+        fire_flare_ext_callback(mut world, ofs, true, mut cmds)
+    } else if cb_kind == CB_TOMMY_FIRE {
+        fire_tommy_callback(mut world, false, mut cmds)
+    } else if cb_kind == CB_TOMMY_AKIMBO_FIRE {
+        fire_tommy_callback(mut world, true, mut cmds)
+    } else if cb_kind == CB_TOMMY_ALT {
+        fire_tommy_spread_callback(mut world, cb_id, mut cmds)
+    } else if cb_kind == CB_NAPALM_FIRE {
+        fire_napalm_callback(mut world, 0i32, mut cmds)
+    } else if cb_kind == CB_NAPALM_AKIMBO_FIRE {
+        let ofs = if cb_id == 3i32 { 50i32 } else if cb_id == 2i32 { -50i32 } else { 0i32 }
+        fire_napalm_callback(mut world, ofs, mut cmds)
+    } else if cb_kind == CB_NAPALM_ALT {
+        alt_fire_napalm_callback(mut world, mut cmds)
+    } else if cb_kind == CB_SPRAY_FIRE {
+        fire_spray_callback(mut world, mut cmds)
+    } else if cb_kind == CB_SPRAY_THROW || cb_kind == CB_SPRAY_DROP {
+        let use_throw = cb_kind == CB_SPRAY_THROW
+        let tp = if use_throw { world.player.throw_power } else { 0i32 }
+        let v = if use_throw { launch_vel_from_power(world, tp, -9460i32) } else { (0i32, 0i32, 0i32) }
+        let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+        let _id = spawn_armed_spray_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id, SPRAY_DEFAULT_FUSE_TICKS)
+        world.player.ammo[AMMO_SPRAY] = clip_low_i32(world.player.ammo[AMMO_SPRAY] - SPRAY_THROW_AMMO, 0i32)
+        world.player.throw_power = 0i32
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+    } else if cb_kind == CB_TNT_THROW || cb_kind == CB_TNT_DROP || cb_kind == CB_TNT_BOOM {
+        let is_throw = cb_kind == CB_TNT_THROW
+        let tp = if is_throw { world.player.throw_power } else { 0i32 }
+        let v = if is_throw { launch_vel_from_power(world, tp, -9460i32) } else { (0i32, 0i32, 0i32) }
+        let fuse: u16 = if cb_kind == CB_TNT_BOOM { 0u16 } else { TNT_DEFAULT_FUSE_TICKS }
+        let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+        let _id = spawn_tnt_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id, fuse, is_throw)
+        world.player.ammo[AMMO_TNT] = clip_low_i32(world.player.ammo[AMMO_TNT] - 1i32, 0i32)
+        world.player.throw_power = 0i32
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+    } else if cb_kind == CB_PROX_THROW || cb_kind == CB_PROX_DROP {
+        let is_throw = cb_kind == CB_PROX_THROW
+        let tp = if is_throw { world.player.throw_power } else { 0i32 }
+        let v = if is_throw { launch_vel_from_power(world, tp, -9460i32) } else { (0i32, 0i32, 0i32) }
+        let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+        let _id = spawn_prox_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id)
+        world.player.ammo[AMMO_PROX] = clip_low_i32(world.player.ammo[AMMO_PROX] - 1i32, 0i32)
+        world.player.throw_power = 0i32
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+    } else if cb_kind == CB_REMOTE_THROW || cb_kind == CB_REMOTE_DROP {
+        let is_throw = cb_kind == CB_REMOTE_THROW
+        let tp = if is_throw { world.player.throw_power } else { 0i32 }
+        let v = if is_throw { launch_vel_from_power(world, tp, -9460i32) } else { (0i32, 0i32, 0i32) }
+        let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+        let _id = spawn_remote_actor(mut world, world.player.x, world.player.y, wpn_z, v.0, v.1, v.2, world.player.ang.to_i16(), world.player.sect, world.player.sprite_id)
+        world.player.ammo[AMMO_REMOTE] = clip_low_i32(world.player.ammo[AMMO_REMOTE] - 1i32, 0i32)
+        world.player.throw_power = 0i32
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_TNT_FUSE, chan_id: 1i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+    } else if cb_kind == CB_REMOTE_DET {
+        let wpn_z = world.player.z - player_weapon_above(world.player.posture)
+        cmds.push(WorldCmd.PlaySfx { sfx_id: SFX_REMOTE_DET, chan_id: 2i32, x: world.player.x, y: world.player.y, z: wpn_z, flags: AUDIO_FLAG_3D, vol: 255u8, pitch_q16: 0i32 })
+        detonate_remote_bombs(mut world, world.player.sprite_id, mut cmds)
+    } else {
+        return false
+    }
+    true
+}
+
+pub fn process_explosive_charging(mut world: World, assets: SimAssets, input: SimInput, mut cmds: Vec<WorldCmd>) -> bool {
+    let cw = world.player.cur_weapon
+    let ws = world.player.weapon_state
+    let fire = (input.input_bits & INPUT_FIRE) != 0u32
+    let alt = (input.input_bits & INPUT_ALT_FIRE) != 0u32
+
+    if cw == WPN_TNT {
+        if ws == 6i8 {
+            if fire {
+                world.player.throw_power = clip_high_i32(world.player.throw_power + THROW_CHARGE_STEP, THROW_CHARGE_MAX)
+            } else {
+                world.player.weapon_state = 3i8
+                let _f = start_qav(mut world, assets, QAV_TNT_THROW, CB_TNT_THROW, mut cmds)
+            }
+            return true
+        }
+        if ws == 4i8 {
+            if !alt {
+                world.player.weapon_state = 5i8
+            }
+            return true
+        }
+        if ws == 5i8 {
+            if fire {
+                world.player.weapon_state = 6i8
+                world.player.throw_power = 0i32
+            } else if alt {
+                world.player.weapon_state = 3i8
+                let _f = start_qav(mut world, assets, QAV_TNT_DROP, CB_TNT_DROP, mut cmds)
+            }
+            return true
+        }
+    } else if cw == WPN_SPRAY {
+        if ws == 7i8 {
+            if fire {
+                world.player.throw_power = clip_high_i32(world.player.throw_power + THROW_CHARGE_STEP, THROW_CHARGE_MAX)
+            } else {
+                world.player.weapon_state = 3i8
+                let _f = start_qav(mut world, assets, QAV_SPRAY_THROW, CB_SPRAY_THROW, mut cmds)
+            }
+            return true
+        }
+        if ws == 5i8 {
+            if fire {
+                world.player.weapon_state = 7i8
+                world.player.throw_power = 0i32
+            } else if alt {
+                world.player.weapon_state = 3i8
+                let _f = start_qav(mut world, assets, QAV_SPRAY_DROP, CB_SPRAY_DROP, mut cmds)
+            }
+            return true
+        }
+    } else if cw == WPN_PROX && ws == 9i8 {
+        if fire {
+            world.player.throw_power = clip_high_i32(world.player.throw_power + THROW_CHARGE_STEP, THROW_CHARGE_MAX)
+        } else {
+            world.player.weapon_state = 7i8
+            let _f = start_qav(mut world, assets, QAV_PROX_THROW, CB_PROX_THROW, mut cmds)
+        }
+        return true
+    } else if cw == WPN_REMOTE && ws == 13i8 {
+        if fire {
+            world.player.throw_power = clip_high_i32(world.player.throw_power + THROW_CHARGE_STEP, THROW_CHARGE_MAX)
+        } else {
+            world.player.weapon_state = 11i8
+            let _f = start_qav(mut world, assets, QAV_REMOTE_THROW, CB_REMOTE_THROW, mut cmds)
+        }
+        return true
+    }
+    false
+}
+
+pub fn trigger_extra_weapon_fire(mut world: World, assets: SimAssets, input_bits: u32, mut cmds: Vec<WorldCmd>) -> bool {
+    let fire = (input_bits & INPUT_FIRE) != 0u32
+    let alt = (input_bits & INPUT_ALT_FIRE) != 0u32
+    let cw = world.player.cur_weapon
+    if cw == WPN_FLARE && world.player.ammo[AMMO_FLARES] > 0i32 {
+        if alt && world.player.ammo[AMMO_FLARES] >= 8i32 {
+            if world.player.two_guns_timer > 0i32 && world.player.ammo[AMMO_FLARES] >= 16i32 {
+                let _f = start_qav(mut world, assets, QAV_FLARE_AKIMBO_FIRE, CB_FLARE_AKIMBO_ALT, mut cmds)
+            } else {
+                let _f = start_qav(mut world, assets, QAV_FLARE_FIRE, CB_FLARE_ALT, mut cmds)
+            }
+        } else if akimbo_active_for(world.player, WPN_FLARE) {
+            let _f = start_qav(mut world, assets, QAV_FLARE_AKIMBO_FIRE, CB_FLARE_AKIMBO_FIRE, mut cmds)
+        } else {
+            let _f = start_qav(mut world, assets, QAV_FLARE_FIRE, CB_FLARE_FIRE, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_SHOTGUN && akimbo_active_for(world.player, WPN_SHOTGUN) && world.player.ammo[AMMO_SHELLS] >= 4i32 {
+        if alt {
+            let _f = start_qav(mut world, assets, QAV_SHOT_AKIMBO_ALT, CB_SHOT_DOUBLE, mut cmds)
+        } else {
+            let _f = start_qav(mut world, assets, QAV_SHOT_AKIMBO_FIRE, CB_SHOT_DOUBLE, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_TOMMY && world.player.ammo[AMMO_BULLETS] > 0i32 {
+        if alt {
+            let q = if akimbo_active_for(world.player, WPN_TOMMY) { QAV_TOMMY_AKIMBO_ALT } else { QAV_TOMMY_ALT }
+            let _f = start_qav(mut world, assets, q, CB_TOMMY_ALT, mut cmds)
+        } else if akimbo_active_for(world.player, WPN_TOMMY) {
+            let _f = start_qav(mut world, assets, QAV_TOMMY_AKIMBO_FIRE, CB_TOMMY_AKIMBO_FIRE, mut cmds)
+        } else {
+            let _f = start_qav(mut world, assets, QAV_TOMMY_FIRE, CB_TOMMY_FIRE, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_NAPALM && world.player.ammo[AMMO_GASOLINE] > 0i32 {
+        if alt {
+            // NBlood v1.21 uses QAV 122 for Akimbo Napalm alt-fire (weapon.cpp:2641).
+            let q = if akimbo_active_for(world.player, WPN_NAPALM) { QAV_NAPALM_AKIMBO_FIRE } else { QAV_NAPALM_FIRE }
+            let _f = start_qav(mut world, assets, q, CB_NAPALM_ALT, mut cmds)
+        } else if akimbo_active_for(world.player, WPN_NAPALM) {
+            let _f = start_qav(mut world, assets, QAV_NAPALM_AKIMBO_FIRE, CB_NAPALM_AKIMBO_FIRE, mut cmds)
+        } else {
+            let _f = start_qav(mut world, assets, QAV_NAPALM_FIRE, CB_NAPALM_FIRE, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_TNT && world.player.ammo[AMMO_TNT] > 0i32 {
+        if fire {
+            world.player.weapon_state = 6i8
+            world.player.throw_power = 0i32
+            let _f = start_qav(mut world, assets, QAV_TNT_FIRE, CB_NONE, mut cmds)
+        } else if alt {
+            world.player.weapon_state = 4i8
+            let _f = start_qav(mut world, assets, QAV_TNT_FIRE, CB_TNT_BOOM, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_PROX && world.player.ammo[AMMO_PROX] > 0i32 {
+        if fire {
+            world.player.weapon_state = 9i8
+            world.player.throw_power = 0i32
+            world.player.weapon_qav = QAV_PROX_IDLE
+        } else if alt {
+            world.player.weapon_state = 7i8
+            let _f = start_qav(mut world, assets, QAV_PROX_DROP, CB_PROX_DROP, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_REMOTE {
+        if world.player.weapon_state == 11i8 || world.player.ammo[AMMO_REMOTE] <= 0i32 {
+            if fire {
+                world.player.weapon_state = 11i8
+                let _f = start_qav(mut world, assets, QAV_REMOTE_FIRE, CB_REMOTE_DET, mut cmds)
+            } else if alt && world.player.ammo[AMMO_REMOTE] > 0i32 {
+                world.player.weapon_state = 10i8
+                let _f = start_qav(mut world, assets, QAV_REMOTE_UP_NEXT, CB_NONE, mut cmds)
+            }
+        } else if fire {
+            world.player.weapon_state = 13i8
+            world.player.throw_power = 0i32
+            world.player.weapon_qav = QAV_REMOTE_IDLE_1
+        } else if alt {
+            world.player.weapon_state = 11i8
+            let _f = start_qav(mut world, assets, QAV_REMOTE_DROP, CB_REMOTE_DROP, mut cmds)
+        }
+        return true
+    }
+    if cw == WPN_SPRAY && world.player.ammo[AMMO_SPRAY] > 0i32 {
+        if fire {
+            world.player.weapon_state = 4i8
+            let _f = start_qav(mut world, assets, QAV_SPRAY_FIRE, CB_SPRAY_FIRE, mut cmds)
+        } else if alt {
+            world.player.weapon_state = 5i8
+            let _f = start_qav(mut world, assets, QAV_SPRAY_ALT, CB_NONE, mut cmds)
+        }
+        return true
+    }
+    false
+}
