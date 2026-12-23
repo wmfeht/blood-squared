@@ -1,0 +1,29 @@
+# Copyrighted Blood / Build game assets and local test data
+assets/
+*.RFF
+*.rff
+*.ART
+*.art
+*.DAT
+*.dat
+*.MAP
+*.map
+*.INI
+*.ini
+*.DEM
+*.dem
+*.SMK
+*.smk
+*.AR_
+*.ar_
+
+# Build outputs & tooling caches
+*.wasm
+*.o
+*.so
+*.dylib
+.blood/
+dist/
+build/
+node_modules/
+.DS_Store
