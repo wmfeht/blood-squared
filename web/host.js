@@ -39,9 +39,10 @@ const DB_VERSION = 1;
 const DB_STORE = "files";
 
 const DEFAULT_MAP = "E1M1";
-const DEFAULT_ZOOM_Q8 = 16; // 16 / 256 = 0.0625 px/unit (~10240 world units across 640px)
-const MIN_ZOOM_Q8 = 1;
-const MAX_ZOOM_Q8 = 4096;
+const ZOOM_DIVISOR = 4096; // render2d computes sx = (fb_w / 2) + ((world_x - cam_x) * zoom_q8) >> 12
+const DEFAULT_ZOOM_Q8 = 256; // 256 / 4096 = 1/16 px/unit (~10240 world units across 640px)
+const MIN_ZOOM_Q8 = 16; // 16 / 4096 = 1/256 px/unit
+const MAX_ZOOM_Q8 = 65536; // 65536 / 4096 = 16 px/unit
 const PAN_SPEED_PX_PER_SEC = 420;
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
@@ -272,10 +273,10 @@ function updateAssetUI() {
 }
 
 function updateMapUI() {
-  const z = state.zoomQ8 / 256;
-  const zoomText = z >= 1 ? `${z.toFixed(2)}×` : `${z.toFixed(3)}×`;
+  const pxPerUnit = state.zoomQ8 / ZOOM_DIVISOR;
+  const zoomText = pxPerUnit >= 1 ? `${pxPerUnit.toFixed(2)} px/u` : `${pxPerUnit.toFixed(3)} px/u`;
   dom.zoomReadout.textContent = zoomText;
-  dom.zoomReadout.title = `zoom_q8 = ${state.zoomQ8}`;
+  dom.zoomReadout.title = `zoom_q8 = ${state.zoomQ8} (${pxPerUnit.toFixed(4)} px/unit)`;
 
   dom.activeMapBadge.textContent = state.mapLoaded ? state.mapName : "—";
 
@@ -384,8 +385,9 @@ function openAssetDB() {
 
 async function idbPutFiles(entries) {
   if (!state.dbAvailable || entries.length === 0) return;
+  let db = null;
   try {
-    const db = await openAssetDB();
+    db = await openAssetDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(DB_STORE, "readwrite");
       const store = tx.objectStore(DB_STORE);
@@ -395,47 +397,51 @@ async function idbPutFiles(entries) {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed."));
     });
-    db.close();
   } catch (err) {
     state.dbAvailable = false;
     dom.cacheBadge.textContent = "No cache";
     console.warn("IndexedDB write skipped:", err);
+  } finally {
+    if (db) db.close();
   }
 }
 
 async function idbGetAllFiles() {
   if (!state.dbAvailable) return [];
+  let db = null;
   try {
-    const db = await openAssetDB();
-    const rows = await new Promise((resolve, reject) => {
+    db = await openAssetDB();
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(DB_STORE, "readonly");
       const req = tx.objectStore(DB_STORE).getAll();
       req.onsuccess = () => resolve(req.result || []);
       req.onerror = () => reject(req.error || new Error("IndexedDB read failed."));
     });
-    db.close();
-    return rows;
   } catch (err) {
     state.dbAvailable = false;
     dom.cacheBadge.textContent = "No cache";
     console.warn("IndexedDB read skipped:", err);
     return [];
+  } finally {
+    if (db) db.close();
   }
 }
 
 async function idbClearFiles() {
   if (!state.dbAvailable) return;
+  let db = null;
   try {
-    const db = await openAssetDB();
+    db = await openAssetDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(DB_STORE, "readwrite");
       tx.objectStore(DB_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB clear failed."));
     });
-    db.close();
   } catch (err) {
     console.warn("IndexedDB clear failed:", err);
+  } finally {
+    if (db) db.close();
   }
 }
 
@@ -526,12 +532,14 @@ function openSession() {
   if (typeof handle !== "bigint" || handle === 0n) {
     throw new Error("b2_open(640, 480) failed and returned 0n.");
   }
-  const fbPtr = allocBytes(FB_BYTES);
+  let fbPtr = 0;
   let statsPtr = 0;
   try {
+    fbPtr = allocBytes(FB_BYTES);
     statsPtr = allocBytes(STATS_BYTES);
   } catch (err) {
-    freeBytes(fbPtr, FB_BYTES);
+    if (statsPtr !== 0) freeBytes(statsPtr, STATS_BYTES);
+    if (fbPtr !== 0) freeBytes(fbPtr, FB_BYTES);
     state.exports.b2_close(handle);
     throw err;
   }
@@ -842,13 +850,19 @@ async function ingestEntries(entries, { persist = true } = {}) {
   // Sort ART files alphabetically before calling b2_load_art.
   artEntries.sort((a, b) => a.name.localeCompare(b.name));
 
+  const loadedEntries = [];
   let rffOk = false;
   for (const entry of rffEntries) {
-    if (loadRffBytes(new Uint8Array(entry.data))) rffOk = true;
+    if (loadRffBytes(new Uint8Array(entry.data))) {
+      rffOk = true;
+      loadedEntries.push(entry);
+    }
   }
 
   for (const entry of artEntries) {
-    loadArtBytes(entry.name, new Uint8Array(entry.data));
+    if (loadArtBytes(entry.name, new Uint8Array(entry.data))) {
+      loadedEntries.push(entry);
+    }
   }
 
   refreshTileMetrics();
@@ -865,8 +879,8 @@ async function ingestEntries(entries, { persist = true } = {}) {
 
   markDirty();
 
-  if (persist) {
-    await idbPutFiles([...rffEntries, ...artEntries]);
+  if (persist && loadedEntries.length > 0) {
+    await idbPutFiles(loadedEntries);
   }
 }
 
@@ -994,7 +1008,7 @@ function applyHeldMovement(dtSec) {
   if (state.keysHeld.has("KeyS") || state.keysHeld.has("ArrowDown")) dy += 1;
   if (dx === 0 && dy === 0) return false;
 
-  const worldUnitsPerPx = 256 / Math.max(1, state.zoomQ8);
+  const worldUnitsPerPx = ZOOM_DIVISOR / Math.max(1, state.zoomQ8);
   const step = PAN_SPEED_PX_PER_SEC * dtSec * worldUnitsPerPx;
   const len = Math.hypot(dx, dy);
   state.camX = clampI32(state.camX + (dx / len) * step);
@@ -1064,8 +1078,8 @@ function zoomAroundCanvasPoint(factor, canvasX, canvasY) {
 
   const dx = canvasX - FB_WIDTH / 2;
   const dy = canvasY - FB_HEIGHT / 2;
-  state.camX = clampI32(state.camX + dx * (256 / oldZoom - 256 / newZoom));
-  state.camY = clampI32(state.camY + dy * (256 / oldZoom - 256 / newZoom));
+  state.camX = clampI32(state.camX + dx * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
+  state.camY = clampI32(state.camY + dy * (ZOOM_DIVISOR / oldZoom - ZOOM_DIVISOR / newZoom));
   state.zoomQ8 = newZoom;
   updateMapUI();
   markDirty();
@@ -1185,7 +1199,7 @@ function bindEvents() {
     state.dragLastX = e.clientX;
     state.dragLastY = e.clientY;
 
-    const worldPerPx = 256 / Math.max(1, state.zoomQ8);
+    const worldPerPx = ZOOM_DIVISOR / Math.max(1, state.zoomQ8);
     state.camX = clampI32(state.camX - dxPx * worldPerPx);
     state.camY = clampI32(state.camY - dyPx * worldPerPx);
     updateMapUI();
@@ -1240,6 +1254,7 @@ function bindEvents() {
 
   // Keyboard controls
   window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableTarget(e.target)) return;
 
     if (state.mode === "map") {
@@ -1265,7 +1280,7 @@ function bindEvents() {
         if (!state.mapLoaded) return;
         e.preventDefault();
         zoomAroundCanvasPoint(0.8, FB_WIDTH / 2, FB_HEIGHT / 2);
-      } else if (e.code === "KeyR" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else if (e.code === "KeyR") {
         if (!state.mapLoaded) return;
         e.preventDefault();
         resetCamera();
