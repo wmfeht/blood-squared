@@ -365,7 +365,10 @@ pub fn emit_sector_walls(
                 nsec.ceiling_z
             }
             let tmode = trans_mode_wall(wal.cstat)
-            let two_sided = is_masked
+            let peer_masked = wal.next_wall >= 0i16
+                && wal.next_wall.to_u64() < map.walls.len()
+                && (map.walls[wal.next_wall.to_u64()].cstat & (CSTAT_WALL_MASKED | CSTAT_WALL_1WAY)) == CSTAT_WALL_MASKED
+            let two_sided = is_masked && !peer_masked
             if tmode != 0u32 {
                 push_wall_quad(
                     mut trans_out,
