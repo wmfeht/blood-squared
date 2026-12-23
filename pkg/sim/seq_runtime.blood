@@ -113,23 +113,24 @@ pub fn SeqAssets.has_seq(sa: SeqAssets, seq_id: i16) -> bool {
     seq_lut_index(sa, seq_id) >= 0i32
 }
 
-fn apply_seq_frame(mut actors: ActorStore, ai: u64, fr: formats.SeqFrame, seq: formats.Seq, mut cmds: Vec<WorldCmd>, id: SpriteId) {
+fn apply_seq_frame(mut world: World, ai: u64, fr: formats.SeqFrame, seq: formats.Seq, mut cmds: Vec<WorldCmd>, id: SpriteId) {
     let tid = fr.full_tile()
     if tid > 0i32 {
-        actors.picnum[ai] = tid.to_i16()
+        world.actors.picnum[ai] = tid.to_i16()
+        refresh_actor_tile_dims(mut world, ai)
     }
     if fr.xrepeat > 0u8 {
-        actors.xrepeat[ai] = fr.xrepeat
+        world.actors.xrepeat[ai] = fr.xrepeat
     }
     if fr.yrepeat > 0u8 {
-        actors.yrepeat[ai] = fr.yrepeat
+        world.actors.yrepeat[ai] = fr.yrepeat
     }
-    actors.shade[ai] = fr.shade
+    world.actors.shade[ai] = fr.shade
     if fr.pal > 0u8 {
-        actors.pal[ai] = fr.pal
+        world.actors.pal[ai] = fr.pal
     }
-    let cs = actors.cstat[ai]
-    if actors.ai_state[ai] != AiState.Dead {
+    let cs = world.actors.cstat[ai]
+    if world.actors.ai_state[ai] != AiState.Dead {
         if fr.blockable {
             cs = cs | CSTAT_SPR_BLOCK
         } else {
@@ -151,9 +152,14 @@ fn apply_seq_frame(mut actors: ActorStore, ai: u64, fr: formats.SeqFrame, seq: f
     } else {
         cs = cs & (65535u16 ^ CSTAT_SPR_XFLIP)
     }
-    actors.cstat[ai] = cs
+    world.actors.cstat[ai] = cs
+    let is_player = ai.to_u16() == world.player.sprite_id.index && world.actors.gen[ai] == world.player.sprite_id.gen
+    let kind = world.actors.kind[ai]
+    if !is_player && ((world.actors.stat[ai] == STAT_DUDE && is_dude_kind(kind) && kind != DUDE_BAT) || world.actors.ai_state[ai] == AiState.Dead) {
+        ground_actor_to_floor(mut world, ai)
+    }
     if fr.trigger {
-        let cb = actors.seq_cb[ai]
+        let cb = world.actors.seq_cb[ai]
         match cb {
             .None => {}
             _ => cmds.push(WorldCmd.SeqTrigger { target: id, cb: cb }),
@@ -163,9 +169,9 @@ fn apply_seq_frame(mut actors: ActorStore, ai: u64, fr: formats.SeqFrame, seq: f
         cmds.push(WorldCmd.PlaySfx {
             sfx_id: seq.sound_id.to_i32(),
             chan_id: -1i32,
-            x: actors.pos_x[ai],
-            y: actors.pos_y[ai],
-            z: actors.pos_z[ai],
+            x: world.actors.pos_x[ai],
+            y: world.actors.pos_y[ai],
+            z: world.actors.pos_z[ai],
             flags: AUDIO_FLAG_3D,
             vol: 255u8,
             pitch_q16: 0i32,
@@ -194,7 +200,7 @@ pub fn seq_spawn(mut world: World, assets: SimAssets, ai: u64, seq_id: i16, cb: 
     let tpf = if seq.ticks_per_frame > 0i16 { seq.ticks_per_frame.to_u16() } else { 4u16 }
     world.actors.seq_timer[ai] = tpf
     let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
-    apply_seq_frame(mut world.actors, ai, seq.frames[0], seq, mut cmds, id)
+    apply_seq_frame(mut world, ai, seq.frames[0], seq, mut cmds, id)
 }
 
 pub fn seq_stop(mut world: World, ai: u64) {
@@ -244,7 +250,7 @@ pub fn step_seq_actors(mut world: World, assets: SimAssets, mut cmds: Vec<WorldC
             if next_f >= nf {
                 if (seq.flags & SEQ_FLAG_LOOP) != 0i32 {
                     world.actors.seq_frame[ai] = 0u8
-                    apply_seq_frame(mut world.actors, ai, seq.frames[0], seq, mut cmds, id)
+                    apply_seq_frame(mut world, ai, seq.frames[0], seq, mut cmds, id)
                 } else {
                     if (seq.flags & SEQ_FLAG_REMOVE) != 0i32 {
                         cmds.push(WorldCmd.DespawnActor { target: id })
@@ -257,7 +263,7 @@ pub fn step_seq_actors(mut world: World, assets: SimAssets, mut cmds: Vec<WorldC
                 }
             } else {
                 world.actors.seq_frame[ai] = next_f.to_u8()
-                apply_seq_frame(mut world.actors, ai, seq.frames[next_f], seq, mut cmds, id)
+                apply_seq_frame(mut world, ai, seq.frames[next_f], seq, mut cmds, id)
             }
         }
         if world.actors.seq_id[ai] >= 0i16 {

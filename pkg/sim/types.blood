@@ -208,6 +208,7 @@ pub struct ActorStore {
     pub flags: Vec<u8>,
     pub tile_w: Vec<u16>,
     pub tile_h: Vec<u16>,
+    pub tile_yofs: Vec<i8>,
     free_list: Vec<u16>,
 }
 
@@ -264,6 +265,7 @@ pub fn ActorStore.new() -> ActorStore {
         flags: Vec.new(),
         tile_w: Vec.new(),
         tile_h: Vec.new(),
+        tile_yofs: Vec.new(),
         free_list: Vec.new(),
     }
 }
@@ -351,6 +353,7 @@ pub fn ActorStore.spawn(
         store.flags[i] = 0u8
         store.tile_w[i] = 64u16
         store.tile_h[i] = 64u16
+        store.tile_yofs[i] = 0i8
         return SpriteId { index: idx, gen: g }
     }
     let idx = store.alive.len().to_u16()
@@ -399,6 +402,7 @@ pub fn ActorStore.spawn(
     store.flags.push(0u8)
     store.tile_w.push(64u16)
     store.tile_h.push(64u16)
+    store.tile_yofs.push(0i8)
     SpriteId { index: idx, gen: 1u16 }
 }
 
@@ -578,6 +582,9 @@ pub struct World {
     pub rng: Rng,
     pub pending_audio: Vec<AudioEvent>,
     pub dirty_sectors: Vec<u32>,
+    pub tile_widths: Vec<u16>,
+    pub tile_heights: Vec<u16>,
+    pub tile_yofs: Vec<i8>,
     pub cascade_overflows: u32,
     pub level_exit: bool,
     pub secret_count: u16,
@@ -611,28 +618,79 @@ pub fn player_height(posture: u8) -> i32 {
     }
 }
 
+pub fn refresh_actor_tile_dims(mut world: World, ai: u64) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    let pic = world.actors.picnum[ai]
+    if pic < 0i16 {
+        return
+    }
+    let pi = pic.to_u64()
+    if pi >= world.tile_heights.len() {
+        return
+    }
+    let w = world.tile_widths[pi]
+    let h = world.tile_heights[pi]
+    if w > 0u16 {
+        world.actors.tile_w[ai] = w
+    }
+    if h > 0u16 {
+        world.actors.tile_h[ai] = h
+    }
+    world.actors.tile_yofs[ai] = world.tile_yofs[pi]
+}
+
+/// Exact NBlood GetSpriteExtents bottom offset from sprite Z (db.h:325-334).
+pub fn sprite_bottom_offset_z(world: World, ai: u64) -> i32 {
+    let cstat = world.actors.cstat[ai]
+    if (cstat & CSTAT_SPR_ALIGN_MASK) == 32u16 {
+        return 0i32
+    }
+    let h = world.actors.tile_h[ai].to_i32()
+    let yr = world.actors.yrepeat[ai].to_i32()
+    let yofs = world.actors.tile_yofs[ai].to_i32() + world.actors.yoffset[ai].to_i32()
+    if (cstat & CSTAT_SPR_YCENTER) != 0u16 {
+        let center = (h / 2i32) + yofs
+        (yr << 2i32) * (h - center)
+    } else {
+        -(yr << 2i32) * yofs
+    }
+}
+
+pub fn ground_actor_to_floor(mut world: World, ai: u64) {
+    if ai >= world.actors.len() || !world.actors.alive[ai] {
+        return
+    }
+    let si = world.actors.sect[ai].raw.to_u64()
+    if si >= world.geo.sectors.len() {
+        return
+    }
+    let fz = scene.get_floor_z_of_slope(world.geo, si, world.actors.pos_x[ai], world.actors.pos_y[ai])
+    world.actors.pos_z[ai] = fz - sprite_bottom_offset_z(world, ai)
+}
+
 pub fn World.apply_tileset_dims(mut world: World, ts: formats.TileSet) {
     let tc = ts.tile_count()
+    let tc_u64 = tc.to_u64()
+    world.tile_widths.clear()
+    world.tile_heights.clear()
+    world.tile_yofs.clear()
+    world.tile_widths.reserve(tc_u64)
+    world.tile_heights.reserve(tc_u64)
+    world.tile_yofs.reserve(tc_u64)
+    for pi in 0u32..tc {
+        let dims = ts.tile_dims(pi)
+        world.tile_widths.push(dims.0.to_u16())
+        world.tile_heights.push(dims.1.to_u16())
+        world.tile_yofs.push(ts.tile_picanm_decoded(pi).y_ofs)
+    }
     let na = world.actors.len()
     for i in 0u64..na {
         if !world.actors.alive[i] {
             continue
         }
-        let pic = world.actors.picnum[i]
-        if pic < 0i16 {
-            continue
-        }
-        let pi = pic.to_u32()
-        if pi >= tc {
-            continue
-        }
-        let dims = ts.tile_dims(pi)
-        if dims.0 > 0u32 {
-            world.actors.tile_w[i] = dims.0.to_u16()
-        }
-        if dims.1 > 0u32 {
-            world.actors.tile_h[i] = dims.1.to_u16()
-        }
+        refresh_actor_tile_dims(mut world, i)
     }
 }
 

@@ -517,3 +517,85 @@ test "XSprite-less explosion deals one-shot DMG_FALL only once" {
     }
     assert fall_count == 1u32
 }
+
+test "ai_move_forward and ai_move_dodge keep YCENTER dudes grounded via GetSpriteExtents" {
+    let w = make_box_world(-16384i32, 0i32)
+    let c = w.actors.spawn(1024i32, 1024i32, 0i32, 0i16, SectorId { raw: 0u16 }, STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16, 0x0180u16, 0i8, 0u8, 48u8, 40u8, 40u8, 0i8, 0i8, XIdx { raw: 0u16 }, 640i32)
+    let ci = c.index.to_u64()
+    w.actors.tile_h[ci] = 106u16
+    w.actors.tile_yofs[ci] = -1i8
+    w.actors.dodge_dir[ci] = 1i8
+    let expect_off = sprite_bottom_offset_z(w, ci)
+    // (40 << 2) * (106 - (53 - 1)) = 160 * 54 = 8640
+    assert expect_off == 8640i32
+
+    ai_move_forward(mut w, ci, 16i32)
+    let fz1 = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ci].raw.to_u64(), w.actors.pos_x[ci], w.actors.pos_y[ci])
+    assert w.actors.pos_z[ci] + sprite_bottom_offset_z(w, ci) == fz1
+    assert w.actors.pos_z[ci] == fz1 - 8640i32
+
+    ai_move_dodge(mut w, ci)
+    let fz2 = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ci].raw.to_u64(), w.actors.pos_x[ci], w.actors.pos_y[ci])
+    assert w.actors.pos_z[ci] + sprite_bottom_offset_z(w, ci) == fz2
+    assert w.actors.pos_z[ci] == fz2 - 8640i32
+}
+
+test "real E1M1 ground enemies, death SEQ frames, and dropped key stay grounded" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let ts = load_real_tiles()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        w.apply_tileset_dims(ts)
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        for ai in 0u64..w.geo.sprites.len() {
+            if !w.actors.alive[ai] || w.actors.stat[ai] != STAT_DUDE {
+                continue
+            }
+            let kind = w.actors.kind[ai]
+            if is_dude_kind(kind) && kind != DUDE_BAT {
+                ai_set_target_sprite(mut w, ai, w.player.sprite_id)
+                ai_activate_dude(mut w, assets, ai, mut cmds)
+            }
+        }
+        apply_commands_assets(mut w, assets, cmds)
+
+        run_ticks(mut w, assets, 60u32)
+
+        assert w.actors.alive[544]
+        let cx = w.actors.pos_x[544]
+        let cy = w.actors.pos_y[544]
+        let kill_cmds: Vec<WorldCmd> = Vec.new()
+        let c_id = SpriteId { index: 544u16, gen: w.actors.gen[544] }
+        kill_cmds.push(WorldCmd.DamageActor { target: c_id, dmg: 2000i32, dmg_type: DMG_BULLET, causer: w.player.sprite_id })
+        apply_commands_assets(mut w, assets, kill_cmds)
+        run_ticks(mut w, assets, 10u32)
+
+        let checked_dudes = 0u32
+        let saw_skull = false
+        for ai in 0u64..w.actors.len() {
+            if !w.actors.alive[ai] {
+                continue
+            }
+            if ai.to_u16() == w.player.sprite_id.index && w.actors.gen[ai] == w.player.sprite_id.gen {
+                continue
+            }
+            let kind = w.actors.kind[ai]
+            if w.actors.stat[ai] == STAT_DUDE && is_dude_kind(kind) && kind != DUDE_BAT {
+                let fz = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ai].raw.to_u64(), w.actors.pos_x[ai], w.actors.pos_y[ai])
+                assert w.actors.pos_z[ai] + sprite_bottom_offset_z(w, ai) == fz
+                checked_dudes = checked_dudes + 1u32
+            } else if ai == 544u64 {
+                let fz = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ai].raw.to_u64(), w.actors.pos_x[ai], w.actors.pos_y[ai])
+                assert w.actors.pos_z[ai] + sprite_bottom_offset_z(w, ai) == fz
+            } else if w.actors.stat[ai] == STAT_ITEM && kind == ITEM_KEY_SKULL && w.actors.pos_x[ai] == cx && w.actors.pos_y[ai] == cy {
+                let fz = scene.get_floor_z_of_slope(w.geo, w.actors.sect[ai].raw.to_u64(), w.actors.pos_x[ai], w.actors.pos_y[ai])
+                assert w.actors.pos_z[ai] + sprite_bottom_offset_z(w, ai) == fz
+                saw_skull = true
+            }
+        }
+        assert checked_dudes > 0u32
+        assert saw_skull
+    }
+}

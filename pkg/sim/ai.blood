@@ -357,8 +357,9 @@ pub fn ai_move_forward(mut world: World, ai: u64, speed_scale_num: i32) {
     let dy = dmulscale30r(speed, s, 0i32, 0i32) >> 10i32
     let rad = clip_low_i32(info.clip_dist.to_i32() << 2i32, 64i32)
     let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let feet_z = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
     let cm = clip_move(
-        world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai],
+        world, world.actors.pos_x[ai], world.actors.pos_y[ai], feet_z,
         dx, dy, world.actors.sect[ai], rad, PLAYER_STEP_UP_Z, 0x3800i32, 3u32, id,
     )
     world.actors.pos_x[ai] = cm.x
@@ -366,8 +367,7 @@ pub fn ai_move_forward(mut world: World, ai: u64, speed_scale_num: i32) {
     world.actors.sect[ai] = cm.sect
     let kind = world.actors.kind[ai]
     if kind != DUDE_BAT {
-        let fz = scene.get_floor_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
-        world.actors.pos_z[ai] = fz
+        ground_actor_to_floor(mut world, ai)
     }
     world.actors.medium[ai] = if is_sector_underwater(world, cm.sect.raw.to_u64()) { MEDIUM_WATER } else { MEDIUM_NORMAL }
 }
@@ -384,15 +384,15 @@ pub fn ai_move_dodge(mut world: World, ai: u64) {
     let dy = dmulscale30r(speed, sin_build(ang), 0i32, 0i32) >> 10i32
     let rad = clip_low_i32(info.clip_dist.to_i32() << 2i32, 64i32)
     let id = SpriteId { index: ai.to_u16(), gen: world.actors.gen[ai] }
+    let feet_z = world.actors.pos_z[ai] + sprite_bottom_offset_z(world, ai)
     let cm = clip_move(
-        world, world.actors.pos_x[ai], world.actors.pos_y[ai], world.actors.pos_z[ai],
+        world, world.actors.pos_x[ai], world.actors.pos_y[ai], feet_z,
         dx, dy, world.actors.sect[ai], rad, PLAYER_STEP_UP_Z, 0x3800i32, 3u32, id,
     )
     world.actors.pos_x[ai] = cm.x
     world.actors.pos_y[ai] = cm.y
     world.actors.sect[ai] = cm.sect
-    let fz = scene.get_floor_z_of_slope(world.geo, cm.sect.raw.to_u64(), cm.x, cm.y)
-    world.actors.pos_z[ai] = fz
+    ground_actor_to_floor(mut world, ai)
 }
 
 pub fn ai_move_fly(mut world: World, ai: u64, target_z: i32) {

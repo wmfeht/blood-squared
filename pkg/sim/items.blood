@@ -151,11 +151,15 @@ fn item_picnum(kind: i16) -> i16 {
 }
 
 pub fn spawn_dropped_item(mut world: World, kind: i16, x: i32, y: i32, z: i32, sect: SectorId) -> SpriteId {
-    world.actors.spawn(
+    let id = world.actors.spawn(
         x, y, z, 0i16, sect, STAT_ITEM, kind,
         item_picnum(kind), 0x80u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8,
         XIdx { raw: 0u16 }, 0i32,
     )
+    let ai = id.index.to_u64()
+    refresh_actor_tile_dims(mut world, ai)
+    ground_actor_to_floor(mut world, ai)
+    id
 }
 
 pub fn step_pickups_and_proximity(mut world: World, mut cmds: Vec<WorldCmd>) {
