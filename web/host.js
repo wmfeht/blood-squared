@@ -261,8 +261,16 @@ function syncGlResources(forceScene) {
     state.palDirty = false;
   }
   if (state.atlasDirty && state.tileCount > 0) {
-    glr.buildAtlas(wasm);
-    state.atlasDirty = false;
+    try {
+      glr.buildAtlas(wasm);
+      state.atlasDirty = false;
+    } catch (err) {
+      state.atlasDirty = false;
+      glr.clearScene();
+      showError("Tile atlas build failed", errText(err));
+      update3dUI();
+      return;
+    }
   }
   if (forceScene && state.mapLoaded) {
     const rc = glr.uploadScene(wasm);
@@ -813,7 +821,13 @@ function bindEvents() {
   });
   window.addEventListener("keyup", (e) => state.keysHeld.delete(e.code));
   window.addEventListener("blur", () => state.keysHeld.clear());
-  window.addEventListener("pagehide", (e) => { if (!e.persisted) wasm.close(); });
+  window.addEventListener("pagehide", (e) => {
+    if (!e.persisted) {
+      glRenderer?.dispose();
+      glRenderer = null;
+      wasm.close();
+    }
+  });
 }
 
 async function boot() {

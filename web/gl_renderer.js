@@ -755,6 +755,34 @@ export function createGlRenderer(canvas) {
     rorLinks = [];
   }
 
+  function dispose() {
+    clearScene();
+    animTiles = [];
+    if (fbo) gl.deleteFramebuffer(fbo);
+    if (fboColor) gl.deleteRenderbuffer(fboColor);
+    if (fboDepthStencil) gl.deleteRenderbuffer(fboDepthStencil);
+    fbo = null;
+    fboColor = null;
+    fboDepthStencil = null;
+    fboWidth = 0;
+    fboHeight = 0;
+    for (const vao of passVaos) gl.deleteVertexArray(vao);
+    for (const vbo of passVbos) gl.deleteBuffer(vbo);
+    gl.deleteVertexArray(spriteVao);
+    gl.deleteBuffer(spriteVbo);
+    gl.deleteVertexArray(depthClearVao);
+    gl.deleteBuffer(depthClearVbo);
+    gl.deleteTexture(atlasTex);
+    gl.deleteTexture(tileMetaTex);
+    gl.deleteTexture(pluTex);
+    gl.deleteTexture(palTex);
+    gl.deleteTexture(transTex);
+    gl.deleteProgram(mainProg);
+    gl.deleteProgram(skyProg);
+    gl.deleteProgram(maskProg);
+    gl.deleteProgram(depthClearProg);
+  }
+
   initLookupTexDefaults();
 
   return {
@@ -763,6 +791,7 @@ export function createGlRenderer(canvas) {
     uploadScene,
     render,
     clearScene,
+    dispose,
     setPal: (palId) => { curPal = Math.max(0, Math.min(4, palId | 0)); },
     getPal: () => curPal,
     setNativeRes: (enabled) => { nativeRes = Boolean(enabled); },
