@@ -39,6 +39,35 @@ test "real BLOOD.RFF, BLOOD.PAL, and E1M1.MAP parse cleanly" {
                 assert m.x_sectors[s.extra.to_u64()].reference == si.to_i32()
             }
         }
+
+        // Verify exact decoded X-struct values on real E1M1 entities (cross-checked with NBlood db.cpp).
+        let s0 = m.sectors[0]
+        assert s0.extra > 0i16
+        let xs0 = m.x_sectors[s0.extra.to_u64()]
+        assert xs0.off_ceil_z == -40960i32
+        assert xs0.on_ceil_z == -40960i32
+        assert xs0.off_floor_z == -9216i32
+        assert xs0.on_floor_z == 0i32
+
+        let s24 = m.sectors[24]
+        assert s24.extra > 0i16
+        let xs24 = m.x_sectors[s24.extra.to_u64()]
+        assert xs24.off_ceil_z == -13312i32
+        assert xs24.on_ceil_z == -44032i32
+
+        let w23 = m.walls[23]
+        assert w23.extra > 0i16
+        let xw23 = m.x_walls[w23.extra.to_u64()]
+        assert xw23.tx_id == 100u32
+        assert xw23.command == 3u32
+
+        let sp4 = m.sprites[4]
+        assert sp4.extra > 0i16
+        let xsp4 = m.x_sprites[sp4.extra.to_u64()]
+        assert xsp4.data1 == 250i32
+        assert xsp4.data2 == 600i32
+        assert xsp4.data3 == 35i32
+        assert xsp4.data4 == 30u32
     }
 }
 

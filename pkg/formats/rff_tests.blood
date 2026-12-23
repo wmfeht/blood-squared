@@ -137,4 +137,74 @@ test "rff error handling" {
         _ => ?,
     }
     assert e3
+
+    // Truncated dictionary offset past EOF
+    let bad_dict: Vec<u8> = Vec.new()
+    bad_dict.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    bad_dict.push_u16_le(0x0200u16)
+    bad_dict.push_u16_le(0u16)
+    bad_dict.push_u32_le(64u32)
+    bad_dict.push_u32_le(1u32)
+    for _i in 0u64..16u64 { bad_dict.push_byte(0u8) }
+    let e4 = try {
+        let _r = Rff.parse(bad_dict.view_of())?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e4
+
+    // Entry with lump offset + size past EOF
+    let bad_lump: Vec<u8> = Vec.new()
+    bad_lump.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    bad_lump.push_u16_le(0x0200u16)
+    bad_lump.push_u16_le(0u16)
+    bad_lump.push_u32_le(32u32)
+    bad_lump.push_u32_le(1u32)
+    for _i in 0u64..16u64 { bad_lump.push_byte(0u8) }
+    for _i in 0u64..16u64 { bad_lump.push_byte(0u8) }
+    bad_lump.push_u32_le(10u32)
+    bad_lump.push_u32_le(9999u32)
+    for _i in 0u64..24u64 { bad_lump.push_byte(0u8) }
+    let e5 = try {
+        let _r = Rff.parse(bad_lump.view_of())?
+        false
+    } catch {
+        FormatError.Truncated => true,
+        _ => ?,
+    }
+    assert e5
+}
+
+test "rff decrypts DICT_CRYPT lump shorter than 256 bytes" {
+    let payload: [u8; 10] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8]
+    let stored: Vec<u8> = Vec.new()
+    stored.push_bytes(payload)
+    crypt_rff(mut stored.view_of_mut(), 0u16)
+
+    let dict_offset: u32 = 32u32 + stored.len().to_u32()
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes([0x52u8, 0x46u8, 0x46u8, 0x1au8])
+    out.push_u16_le(0x0200u16)
+    out.push_u16_le(0u16)
+    out.push_u32_le(dict_offset)
+    out.push_u32_le(1u32)
+    for _i in 0u64..16u64 { out.push_byte(0u8) }
+    out.push_bytes(stored.view_of())
+    for _i in 0u64..16u64 { out.push_byte(0u8) }
+    out.push_u32_le(32u32)
+    out.push_u32_le(10u32)
+    for _i in 0u64..8u64 { out.push_byte(0u8) }
+    out.push_byte(DICT_CRYPT)
+    out.push_bytes([0x42u8, 0x49u8, 0x4Eu8]) // "BIN"
+    out.push_bytes([0x53u8, 0x48u8, 0x4Fu8, 0x52u8, 0x54u8, 0u8, 0u8, 0u8]) // "SHORT"
+    out.push_u32_le(7u32)
+
+    let rff = Rff.parse(out.view_of())?
+    let lump = rff.read_by_name("short", "bin")?
+    assert lump.len() == 10u64
+    for i in 0u64..10u64 {
+        assert lump[i] == payload[i]
+    }
 }
