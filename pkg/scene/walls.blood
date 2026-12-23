@@ -130,6 +130,7 @@ pub fn emit_sector_walls(
     sec_idx: u64,
     mut opaque_out: Vec<SceneVertex>,
     mut trans_out: Vec<SceneVertex>,
+    mut sky_out: Vec<SceneVertex>,
 ) {
     if sec_idx >= map.sectors.len() {
         return
@@ -208,79 +209,139 @@ pub fn emit_sector_walls(
         let nfz1 = get_floor_z_of_slope(map, next_idx, p1.x, p1.y)
 
         let both_ceil_sky = ((sec.ceiling_stat & nsec.ceiling_stat) & CSTAT_SEC_PARALLAX) != 0u16
-        if (cz0 < ncz0 || cz1 < ncz1) && !both_ceil_sky {
+        if cz0 < ncz0 || cz1 < ncz1 {
             let ub0 = if ncz0 > cz0 { ncz0 } else { cz0 }
             let ub1 = if ncz1 > cz1 { ncz1 } else { cz1 }
-            let ref_z = if (wal.cstat & CSTAT_WALL_ALIGN_BOTTOM) != 0u16 {
-                sec.ceiling_z
+            if both_ceil_sky {
+                let sky_ub0 = if ub0 < fz0 { ub0 } else { fz0 }
+                let sky_ub1 = if ub1 < fz1 { ub1 } else { fz1 }
+                push_wall_quad(
+                    mut sky_out,
+                    wal.x,
+                    wal.y,
+                    p1.x,
+                    p1.y,
+                    cz0,
+                    sky_ub0,
+                    cz1,
+                    sky_ub1,
+                    sec.ceiling_z,
+                    sec.ceiling_picnum,
+                    sec.ceiling_pal,
+                    0u32,
+                    sec.ceiling_shade,
+                    sec.visibility,
+                    8u8,
+                    8u8,
+                    0u8,
+                    0u8,
+                    false,
+                    false,
+                    false,
+                    ts,
+                )
             } else {
-                nsec.ceiling_z
+                let ref_z = if (wal.cstat & CSTAT_WALL_ALIGN_BOTTOM) != 0u16 {
+                    sec.ceiling_z
+                } else {
+                    nsec.ceiling_z
+                }
+                push_wall_quad(
+                    mut opaque_out,
+                    wal.x,
+                    wal.y,
+                    p1.x,
+                    p1.y,
+                    cz0,
+                    ub0,
+                    cz1,
+                    ub1,
+                    ref_z,
+                    wal.picnum,
+                    wal.pal,
+                    0u32,
+                    wal.shade,
+                    sec.visibility,
+                    wal.xrepeat,
+                    wal.yrepeat,
+                    wal.xpanning,
+                    wal.ypanning,
+                    (wal.cstat & CSTAT_WALL_XFLIP) != 0u16,
+                    (wal.cstat & CSTAT_WALL_YFLIP) != 0u16,
+                    false,
+                    ts,
+                )
             }
-            push_wall_quad(
-                mut opaque_out,
-                wal.x,
-                wal.y,
-                p1.x,
-                p1.y,
-                cz0,
-                ub0,
-                cz1,
-                ub1,
-                ref_z,
-                wal.picnum,
-                wal.pal,
-                0u32,
-                wal.shade,
-                sec.visibility,
-                wal.xrepeat,
-                wal.yrepeat,
-                wal.xpanning,
-                wal.ypanning,
-                (wal.cstat & CSTAT_WALL_XFLIP) != 0u16,
-                (wal.cstat & CSTAT_WALL_YFLIP) != 0u16,
-                false,
-                ts,
-            )
         }
 
         let both_floor_sky = ((sec.floor_stat & nsec.floor_stat) & CSTAT_SEC_PARALLAX) != 0u16
-        if (fz0 > nfz0 || fz1 > nfz1) && !both_floor_sky {
+        if fz0 > nfz0 || fz1 > nfz1 {
             let lt0 = if nfz0 < fz0 { nfz0 } else { fz0 }
             let lt1 = if nfz1 < fz1 { nfz1 } else { fz1 }
-            let use_swap = (wal.cstat & CSTAT_WALL_BOTTOM_SWAP) != 0u16
-                && wal.next_wall >= 0i16
-                && wal.next_wall.to_u64() < map.walls.len()
-            let nwal = if use_swap { map.walls[wal.next_wall.to_u64()] } else { wal }
-            let ref_z = if (nwal.cstat & CSTAT_WALL_ALIGN_BOTTOM) != 0u16 {
-                sec.ceiling_z
+            if both_floor_sky {
+                let sky_lt0 = if lt0 > cz0 { lt0 } else { cz0 }
+                let sky_lt1 = if lt1 > cz1 { lt1 } else { cz1 }
+                push_wall_quad(
+                    mut sky_out,
+                    wal.x,
+                    wal.y,
+                    p1.x,
+                    p1.y,
+                    sky_lt0,
+                    fz0,
+                    sky_lt1,
+                    fz1,
+                    sec.floor_z,
+                    sec.floor_picnum,
+                    sec.floor_pal,
+                    0u32,
+                    sec.floor_shade,
+                    sec.visibility,
+                    8u8,
+                    8u8,
+                    0u8,
+                    0u8,
+                    false,
+                    false,
+                    false,
+                    ts,
+                )
             } else {
-                nsec.floor_z
+                let use_swap = (wal.cstat & CSTAT_WALL_BOTTOM_SWAP) != 0u16
+                    && wal.next_wall >= 0i16
+                    && wal.next_wall.to_u64() < map.walls.len()
+                let nwal = if use_swap { map.walls[wal.next_wall.to_u64()] } else { wal }
+                let ref_z = if (nwal.cstat & CSTAT_WALL_ALIGN_BOTTOM) != 0u16 {
+                    sec.ceiling_z
+                } else {
+                    nsec.floor_z
+                }
+                push_wall_quad(
+                    mut opaque_out,
+                    wal.x,
+                    wal.y,
+                    p1.x,
+                    p1.y,
+                    lt0,
+                    fz0,
+                    lt1,
+                    fz1,
+                    ref_z,
+                    nwal.picnum,
+                    nwal.pal,
+                    0u32,
+                    nwal.shade,
+                    sec.visibility,
+                    wal.xrepeat,
+                    wal.yrepeat,
+                    nwal.xpanning,
+                    nwal.ypanning,
+                    (wal.cstat & CSTAT_WALL_XFLIP) != 0u16,
+                    (nwal.cstat & CSTAT_WALL_YFLIP) != 0u16,
+                    false,
+                    ts,
+                )
             }
-            push_wall_quad(
-                mut opaque_out,
-                wal.x,
-                wal.y,
-                p1.x,
-                p1.y,
-                lt0,
-                fz0,
-                lt1,
-                fz1,
-                ref_z,
-                nwal.picnum,
-                nwal.pal,
-                0u32,
-                nwal.shade,
-                sec.visibility,
-                wal.xrepeat,
-                wal.yrepeat,
-                nwal.xpanning,
-                nwal.ypanning,
-                (wal.cstat & CSTAT_WALL_XFLIP) != 0u16,
-                (nwal.cstat & CSTAT_WALL_YFLIP) != 0u16,
-                false,
-                ts,
-            )
         }
 
         let is_1way = (wal.cstat & CSTAT_WALL_1WAY) != 0u16
@@ -304,7 +365,10 @@ pub fn emit_sector_walls(
                 nsec.ceiling_z
             }
             let tmode = trans_mode_wall(wal.cstat)
-            let two_sided = is_masked
+            let peer_masked = wal.next_wall >= 0i16
+                && wal.next_wall.to_u64() < map.walls.len()
+                && (map.walls[wal.next_wall.to_u64()].cstat & (CSTAT_WALL_MASKED | CSTAT_WALL_1WAY)) == CSTAT_WALL_MASKED
+            let two_sided = is_masked && !peer_masked
             if tmode != 0u32 {
                 push_wall_quad(
                     mut trans_out,
