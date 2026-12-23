@@ -31,6 +31,9 @@ struct Session {
     walls2d: Vec<render2d.Wall2D>,
     scene: Option<scene.Scene>,
     sprite_scratch: Vec<scene.SceneVertex>,
+    world: Option<sim.World>,
+    sim_assets: Option<sim.SimAssets>,
+    render_sprites_scratch: Vec<formats.Sprite>,
 }
 
 fn ascii_upper(b: u8) -> u8 {
@@ -180,6 +183,9 @@ fn load_rff_into(mut s: Session, data: [u8]) -> i32 {
     s.walls2d.clear()
     s.scene = .None
     s.sprite_scratch.clear()
+    s.world = .None
+    s.sim_assets = .None
+    s.render_sprites_scratch.clear()
     count.to_i32()
 }
 
@@ -197,6 +203,8 @@ fn load_art_into(mut s: Session, data: [u8]) -> i32 {
     }
     s.scene = .None
     s.sprite_scratch.clear()
+    s.world = .None
+    s.render_sprites_scratch.clear()
     loaded.to_i32()
 }
 
@@ -230,6 +238,8 @@ fn load_map_into(mut s: Session, map_name: str) -> i32 {
     s.walls2d = move walls2d
     s.scene = .None
     s.sprite_scratch.clear()
+    s.world = .None
+    s.render_sprites_scratch.clear()
     sec_count.to_i32()
 }
 
@@ -300,6 +310,9 @@ pub fn b2_open(width: u32, height: u32) -> u64 {
         walls2d: Vec.new(),
         scene: .None,
         sprite_scratch: Vec.new(),
+        world: .None,
+        sim_assets: .None,
+        render_sprites_scratch: Vec.new(),
     }
     match std.hot.try_box_new<Session>(move session) {
         .Ok(h) => h,

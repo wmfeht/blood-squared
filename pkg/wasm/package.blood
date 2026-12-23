@@ -1,10 +1,12 @@
 Package {
     name: "wasm"
     caps: []
+    test_caps: [.Fs]
     deps: [
         Dep { name: "formats", caps: [] },
         Dep { name: "render2d", caps: [] },
         Dep { name: "scene", caps: [] },
+        Dep { name: "sim", caps: [] },
     ]
     ffi: Ffi { symbols: ["b2_*"] }
 }

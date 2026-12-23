@@ -1,26 +1,24 @@
-// blood-squared Phase 1 browser host (zero external dependencies).
+// blood-squared Phase 2 browser host (zero external dependencies).
 
 import { createGlRenderer } from "./gl_renderer.js";
 import { idbClearFiles, idbGetAllFiles, idbPutFiles, isIdbAvailable } from "./idb.js";
+import { FLY_KEYS, PAN_KEYS, PITCH_LIMIT, PLAY_KEYS, createInputController } from "./input.js";
+import { createPlayLoop } from "./play_loop.js";
 import { createWasmClient } from "./wasm_client.js";
 
 const WASM_URL = "./blood2.wasm";
 const FB_WIDTH = 640;
 const FB_HEIGHT = 480;
 const DEFAULT_MAP = "E1M1";
-const ZOOM_DIVISOR = 4096; // render2d computes sx = (fb_w / 2) + ((world_x - cam_x) * zoom_q8) >> 12
+const ZOOM_DIVISOR = 4096;
 const DEFAULT_ZOOM_Q8 = 256;
 const MIN_ZOOM_Q8 = 16;
 const MAX_ZOOM_Q8 = 65536;
 const PAN_SPEED_PX_PER_SEC = 420;
 const FLY_SPEED_GL_PER_SEC = 16;
-const MOUSE_SENS = 0.0024;
-const PITCH_LIMIT = (80 * Math.PI) / 180;
 const EYE_OFFSET_GL = 0.7;
 const I32_MIN = -2147483648;
 const I32_MAX = 2147483647;
-const PAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
-const FLY_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "ShiftLeft", "ShiftRight", "KeyQ", "KeyE"]);
 
 const DOM_IDS = {
   canvas: "screen", glCanvas: "gl-screen", canvasFrame: "canvas-frame", dropOverlay: "drop-overlay",
@@ -29,10 +27,16 @@ const DOM_IDS = {
   wasmStatus: "wasm-status", wasmStatusText: "wasm-status-text",
   errorBanner: "error-banner", errorTitle: "error-banner-title",
   errorMessage: "error-banner-message", errorDismiss: "error-dismiss",
-  tab3d: "tab-3d", tabMap: "tab-map", tabTiles: "tab-tiles",
-  panel3d: "panel-3d", panelMap: "panel-map", panelTiles: "panel-tiles",
+  tabPlay: "tab-play", tab3d: "tab-3d", tabMap: "tab-map", tabTiles: "tab-tiles",
+  panelPlay: "panel-play", panel3d: "panel-3d", panelMap: "panel-map", panelTiles: "panel-tiles",
   controlHint: "control-hint", stageReadout: "stage-readout", cacheBadge: "cache-badge",
   assetChips: "asset-chips", assetSummary: "asset-summary",
+  playMapBadge: "play-map-badge", playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
+  playFps: "play-stat-fps", playHp: "play-stat-hp", playAmmo: "play-stat-ammo",
+  playWeapon: "play-stat-weapon", playKeys: "play-stat-keys", playSector: "play-stat-sector",
+  playMsg: "play-stat-msg", playAudio: "play-stat-audio",
+  playHud: "play-hud", hudHp: "hud-hp", hudAmmo: "hud-ammo", hudWeapon: "hud-weapon",
+  hudKeys: "hud-keys", hudSector: "hud-sector", hudMsg: "hud-msg",
   glMapBadge: "gl-map-badge", glResetCamBtn: "gl-reset-cam-btn",
   glResGroup: "gl-res-group", glPalGroup: "gl-pal-group",
   glStatFps: "gl-stat-fps", glStatStack: "gl-stat-stack", glStatPos: "gl-stat-pos",
@@ -62,9 +66,7 @@ const state = {
   camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8,
   cam3d: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
   camStack: 0,
-  keysHeld: new Set(), dragging: false, dragPointerId: null,
-  dragLastX: 0, dragLastY: 0, dragDepth: 0,
-  glDrag: false, glDragPointerId: null, glDragLastX: 0, glDragLastY: 0,
+  dragging: false, dragPointerId: null, dragLastX: 0, dragLastY: 0, dragDepth: 0,
   tileIdx: 0, tileScale: 1,
 };
 
@@ -103,10 +105,19 @@ function ensureGlRenderer() {
   }
 }
 
+const input = createInputController(dom.glCanvas, {
+  getMode: () => state.mode,
+  onFreeCamLook(dYaw, dPitch) {
+    state.cam3d.yaw += dYaw;
+    state.cam3d.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, state.cam3d.pitch + dPitch));
+  },
+});
+
 const wasm = createWasmClient(WASM_URL, FB_WIDTH, FB_HEIGHT, {
   onError: showError,
   onTrap(err) {
-    state.keysHeld.clear();
+    playLoop.stop();
+    input.clearAll();
     if (state.rafId) cancelAnimationFrame(state.rafId);
     state.rafId = 0;
     setWasmStatus("error", "WASM trapped");
@@ -115,12 +126,21 @@ const wasm = createWasmClient(WASM_URL, FB_WIDTH, FB_HEIGHT, {
   },
 });
 
+const playLoop = createPlayLoop({
+  wasm,
+  input,
+  getRenderer: () => glRenderer,
+  onError: showError,
+  dom,
+});
+
 function updateDropOverlay() {
+  const isGlMode = state.mode === "3d" || state.mode === "play";
   const show = state.dragDepth > 0 || !(state.rffLoaded || state.artFiles.size > 0);
   dom.dropOverlay.classList.toggle("is-hidden", !show);
   dom.canvasFrame.classList.toggle("is-dragover", state.dragDepth > 0);
   dom.canvasFrame.classList.toggle("is-map-ready", state.mode === "map" && state.mapLoaded && !wasm.isDead());
-  dom.canvasFrame.classList.toggle("is-3d-ready", state.mode === "3d" && Boolean(glRenderer?.isSceneReady()) && !wasm.isDead());
+  dom.canvasFrame.classList.toggle("is-3d-ready", isGlMode && Boolean(glRenderer?.isSceneReady()) && !wasm.isDead());
   dom.canvasFrame.classList.toggle("is-dragging", state.dragging);
 }
 
@@ -189,6 +209,7 @@ function updateMapUI() {
 
 function update3dUI() {
   dom.glMapBadge.textContent = state.mapLoaded ? state.mapName : "—";
+  dom.playMapBadge.textContent = state.mapLoaded ? state.mapName : "—";
   const c = state.cam3d;
   const yawDeg = (((c.yaw * 180) / Math.PI) % 360 + 360) % 360;
   const pitchDeg = (c.pitch * 180) / Math.PI;
@@ -222,6 +243,11 @@ function update3dUI() {
     dom.stageReadout.textContent = state.mapLoaded
       ? `${state.mapName} · stack ${state.camStack} · ${resLabel}`
       : resLabel;
+  } else if (state.mode === "play") {
+    const hud = playLoop.getLastHud();
+    dom.stageReadout.textContent = state.mapLoaded && hud
+      ? `${state.mapName} · PLAY · sec ${hud.curSector} · 30 Hz`
+      : "Play E1M1";
   }
   updateDropOverlay();
 }
@@ -305,16 +331,22 @@ function resetCamera3d() {
 }
 
 function setMode(nextMode) {
-  if (nextMode !== "3d" && nextMode !== "map" && nextMode !== "tiles") return;
-  if (state.mode === "3d" && nextMode !== "3d" && document.pointerLockElement === dom.glCanvas) {
-    document.exitPointerLock?.();
+  if (nextMode !== "play" && nextMode !== "3d" && nextMode !== "map" && nextMode !== "tiles") return;
+  if ((state.mode === "3d" || state.mode === "play") && nextMode !== "3d" && nextMode !== "play") {
+    input.exitLock();
+  }
+  if (state.mode === "play" && nextMode !== "play") {
+    playLoop.stop();
   }
   state.mode = nextMode;
-  state.keysHeld.clear();
+  input.clearAll();
+  const isPlay = nextMode === "play";
   const is3d = nextMode === "3d";
   const isMap = nextMode === "map";
   const isTiles = nextMode === "tiles";
 
+  dom.tabPlay.classList.toggle("is-active", isPlay);
+  dom.tabPlay.setAttribute("aria-selected", String(isPlay));
   dom.tab3d.classList.toggle("is-active", is3d);
   dom.tab3d.setAttribute("aria-selected", String(is3d));
   dom.tabMap.classList.toggle("is-active", isMap);
@@ -322,13 +354,24 @@ function setMode(nextMode) {
   dom.tabTiles.classList.toggle("is-active", isTiles);
   dom.tabTiles.setAttribute("aria-selected", String(isTiles));
 
+  dom.panelPlay.hidden = !isPlay;
   dom.panel3d.hidden = !is3d;
   dom.panelMap.hidden = !isMap;
   dom.panelTiles.hidden = !isTiles;
-  dom.canvas.hidden = is3d;
-  dom.glCanvas.hidden = !is3d;
+  dom.canvas.hidden = is3d || isPlay;
+  dom.glCanvas.hidden = !(is3d || isPlay);
+  dom.playHud.hidden = !isPlay;
 
-  if (is3d) {
+  if (isPlay) {
+    dom.controlHint.textContent = "Click for Pointer Lock · WASD move · LMB/RMB fire · E use · Space jump · C crouch · 1-3 weapons · G grant · R reset";
+    syncGlResources(!glRenderer?.isSceneReady());
+    if (state.mapLoaded && state.rffLoaded && glRenderer?.isSceneReady()) {
+      playLoop.startSession();
+    } else {
+      playLoop.renderHud();
+    }
+    update3dUI();
+  } else if (is3d) {
     dom.controlHint.textContent = "Click canvas for Pointer Lock (or drag) · WASD/Arrows move · Space/Shift fly · R reset";
     syncGlResources(!glRenderer?.isSceneReady());
     update3dUI();
@@ -365,6 +408,7 @@ function loadAsset(kind, name, u8) {
       return false;
     }
     setAssetStatus(kind, name, true, rc, null);
+    playLoop.stop();
     if (kind === "rff") {
       state.palDirty = true;
       state.mapLoaded = false;
@@ -413,12 +457,17 @@ function loadMap(rawName) {
       return false;
     }
     clearError();
+    playLoop.stop();
     Object.assign(state, { mapLoaded: true, mapName: name, mapStats: wasm.mapStats() });
     glRenderer?.clearScene();
     resetCamera();
     if (state.tileCount > 0 && !glInitError) {
       syncGlResources(true);
-      if (state.mode !== "3d" && glRenderer?.isSceneReady()) setMode("3d");
+      if (state.mode === "play" && glRenderer?.isSceneReady()) {
+        playLoop.startSession();
+      } else if (state.mode !== "3d" && state.mode !== "play" && glRenderer?.isSceneReady()) {
+        setMode("3d");
+      }
     }
     return true;
   } catch (err) {
@@ -473,7 +522,8 @@ async function ingestEntries(entries, { persist = true } = {}) {
     update3dUI();
   } else if (loadedArt.length > 0 && state.mapLoaded && !glInitError) {
     syncGlResources(true);
-    if (state.mode !== "3d" && glRenderer?.isSceneReady()) setMode("3d");
+    if (state.mode === "play" && glRenderer?.isSceneReady()) playLoop.startSession();
+    else if (state.mode !== "3d" && state.mode !== "play" && glRenderer?.isSceneReady()) setMode("3d");
   } else if (loadedArt.length > 0 && !state.mapLoaded) {
     setMode("tiles");
   }
@@ -504,6 +554,7 @@ async function restoreCachedAssets() {
 
 async function clearCachedAssets() {
   await idbClearFiles();
+  playLoop.stop();
   state.artFiles.clear();
   glRenderer?.clearScene();
   Object.assign(state, {
@@ -513,6 +564,7 @@ async function clearCachedAssets() {
   });
   dom.statFps.textContent = "—";
   dom.glStatFps.textContent = "—";
+  dom.playFps.textContent = "—";
   clearError();
   if (!wasm.isDead()) {
     try {
@@ -530,6 +582,7 @@ async function clearCachedAssets() {
   updateMapUI();
   updateTileUI();
   update3dUI();
+  playLoop.renderHud();
 }
 
 function presentFrame(rc, title, fnName) {
@@ -539,8 +592,8 @@ function presentFrame(rc, title, fnName) {
 }
 
 function applyHeldMovement(dtSec) {
-  if (state.mode !== "map" || !state.mapLoaded || state.keysHeld.size === 0) return false;
-  const k = state.keysHeld;
+  if (state.mode !== "map" || !state.mapLoaded || input.keysHeld.size === 0) return false;
+  const k = input.keysHeld;
   const dx = (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0) - (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0);
   const dy = (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0) - (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0);
   if (dx === 0 && dy === 0) return false;
@@ -551,8 +604,8 @@ function applyHeldMovement(dtSec) {
 }
 
 function applyHeldFlyMovement(dtSec) {
-  if (state.mode !== "3d" || state.keysHeld.size === 0) return;
-  const k = state.keysHeld;
+  if (state.mode !== "3d" || input.keysHeld.size === 0) return;
+  const k = input.keysHeld;
   const fwd = (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0) - (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0);
   const strafe = (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0) - (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0);
   const vert = (k.has("Space") || k.has("KeyE") ? 1 : 0) - (k.has("ShiftLeft") || k.has("ShiftRight") || k.has("KeyQ") ? 1 : 0);
@@ -578,6 +631,18 @@ function tick(now) {
   if (wasm.isDead()) return;
   const dtSec = Math.min(0.1, Math.max(0.001, (now - state.lastFrameTime) / 1000));
   state.lastFrameTime = now;
+
+  if (state.mode === "play") {
+    playLoop.frame(dtSec);
+    if (playLoop.isActive()) {
+      const instFps = 1 / dtSec;
+      state.fpsSmoothed = state.fpsSmoothed > 0 ? state.fpsSmoothed * 0.88 + instFps * 0.12 : instFps;
+      dom.playFps.textContent = state.fpsSmoothed.toFixed(0);
+    }
+    update3dUI();
+    state.rafId = requestAnimationFrame(tick);
+    return;
+  }
 
   if (state.mode === "3d") {
     applyHeldFlyMovement(dtSec);
@@ -618,7 +683,7 @@ function tick(now) {
       dom.statFps.textContent = renderMs < 1 ? "60+" : Math.min(999, Math.round(1000 / renderMs));
     }
   }
-  if (state.dirty || (state.mode === "map" && state.mapLoaded && state.keysHeld.size > 0)) {
+  if (state.dirty || (state.mode === "map" && state.mapLoaded && input.keysHeld.size > 0)) {
     state.rafId = requestAnimationFrame(tick);
   }
 }
@@ -662,6 +727,7 @@ function isEditableTarget(target) {
 
 function bindEvents() {
   const openPicker = () => { dom.fileInput.value = ""; dom.fileInput.click(); };
+  dom.tabPlay.addEventListener("click", () => setMode("play"));
   dom.tab3d.addEventListener("click", () => setMode("3d"));
   dom.tabMap.addEventListener("click", () => setMode("map"));
   dom.tabTiles.addEventListener("click", () => setMode("tiles"));
@@ -670,6 +736,8 @@ function bindEvents() {
   dom.pickFilesBtn.addEventListener("click", openPicker);
   dom.fileInput.addEventListener("change", (e) => handleFileList(e.target.files));
   dom.clearCacheBtn.addEventListener("click", clearCachedAssets);
+  dom.playResetBtn.addEventListener("click", () => input.queueReset());
+  dom.playGrantBtn.addEventListener("click", () => input.queueGrantWeapons());
 
   const isFileDrag = (e) => Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
   const onDrag = (delta, cb) => (e) => {
@@ -706,40 +774,7 @@ function bindEvents() {
     update3dUI();
   });
 
-  dom.glCanvas.addEventListener("pointerdown", (e) => {
-    if (state.mode !== "3d" || e.button !== 0) return;
-    state.glDrag = true;
-    state.glDragPointerId = e.pointerId;
-    state.glDragLastX = e.clientX;
-    state.glDragLastY = e.clientY;
-    dom.glCanvas.setPointerCapture(e.pointerId);
-    if (document.pointerLockElement !== dom.glCanvas && dom.glCanvas.requestPointerLock) {
-      const lockRes = dom.glCanvas.requestPointerLock();
-      if (lockRes && typeof lockRes.catch === "function") lockRes.catch(() => {});
-    }
-  });
-  dom.glCanvas.addEventListener("pointermove", (e) => {
-    if (state.mode !== "3d" || document.pointerLockElement === dom.glCanvas) return;
-    if (!state.glDrag || e.pointerId !== state.glDragPointerId) return;
-    const dx = e.clientX - state.glDragLastX;
-    const dy = e.clientY - state.glDragLastY;
-    state.glDragLastX = e.clientX;
-    state.glDragLastY = e.clientY;
-    state.cam3d.yaw += dx * MOUSE_SENS;
-    state.cam3d.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, state.cam3d.pitch - dy * MOUSE_SENS));
-  });
-  const endGlDrag = (e) => {
-    if (!state.glDrag || (e && e.pointerId !== state.glDragPointerId)) return;
-    state.glDrag = false;
-    state.glDragPointerId = null;
-  };
-  dom.glCanvas.addEventListener("pointerup", endGlDrag);
-  dom.glCanvas.addEventListener("pointercancel", endGlDrag);
-  document.addEventListener("mousemove", (e) => {
-    if (state.mode !== "3d" || document.pointerLockElement !== dom.glCanvas) return;
-    state.cam3d.yaw += e.movementX * MOUSE_SENS;
-    state.cam3d.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, state.cam3d.pitch - e.movementY * MOUSE_SENS));
-  });
+  input.bindPointerEvents();
 
   dom.canvas.addEventListener("pointerdown", (e) => {
     if (state.mode !== "map" || !state.mapLoaded || e.button !== 0) return;
@@ -792,10 +827,17 @@ function bindEvents() {
 
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return;
+    if (state.mode === "play") {
+      if (PLAY_KEYS.has(e.code)) {
+        e.preventDefault();
+        input.handlePlayKeyDown(e.code, e.repeat);
+      }
+      return;
+    }
     if (state.mode === "3d") {
       if (FLY_KEYS.has(e.code)) {
         e.preventDefault();
-        state.keysHeld.add(e.code);
+        input.keysHeld.add(e.code);
       } else if (e.code === "KeyR") {
         e.preventDefault();
         resetCamera3d();
@@ -812,7 +854,7 @@ function bindEvents() {
     if (!state.mapLoaded) return;
     if (PAN_KEYS.has(e.code)) {
       e.preventDefault();
-      state.keysHeld.add(e.code);
+      input.keysHeld.add(e.code);
       markDirty();
     } else if (e.key === "+" || e.key === "=" || e.key === "-" || e.key === "_") {
       e.preventDefault();
@@ -822,10 +864,11 @@ function bindEvents() {
       resetCamera();
     }
   });
-  window.addEventListener("keyup", (e) => state.keysHeld.delete(e.code));
-  window.addEventListener("blur", () => state.keysHeld.clear());
+  window.addEventListener("keyup", (e) => input.keysHeld.delete(e.code));
+  window.addEventListener("blur", () => input.clearAll());
   window.addEventListener("pagehide", (e) => {
     if (!e.persisted) {
+      playLoop.stop();
       glRenderer?.dispose();
       glRenderer = null;
       wasm.close();
@@ -839,6 +882,7 @@ async function boot() {
   updateMapUI();
   updateTileUI();
   update3dUI();
+  playLoop.renderHud();
   clearCanvasPlaceholder();
   setWasmStatus("loading", "Loading WASM…");
   try {

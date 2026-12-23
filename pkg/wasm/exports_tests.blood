@@ -371,3 +371,135 @@ test "b2 phase 1 scene exports on synthetic RFF/ART/MAP" {
     assert(b2_scene_dirty_ranges(h, mut dirty) == B2_ERR_BAD_HANDLE)
     assert(b2_ror_links(h, mut ror_buf) == B2_ERR_BAD_HANDLE)
 }
+
+fn read_u32_le_buf(buf: [u8], at: u64) -> u32 {
+    let r = std.bytes.Reader.new(buf[at..(at + 4u64)])
+    r.u32_le() ?? 0u32
+}
+
+fn read_i32_le_buf(buf: [u8], at: u64) -> i32 {
+    read_u32_le_buf(buf, at).to_i32()
+}
+
+fn read_f32_le_buf(buf: [u8], at: u64) -> f32 {
+    std.f32.from_bits(read_u32_le_buf(buf, at))
+}
+
+fn make_zero_bytes(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    for _i in 0u64..n {
+        v.push_byte(0u8)
+    }
+    v
+}
+
+test "b2 phase 2 sim exports error handling" {
+    let h = b2_open(64u32, 48u32)
+    assert(h != 0u64)
+
+    let hud = make_zero_bytes(64u64)
+    let short_hud = make_zero_bytes(63u64)
+    let audio = make_zero_bytes(28u64 * 8u64)
+    let qav = make_zero_bytes(256u64)
+    let short_qav = make_zero_bytes(255u64)
+
+    assert(b2_sim_reset(0u64) == B2_ERR_BAD_HANDLE)
+    assert(b2_sim_tick(0u64, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_BAD_HANDLE)
+    assert(b2_sim_pop_audio(0u64, mut audio.view_of_mut()) == B2_ERR_BAD_HANDLE)
+    assert(b2_qav_quads(0u64, mut qav.view_of_mut()) == B2_ERR_BAD_HANDLE)
+
+    assert(b2_sim_reset(h) == B2_ERR_NO_RFF)
+    assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut short_hud.view_of_mut()) == B2_ERR_BUFFER_TOO_SMALL)
+    assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
+    assert(b2_sim_pop_audio(h, mut audio.view_of_mut()) == 0i32)
+    assert(b2_qav_quads(h, mut short_qav.view_of_mut()) == B2_ERR_BUFFER_TOO_SMALL)
+    assert(b2_qav_quads(h, mut qav.view_of_mut()) == 0i32)
+
+    let rff = make_rff_v2(true, false)
+    assert(b2_load_rff(h, rff.view_of()) == 2i32)
+    assert(b2_sim_reset(h) == B2_ERR_NO_MAP)
+
+    b2_close(h)
+}
+
+test "b2 phase 2 sim exports real E1M1 lifecycle, weapons, sprites, dirty overflow, reload" {
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 32u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let art0_bytes = std.sys.Fs.read_regular_bounded("assets/TILES000.ART", max_bytes)?
+        let h = b2_open(640u32, 480u32)
+        assert(h != 0u64)
+
+        assert(b2_load_rff(h, rff_bytes.view_of()) >= 600i32)
+        assert(b2_load_art(h, art0_bytes.view_of()) > 0i32)
+        let e1m1 = std.bytes.of_str("E1M1")
+        assert(b2_load_map(h, e1m1.view_of()) == 155i32)
+        assert(b2_sim_reset(h) == B2_OK)
+
+        let hud = make_zero_bytes(64u64)
+        let qav = make_zero_bytes(256u64)
+        let audio = make_zero_bytes(28u64 * 16u64)
+
+        let q0 = b2_qav_quads(h, mut qav.view_of_mut())
+        assert(q0 > 0i32)
+
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) >= 0i32)
+        let start_x = read_f32_le_buf(hud.view_of(), 44u64)
+        let start_z = read_f32_le_buf(hud.view_of(), 52u64)
+        assert(read_i32_le_buf(hud.view_of(), 0u64) == 100i32)
+        assert(read_i32_le_buf(hud.view_of(), 20u64) == 1i32)
+        assert(read_u32_le_buf(hud.view_of(), 36u64) == 22u32)
+
+        for _i in 0u32..12u32 {
+            let rc = b2_sim_tick(h, 0u32, 127i32, 0i32, 0i32, 0i32, mut hud.view_of_mut())
+            assert(rc >= 0i32)
+        }
+        let end_x = read_f32_le_buf(hud.view_of(), 44u64)
+        let end_z = read_f32_le_buf(hud.view_of(), 52u64)
+        let dx = end_x - start_x
+        let dz = end_z - start_z
+        assert((dx * dx + dz * dz) > 0.01f32)
+
+        // Grant test weapons (bit12) and switch to Flare (slot 2), wait lower+raise, fire.
+        let switch_flare = sim.INPUT_GRANT_TEST_WEAPONS | (2u32 << sim.INPUT_WPN_SLOT_SHIFT)
+        let _r1 = b2_sim_tick(h, switch_flare, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut())
+        for _i in 0u32..20u32 {
+            let _r = b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut())
+        }
+        assert(read_i32_le_buf(hud.view_of(), 20u64) == 2i32)
+        let _rf = b2_sim_tick(h, sim.INPUT_FIRE, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut())
+        for _i in 0u32..6u32 {
+            let _r = b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut())
+        }
+        let drained = b2_sim_pop_audio(h, mut audio.view_of_mut())
+        assert(drained >= 1i32)
+        let saw_flare_fire = false
+        for i in 0u64..drained.to_u64() {
+            let sfx = read_i32_le_buf(audio.view_of(), i * 28u64)
+            if sfx == sim.SFX_FLARE_FIRE {
+                saw_flare_fire = true
+            }
+        }
+        assert(saw_flare_fire)
+        assert(b2_sim_pop_audio(h, mut audio.view_of_mut()) == 0i32)
+
+        // Check dirty ranges handle full rebuild overflow or normal triples cleanly.
+        let dirty: [i32; 12] = [0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+        let drc = b2_scene_dirty_ranges(h, mut dirty)
+        assert(drc == B2_ERR_OVERFLOW || drc >= 0i32)
+        assert(b2_scene_dirty_ranges(h, mut dirty) == 0i32)
+
+        // Sprites use live World.geo + ActorStore.
+        let sp_counts: [u32; 2] = [0u32, 0u32]
+        let sp_buf = make_zero_bytes(36u64)
+        let spr_small = b2_scene_build_sprites(h, end_x, 0.0f32, end_z, 0.0f32, -1i32, mut sp_counts, mut sp_buf.view_of_mut())
+        assert(spr_small == B2_ERR_BUFFER_TOO_SMALL)
+        assert(sp_counts[0u64] + sp_counts[1u64] > 0u32)
+
+        // Reloading map clears Session.world so b2_sim_tick fails with B2_ERR_NO_MAP until reset.
+        assert(b2_load_map(h, e1m1.view_of()) == 155i32)
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) == B2_ERR_NO_MAP)
+
+        b2_close(h)
+    }
+}

@@ -14,6 +14,12 @@ const TRANS_BYTES = 65536;
 const SCENE_VERTEX_BYTES = 36;
 const DRAW_RANGE_BYTES = 16;
 const ROR_LINK_BYTES = 40;
+const HUD_SNAPSHOT_BYTES = 64;
+const AUDIO_EVENT_BYTES = 28;
+const AUDIO_MAX_BATCH = 32;
+const QAV_QUAD_BYTES = 32;
+const QAV_MAX_QUADS = 8;
+const QAV_OUT_BYTES = QAV_QUAD_BYTES * QAV_MAX_QUADS;
 const B2_ERR_BUFFER_TOO_SMALL = -8;
 const B2_ERR_OVERFLOW = -10;
 const VERT_COPY_CHUNK_VERTS = 4096;
@@ -44,6 +50,10 @@ const REQUIRED_B2_EXPORTS = [
   "b2_scene_dirty_ranges",
   "b2_ror_links",
   "b2_scene_build_sprites",
+  "b2_sim_reset",
+  "b2_sim_tick",
+  "b2_sim_pop_audio",
+  "b2_qav_quads",
 ];
 
 const textEncoder = new TextEncoder();
@@ -84,6 +94,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   let spriteCountsPtr = 0;
   let spriteOutPtr = 0;
   let spriteOutCap = 0;
+  let hudPtr = 0;
+  let audioPtr = 0;
+  let qavPtr = 0;
   let spriteJsBuf = new Uint8Array(0);
   let ready = false;
   let dead = false;
@@ -98,6 +111,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     spriteCountsPtr = 0;
     spriteOutPtr = 0;
     spriteOutCap = 0;
+    hudPtr = 0;
+    audioPtr = 0;
+    qavPtr = 0;
     if (onTrap) onTrap(err);
   }
 
@@ -211,6 +227,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     let nextFbPtr = 0;
     let nextStatsPtr = 0;
     let nextSpriteCountsPtr = 0;
+    let nextHudPtr = 0;
+    let nextAudioPtr = 0;
+    let nextQavPtr = 0;
     try {
       nextHandle = exports.b2_open(width, height);
       if (typeof nextHandle !== "bigint" || nextHandle === 0n) {
@@ -219,11 +238,17 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
       nextFbPtr = allocBytes(fbBytes);
       nextStatsPtr = allocBytes(STATS_BYTES);
       nextSpriteCountsPtr = allocBytes(8);
+      nextHudPtr = allocBytes(HUD_SNAPSHOT_BYTES);
+      nextAudioPtr = allocBytes(AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
+      nextQavPtr = allocBytes(QAV_OUT_BYTES);
     } catch (err) {
       if (err instanceof WebAssembly.RuntimeError) {
         markDead(err);
       } else if (!dead && nextHandle !== 0n) {
         try {
+          if (nextQavPtr !== 0) freeBytes(nextQavPtr, QAV_OUT_BYTES);
+          if (nextAudioPtr !== 0) freeBytes(nextAudioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
+          if (nextHudPtr !== 0) freeBytes(nextHudPtr, HUD_SNAPSHOT_BYTES);
           if (nextSpriteCountsPtr !== 0) freeBytes(nextSpriteCountsPtr, 8);
           if (nextStatsPtr !== 0) freeBytes(nextStatsPtr, STATS_BYTES);
           if (nextFbPtr !== 0) freeBytes(nextFbPtr, fbBytes);
@@ -238,6 +263,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     fbPtr = nextFbPtr;
     statsPtr = nextStatsPtr;
     spriteCountsPtr = nextSpriteCountsPtr;
+    hudPtr = nextHudPtr;
+    audioPtr = nextAudioPtr;
+    qavPtr = nextQavPtr;
     ready = true;
     return true;
   }
@@ -245,6 +273,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   function closeSession() {
     if (!exports || dead || handle === 0n) return;
     try {
+      if (qavPtr !== 0) exports.blood_free(qavPtr, QAV_OUT_BYTES);
+      if (audioPtr !== 0) exports.blood_free(audioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
+      if (hudPtr !== 0) exports.blood_free(hudPtr, HUD_SNAPSHOT_BYTES);
       if (spriteOutPtr !== 0) exports.blood_free(spriteOutPtr, spriteOutCap);
       if (spriteCountsPtr !== 0) exports.blood_free(spriteCountsPtr, 8);
       if (statsPtr !== 0) exports.blood_free(statsPtr, STATS_BYTES);
@@ -263,6 +294,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     spriteCountsPtr = 0;
     spriteOutPtr = 0;
     spriteOutCap = 0;
+    hudPtr = 0;
+    audioPtr = 0;
+    qavPtr = 0;
     ready = false;
   }
 
@@ -496,23 +530,27 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return callWasm("b2_camera_stack", (e, h) => e.b2_camera_stack(h, sectId | 0)) ?? -1;
   }
 
-  function sceneCopyVerts(pass, totalVerts) {
-    if (!ready || dead || totalVerts <= 0) return new Uint8Array(0);
-    const out = new Uint8Array(totalVerts * SCENE_VERTEX_BYTES);
-    const chunkBytes = Math.min(totalVerts, VERT_COPY_CHUNK_VERTS) * SCENE_VERTEX_BYTES;
+  function sceneCopyVertsRange(pass, startVert, countVert) {
+    if (!ready || dead || countVert <= 0) return new Uint8Array(0);
+    const out = new Uint8Array(countVert * SCENE_VERTEX_BYTES);
+    const chunkBytes = Math.min(countVert, VERT_COPY_CHUNK_VERTS) * SCENE_VERTEX_BYTES;
     const ok = withTempOut(chunkBytes, (ptr) => {
       let copied = 0;
-      while (copied < totalVerts) {
-        const want = Math.min(VERT_COPY_CHUNK_VERTS, totalVerts - copied);
-        const rc = exports.b2_scene_copy_verts(handle, pass >>> 0, copied >>> 0, ptr, want * SCENE_VERTEX_BYTES);
+      while (copied < countVert) {
+        const want = Math.min(VERT_COPY_CHUNK_VERTS, countVert - copied);
+        const rc = exports.b2_scene_copy_verts(handle, pass >>> 0, (startVert + copied) >>> 0, ptr, want * SCENE_VERTEX_BYTES);
         if (rc <= 0) break;
         const src = new Uint8Array(exports.memory.buffer, ptr, rc * SCENE_VERTEX_BYTES);
         out.set(src, copied * SCENE_VERTEX_BYTES);
         copied += rc;
       }
-      return copied === totalVerts;
+      return copied === countVert;
     });
     return ok ? out : new Uint8Array(0);
+  }
+
+  function sceneCopyVerts(pass, totalVerts) {
+    return sceneCopyVertsRange(pass, 0, totalVerts);
   }
 
   function sceneDirtyRanges(maxTriples = 64) {
@@ -618,6 +656,104 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     }) ?? null;
   }
 
+  function simReset() {
+    return callWasm("b2_sim_reset", (e, h) => e.b2_sim_reset(h));
+  }
+
+  function simTick({ inputBits = 0, moveFwd = 0, moveSide = 0, yawDelta = 0, pitchDelta = 0 } = {}) {
+    if (!ready || dead || hudPtr === 0) return null;
+    return callWasm("b2_sim_tick", (e, h) => {
+      const rc = e.b2_sim_tick(
+        h,
+        inputBits >>> 0,
+        moveFwd | 0,
+        moveSide | 0,
+        yawDelta | 0,
+        pitchDelta | 0,
+        hudPtr,
+        HUD_SNAPSHOT_BYTES
+      );
+      if (rc < 0) return { error: rc, audioCount: 0, hud: null };
+      const view = new DataView(e.memory.buffer, hudPtr, HUD_SNAPSHOT_BYTES);
+      return {
+        error: 0,
+        audioCount: rc,
+        hud: {
+          health: view.getInt32(0, true),
+          armorBasic: view.getInt32(4, true),
+          armorBody: view.getInt32(8, true),
+          armorFire: view.getInt32(12, true),
+          armorSpirit: view.getInt32(16, true),
+          weaponId: view.getInt32(20, true),
+          ammoCur: view.getInt32(24, true),
+          ammoReserve: view.getInt32(28, true),
+          keysMask: view.getUint32(32, true),
+          curSector: view.getUint32(36, true),
+          msgId: view.getUint32(40, true),
+          eyePos: [
+            view.getFloat32(44, true),
+            view.getFloat32(48, true),
+            view.getFloat32(52, true),
+          ],
+          yawRad: view.getFloat32(56, true),
+          pitchRad: view.getFloat32(60, true),
+        },
+      };
+    }) ?? null;
+  }
+
+  function simPopAudio() {
+    if (!ready || dead || audioPtr === 0) return [];
+    const maxBytes = AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH;
+    return callWasm("b2_sim_pop_audio", (e, h) => {
+      const rc = e.b2_sim_pop_audio(h, audioPtr, maxBytes);
+      if (rc <= 0) return [];
+      const view = new DataView(e.memory.buffer, audioPtr, rc * AUDIO_EVENT_BYTES);
+      const out = [];
+      for (let i = 0; i < rc; i++) {
+        const o = i * AUDIO_EVENT_BYTES;
+        out.push({
+          sfxId: view.getInt32(o, true),
+          chanId: view.getInt32(o + 4, true),
+          pos: [
+            view.getFloat32(o + 8, true),
+            view.getFloat32(o + 12, true),
+            view.getFloat32(o + 16, true),
+          ],
+          flags: view.getUint8(o + 20),
+          vol: view.getUint8(o + 21),
+          pitchQ16: view.getInt32(o + 24, true),
+        });
+      }
+      return out;
+    }) ?? [];
+  }
+
+  function qavQuads() {
+    if (!ready || dead || qavPtr === 0) return [];
+    return callWasm("b2_qav_quads", (e, h) => {
+      const rc = e.b2_qav_quads(h, qavPtr, QAV_OUT_BYTES);
+      if (rc <= 0) return [];
+      const view = new DataView(e.memory.buffer, qavPtr, rc * QAV_QUAD_BYTES);
+      const out = [];
+      for (let i = 0; i < rc; i++) {
+        const o = i * QAV_QUAD_BYTES;
+        out.push({
+          tileId: view.getInt32(o, true),
+          centerX: view.getFloat32(o + 4, true),
+          centerY: view.getFloat32(o + 8, true),
+          scaleX: view.getFloat32(o + 12, true),
+          scaleY: view.getFloat32(o + 16, true),
+          angleRad: view.getFloat32(o + 20, true),
+          shade: view.getInt8(o + 24),
+          palId: view.getUint8(o + 25),
+          statFlags: view.getUint16(o + 26, true),
+        });
+      }
+      return out;
+    }) ?? [];
+  }
+
   return {
     init,
     reset,
@@ -642,9 +778,14 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     sceneDrawRanges,
     cameraStack,
     sceneCopyVerts,
+    sceneCopyVertsRange,
     sceneDirtyRanges,
     rorLinks,
     sceneBuildSprites,
+    simReset,
+    simTick,
+    simPopAudio,
+    qavQuads,
     isReady: () => ready && !dead && handle !== 0n,
     isDead: () => dead,
   };
