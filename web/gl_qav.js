@@ -3,7 +3,7 @@
 import { QAV_FRAG_SRC, QAV_VERT_SRC, createProgram } from "./gl_shaders.js";
 
 const MAX_QAV_QUADS = 8;
-export const MAX_UI_QUADS = 96;
+export const MAX_UI_QUADS = 128;
 const VERTS_PER_QUAD = 6;
 const FLOATS_PER_VERT = 8;
 const VERT_BYTES = FLOATS_PER_VERT * 4;

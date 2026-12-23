@@ -582,3 +582,68 @@ test "b2 phase 3 sound exports error handling and real SOUNDS.RFF" {
 
     b2_close(h)
 }
+
+test "b2 phase 4 sim exports: reset_skill, ambient_state, sector_fx_state" {
+    let amb = make_zero_bytes(64u64 * 8u64)
+    let amb_small = make_zero_bytes(8u64)
+    let fx = make_zero_bytes(155u64 * 4u64)
+    let fx_small = make_zero_bytes(155u64 * 4u64 - 1u64)
+
+    assert(b2_sim_reset_skill(0u64, 2u32) == B2_ERR_BAD_HANDLE)
+    assert(b2_sim_ambient_state(0u64, mut amb.view_of_mut()) == B2_ERR_BAD_HANDLE)
+    assert(b2_sector_fx_state(0u64, mut fx.view_of_mut()) == B2_ERR_BAD_HANDLE)
+
+    let h = b2_open(64u32, 48u32)
+    assert(h != 0u64)
+    assert(b2_sim_reset_skill(h, 5u32) == B2_ERR_INVALID_ARG)
+    assert(b2_sim_reset_skill(h, 99u32) == B2_ERR_INVALID_ARG)
+    assert(b2_sim_reset_skill(h, 0u32) == B2_ERR_NO_RFF)
+    assert(b2_sim_ambient_state(h, mut amb.view_of_mut()) == 0i32)
+    assert(b2_sector_fx_state(h, mut fx.view_of_mut()) == 0i32)
+
+    provide { std.sys.SystemFs } {
+        let max_bytes: u64 = 40u64 * 1024u64 * 1024u64
+        let rff_bytes = std.sys.Fs.read_regular_bounded("assets/BLOOD.RFF", max_bytes)?
+        let art0_bytes = std.sys.Fs.read_regular_bounded("assets/TILES000.ART", max_bytes)?
+        assert(b2_load_rff(h, rff_bytes.view_of()) >= 600i32)
+        assert(b2_load_art(h, art0_bytes.view_of()) > 0i32)
+        let e1m1 = std.bytes.of_str("E1M1")
+        assert(b2_load_map(h, e1m1.view_of()) == 155i32)
+
+        let hud = make_zero_bytes(sim.HUD_SNAPSHOT_BYTES)
+        let expected_kills: [u16; 5] = [10u16, 13u16, 18u16, 25u16, 26u16]
+        for sk in 0u32..5u32 {
+            assert(b2_sim_reset_skill(h, sk) == B2_OK)
+            assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) >= 0i32)
+            let kr = std.bytes.Reader.new(hud.view_of()[158u64..160u64])
+            let kt = kr.u16_le() ?? 0u16
+            assert(kt == expected_kills[sk.to_u64()])
+        }
+        assert(b2_sim_reset_skill(h, 5u32) == B2_ERR_INVALID_ARG)
+
+        assert(b2_sim_reset(h) == B2_OK)
+        assert(b2_sim_tick(h, 0u32, 0i32, 0i32, 0i32, 0i32, mut hud.view_of_mut()) >= 0i32)
+        let kr_def = std.bytes.Reader.new(hud.view_of()[158u64..160u64])
+        let kt_default = kr_def.u16_le() ?? 0u16
+        assert(kt_default == 18u16)
+
+        assert(b2_sim_ambient_state(h, mut amb_small.view_of_mut()) == 1i32)
+        let namb = b2_sim_ambient_state(h, mut amb.view_of_mut())
+        assert(namb == 9i32)
+        for i in 0u64..namb.to_u64() {
+            let sfx = read_i32_le_buf(amb.view_of(), i * 8u64)
+            let vol = read_i32_le_buf(amb.view_of(), i * 8u64 + 4u64)
+            assert(sfx > 0i32)
+            assert(vol >= 0i32 && vol <= 127i32)
+        }
+
+        assert(b2_sector_fx_state(h, mut fx_small.view_of_mut()) == B2_ERR_BUFFER_TOO_SMALL)
+        assert(b2_sector_fx_state(h, mut fx.view_of_mut()) == 155i32)
+        let fx_flags_79 = fx.view_of()[79u64 * 4u64 + 1u64]
+        assert((fx_flags_79 & sim.SECTOR_FX_PAN_FLOOR) != 0u8)
+        let fx_flags_66 = fx.view_of()[66u64 * 4u64 + 1u64]
+        assert((fx_flags_66 & sim.SECTOR_FX_SHADE_FLOOR) != 0u8)
+    }
+
+    b2_close(h)
+}

@@ -1,73 +1,27 @@
-// Fixed 30 Hz Play E1M1 simulation loop, WebAudio 3D event pump, classic HUD, and screen tints.
+// Fixed 30 Hz Play E1M1 simulation loop, ambient/3D audio pump, sector FX sync, and intermission flow.
 
 import { buildBloodHudQuads } from "./hud.js";
-import { INPUT_JUMP, INPUT_USE } from "./input.js";
+import { INPUT_JUMP, INPUT_USE, INPUT_USE_ITEM } from "./input.js";
 
 const SIM_DT = 1 / 30;
 const MAX_FRAME_DT = 0.1;
 const MAX_CATCH_UP_TICKS = 4;
+const HUD_FLAG_DEAD = 1;
+const HUD_FLAG_LEVEL_EXITED = 2;
 
-const WEAPON_NAMES = {
-  1: "Pitchfork",
-  2: "Flare Gun",
-  3: "Shotgun",
-};
-
-const MSG_TEXT = {
-  0: "",
-  1: "Locked",
-  2: "Picked up item",
-  3: "Level complete — press R to restart",
-  4: "Dead — press R / Use / Jump to restart",
-};
-
-function formatKeys(mask) {
-  const names = [];
-  if (mask & 1) names.push("Skull");
-  if (mask & 2) names.push("Eye");
-  if (mask & 4) names.push("Fire");
-  if (mask & 8) names.push("Dagger");
-  if (mask & 16) names.push("Spider");
-  if (mask & 32) names.push("Moon");
-  return names.length > 0 ? names.join(", ") : "None";
-}
-
-export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }) {
+export function createPlayLoop({ wasm, input, audio, getRenderer, onError, gameUi }) {
   let active = false;
   let accum = 0;
   let clock120 = 0;
+  let deadTicks = 0;
   let lastHud = null;
   let lastQavQuads = [];
   let audioTotal = 0;
   let lastSfxId = 0;
+  let curSkill = 2;
 
   function renderHud(classicHudVisible = false) {
-    const h = lastHud;
-    const weapon = h ? (WEAPON_NAMES[h.weaponId] || `#${h.weaponId}`) : "—";
-    const ammo = h ? (h.ammoCur < 0 ? "∞" : `${h.ammoCur} / ${h.ammoReserve}`) : "—";
-    const keys = h ? formatKeys(h.keysMask) : "—";
-    const msg = h ? (MSG_TEXT[h.msgId] || "") : "";
-    const sector = h ? String(h.curSector) : "—";
-    const audioStr = audioTotal > 0 ? `${audioTotal} (last ${lastSfxId})` : "0";
-
-    if (dom.playHp) dom.playHp.textContent = h ? String(h.health) : "—";
-    if (dom.playAmmo) dom.playAmmo.textContent = ammo;
-    if (dom.playWeapon) dom.playWeapon.textContent = weapon;
-    if (dom.playKeys) dom.playKeys.textContent = keys;
-    if (dom.playSector) dom.playSector.textContent = sector;
-    if (dom.playMsg) dom.playMsg.textContent = msg || "—";
-    if (dom.playAudio) dom.playAudio.textContent = audioStr;
-
-    if (dom.hudHp) dom.hudHp.textContent = h ? `HP ${h.health}` : "HP —";
-    if (dom.hudAmmo) dom.hudAmmo.textContent = h ? `AMMO ${ammo}` : "AMMO —";
-    if (dom.hudWeapon) dom.hudWeapon.textContent = weapon;
-    if (dom.hudKeys) dom.hudKeys.textContent = `KEYS ${keys}`;
-    if (dom.hudSector) dom.hudSector.textContent = `SEC ${sector}`;
-    if (dom.hudBar) dom.hudBar.hidden = classicHudVisible;
-    if (dom.hudMsg) {
-      dom.hudMsg.textContent = msg;
-      dom.hudMsg.hidden = !msg;
-    }
+    gameUi?.updateHud(lastHud, { classicHudVisible, audioTotal, lastSfxId });
   }
 
   function drainAudio() {
@@ -80,6 +34,17 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     }
   }
 
+  function syncWorldFx(glr, exited) {
+    if (glr && typeof wasm.sectorFxState === "function") {
+      glr.updateSectorFx(wasm.sectorFxState());
+    }
+    if (exited) {
+      audio?.stopAmbientVoices?.();
+    } else if (audio && typeof audio.updateAmbientChannels === "function") {
+      audio.updateAmbientChannels(wasm.ambientState());
+    }
+  }
+
   function failSession(title, message) {
     stop();
     renderHud(false);
@@ -87,11 +52,13 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     return false;
   }
 
-  function startSession() {
+  function startSession(skillOverride) {
     if (!wasm.isReady()) return false;
-    const rc = wasm.simReset();
+    const skill = skillOverride !== undefined ? Math.max(0, Math.min(4, skillOverride | 0)) : curSkill;
+    curSkill = skill;
+    const rc = typeof wasm.resetSkill === "function" ? wasm.resetSkill(skill) : wasm.simReset();
     if (rc === undefined || rc < 0) {
-      return failSession("Could not start Play E1M1", `b2_sim_reset returned error code ${rc}.`);
+      return failSession("Could not start Play E1M1", `b2_sim_reset_skill(${skill}) returned error code ${rc}.`);
     }
     const glr = getRenderer();
     if (glr) {
@@ -101,9 +68,11 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
       }
     }
     audio?.stopAllVoices();
+    gameUi?.hideIntermission();
     active = true;
     accum = 0;
     clock120 = 0;
+    deadTicks = 0;
     audioTotal = 0;
     lastSfxId = 0;
     input.clearAll();
@@ -115,6 +84,7 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     clock120 = 4;
     if (initial.audioCount > 0) drainAudio();
     lastQavQuads = wasm.qavQuads();
+    syncWorldFx(glr, (lastHud.flags & HUD_FLAG_LEVEL_EXITED) !== 0);
     audio?.setMusicActive(true);
     renderHud(Boolean(glr && glr.getAtlas().getTileMetrics(2200).width > 0));
     return true;
@@ -123,10 +93,12 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
   function stop() {
     active = false;
     accum = 0;
+    deadTicks = 0;
     lastHud = null;
     lastQavQuads = [];
     audioTotal = 0;
     lastSfxId = 0;
+    gameUi?.hideIntermission();
     audio?.stopAllVoices();
     audio?.setMusicActive(false);
   }
@@ -148,8 +120,18 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
         return;
       }
 
+      const exited = Boolean(lastHud && (lastHud.flags & HUD_FLAG_LEVEL_EXITED) !== 0);
       const simIn = input.consumeSimInput();
-      if (lastHud && lastHud.msgId === 4 && (simIn.inputBits & (INPUT_USE | INPUT_JUMP)) !== 0) {
+      if (exited) {
+        if ((simIn.inputBits & (INPUT_USE_ITEM | INPUT_JUMP)) !== 0) {
+          startSession();
+          return;
+        }
+        continue;
+      }
+
+      const isDead = Boolean(lastHud && (lastHud.flags & HUD_FLAG_DEAD) !== 0);
+      if (isDead && deadTicks > 60 && (simIn.inputBits & INPUT_USE) !== 0) {
         startSession();
         return;
       }
@@ -160,6 +142,11 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
         return;
       }
       lastHud = res.hud;
+      if ((lastHud.flags & HUD_FLAG_DEAD) !== 0) {
+        deadTicks += 1;
+      } else {
+        deadTicks = 0;
+      }
       clock120 += 4;
       if (res.audioCount > 0) drainAudio();
     }
@@ -171,15 +158,18 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     glr.syncDirtyScene(wasm);
     if (!lastHud) return;
 
-    // pkg/sim emits raw Build yaw radians (0 = +X); mat4LookDir & sprites expect GL yaw (0 = -Z).
+    const exited = (lastHud.flags & HUD_FLAG_LEVEL_EXITED) !== 0;
+    syncWorldFx(glr, exited);
+
+    // pkg/sim emits raw Build yaw radians (0 = +X); mat4LookDirRoll & sprites expect GL yaw (0 = -Z).
     const viewYaw = lastHud.yawRad + Math.PI * 0.5;
     audio?.updateListener(lastHud.eyePos, viewYaw, lastHud.pitchRad);
     glr.setPal(lastHud.palId);
 
     const isRunning = input.keysHeld.has("ShiftLeft") || input.keysHeld.has("ShiftRight");
-    const hudQuads = buildBloodHudQuads(lastHud, glr.getAtlas(), { clock120, isRunning });
+    const hudQuads = exited ? [] : buildBloodHudQuads(lastHud, glr.getAtlas(), { clock120, isRunning });
     if (ticks > 0) {
-      lastQavQuads = wasm.qavQuads();
+      lastQavQuads = exited ? [] : wasm.qavQuads();
       renderHud(hudQuads.length > 0);
     }
 
@@ -189,11 +179,13 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
       z: lastHud.eyePos[2],
       yaw: viewYaw,
       pitch: lastHud.pitchRad,
+      roll: lastHud.deathRollRad || 0,
     };
     const screenTint = {
       pain: lastHud.painEffect,
       pickup: lastHud.pickupEffect,
       blind: lastHud.blindEffect,
+      choke: lastHud.chokeEffect || 0,
     };
     const curStack = wasm.cameraStack(lastHud.curSector);
     glr.render(wasm, cam, curStack >= 0 ? curStack : 0, clock120 / 120, lastQavQuads, hudQuads, screenTint);
@@ -205,6 +197,8 @@ export function createPlayLoop({ wasm, input, audio, getRenderer, onError, dom }
     frame,
     renderHud,
     isActive: () => active,
+    setSkill: (sk) => { curSkill = Math.max(0, Math.min(4, sk | 0)); },
+    getSkill: () => curSkill,
     getLastHud: () => lastHud,
     getAudioTotal: () => audioTotal,
   };

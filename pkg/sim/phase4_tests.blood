@@ -1,0 +1,349 @@
+namespace sim
+
+fn make_input(bits: u32) -> SimInput {
+    SimInput {
+        input_bits: bits,
+        move_fwd: 0i32,
+        move_side: 0i32,
+        yaw_delta: 0i32,
+        pitch_delta: 0i32,
+    }
+}
+
+fn spawn_test_cultist(mut world: World, x: i32, y: i32, z: i32, hp: i32) -> SpriteId {
+    world.actors.spawn(
+        x, y, z, 0i16, SectorId { raw: 0u16 },
+        STAT_DUDE, DUDE_CULTIST_SHOTGUN, 2825i16,
+        CSTAT_SPR_BLOCK_HITSCAN | CSTAT_SPR_YCENTER,
+        0i8, 0u8, 32u8, 40u8, 40u8, 0i8, 0i8,
+        XIdx { raw: 0u16 }, hp,
+    )
+}
+
+fn has_audio_sfx(world: World, sfx_id: i32) -> bool {
+    for ev in world.pending_audio {
+        if ev.sfx_id == sfx_id {
+            return true
+        }
+    }
+    false
+}
+
+test "phase4: flare hits idle 202 cultist (cstat=0x0180), sticks as STAT_FLARE pic=2123, burns and bursts" {
+    let w = make_box_world(-65536i32, 0i32)
+    let cult = spawn_test_cultist(mut w, 768i32, 1024i32, -8192i32, 1600i32)
+    let ci = cult.index.to_u64()
+    assert(w.actors.cstat[ci] == 0x0180u16)
+    assert(w.actors.stat[ci] == STAT_DUDE)
+
+    let flare = spawn_flare_actor(mut w, 512i32, 1024i32, -8192i32, FLARE_VEL_PER_TICK, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id)
+    let fi = flare.index.to_u64()
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_projectiles(mut w, mut cmds)
+    apply_commands(mut w, cmds)
+
+    assert(w.actors.is_live(flare))
+    assert(w.actors.stat[fi] == STAT_FLARE)
+    assert(w.actors.picnum[fi] == FLARE_STUCK_PICNUM)
+    assert((w.actors.cstat[fi] & (CSTAT_SPR_BLOCK | CSTAT_SPR_BLOCK_HITSCAN)) == 0u16)
+    assert(w.actors.target[fi].index == cult.index)
+
+    // Move target and verify stuck flare follows target and burns it down.
+    let hp_before = w.actors.hp[ci]
+    w.actors.pos_x[ci] = 1024i32
+    let cmds2: Vec<WorldCmd> = Vec.new()
+    step_projectiles(mut w, mut cmds2)
+    apply_commands(mut w, cmds2)
+    assert(w.actors.pos_x[fi] >= 900i32)
+    assert(w.actors.hp[ci] <= hp_before)
+
+    // Expire flare timer -> sparks/burst and despawn.
+    w.actors.timer[fi] = 0u16
+    let cmds3: Vec<WorldCmd> = Vec.new()
+    step_projectiles(mut w, mut cmds3)
+    apply_commands(mut w, cmds3)
+    assert(!w.actors.is_live(flare))
+    assert(has_audio_sfx(w, SFX_EXPLODE_FLARE))
+}
+
+test "phase4: alt flare starburst MISSILE_FLARE_ALT falls back below 8 ammo and bursts with SFX 306" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    w.player.has_weapon[WPN_FLARE.to_u64()] = true
+    w.player.cur_weapon = WPN_FLARE
+    w.player.ammo[AMMO_FLARES] = 7i32
+    let cmds_low: Vec<WorldCmd> = Vec.new()
+    let _handled = dispatch_extra_qav_callback(mut w, assets, CB_FLARE_ALT, 1i32, mut cmds_low)
+    assert(w.player.ammo[AMMO_FLARES] == 6i32)
+    assert(cmds_low.len() >= 1u64)
+
+    w.player.ammo[AMMO_FLARES] = 12i32
+    let cmds_alt: Vec<WorldCmd> = Vec.new()
+    let _h2 = dispatch_extra_qav_callback(mut w, assets, CB_FLARE_ALT, 1i32, mut cmds_alt)
+    assert(w.player.ammo[AMMO_FLARES] == 4i32)
+    let saw_alt = false
+    for c in cmds_alt {
+        match c {
+            .SpawnMissile { kind, .. } => {
+                if kind == MISSILE_FLARE_ALT { saw_alt = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_alt)
+
+    let cult = spawn_test_cultist(mut w, 768i32, 1024i32, -8192i32, 1600i32)
+    let alt = spawn_flare_alt_actor(mut w, 512i32, 1024i32, -8192i32, FLARE_ALT_VEL_PER_TICK, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id)
+    let cmds_hit: Vec<WorldCmd> = Vec.new()
+    step_projectiles(mut w, mut cmds_hit)
+    apply_commands(mut w, cmds_hit)
+    assert(!w.actors.is_live(alt))
+    assert(w.actors.is_live(cult))
+    assert(has_audio_sfx(w, SFX_EXPLODE_FLARE))
+}
+
+test "phase4: Tommygun 42 primary, alt spread, and ammo consumption" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    let cult = spawn_test_cultist(mut w, 812i32, 1024i32, -8192i32, 1600i32)
+    w.player.x = 512i32
+    w.player.y = 1024i32
+    w.player.z = 0i32
+    w.player.ang = 0i32
+    w.player.has_weapon[WPN_TOMMY.to_u64()] = true
+    w.player.cur_weapon = WPN_TOMMY
+    w.player.ammo[AMMO_BULLETS] = 50i32
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_TOMMY_FIRE, 1i32, mut cmds))
+    assert(w.player.ammo[AMMO_BULLETS] == 49i32)
+    apply_commands(mut w, cmds)
+    assert(has_audio_sfx(w, SFX_TOMMY_FIRE))
+    assert(w.actors.hp[cult.index.to_u64()] <= 1600i32)
+
+    let cmds_spread: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_TOMMY_ALT, 1i32, mut cmds_spread))
+    assert(w.player.ammo[AMMO_BULLETS] == 48i32)
+    let _k = cult
+}
+
+test "phase4: Napalm 46 primary missile and alt ball charges scaling" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    w.player.has_weapon[WPN_NAPALM.to_u64()] = true
+    w.player.cur_weapon = WPN_NAPALM
+    w.player.ammo[AMMO_GASOLINE] = 20i32
+
+    let cmds: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_NAPALM_FIRE, 1i32, mut cmds))
+    assert(w.player.ammo[AMMO_GASOLINE] == 19i32)
+    let saw_napalm = false
+    for c in cmds {
+        match c {
+            .SpawnMissile { kind, .. } => {
+                if kind == MISSILE_FIREBALL_NAPALM { saw_napalm = true }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_napalm)
+
+    // Alt-fire consumes min(ammo[4], 12) = 12 charges.
+    let cmds_alt: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_NAPALM_ALT, 1i32, mut cmds_alt))
+    assert(w.player.ammo[AMMO_GASOLINE] == 7i32)
+    let found_ball = false
+    for ai in 0u64..w.actors.len() {
+        if w.actors.alive[ai] && w.actors.kind[ai] == THING_NAPALM_BALL {
+            assert(w.actors.ai_timer[ai] == 12i32)
+            assert(w.actors.timer[ai] == 120u16)
+            found_ball = true
+        }
+    }
+    assert(found_ball)
+
+    // Direct charges clamping test (max 12).
+    let clamped_ball = spawn_napalm_ball_actor(mut w, 0i32, 0i32, -4096i32, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, w.player.sprite_id, 99u16)
+    assert(w.actors.ai_timer[clamped_ball.index.to_u64()] == 12i32)
+    assert(w.actors.timer[clamped_ball.index.to_u64()] == 120u16)
+}
+
+test "phase4: TNT 62 unlit impact=true vs lit impact=false and CB_TNT_BOOM reset" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    w.player.has_weapon[WPN_TNT.to_u64()] = true
+    w.player.cur_weapon = WPN_TNT
+    w.player.ammo[AMMO_TNT] = 5i32
+    w.player.throw_power = 32768i32
+
+    let cmds_unlit: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_TNT_THROW, 1i32, mut cmds_unlit))
+    assert(w.player.ammo[AMMO_TNT] == 4i32)
+    assert(w.player.throw_power == 0i32)
+
+    let cmds_lit: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, 1045i32, 1i32, mut cmds_lit))
+    assert(w.player.ammo[AMMO_TNT] == 3i32)
+
+    let saw_impact_true = false
+    let saw_impact_false = false
+    for ai in 0u64..w.actors.len() {
+        if w.actors.alive[ai] && w.actors.kind[ai] == THING_ARMED_TNT_BUNDLE {
+            if (w.actors.flags[ai] & 32u8) != 0u8 {
+                saw_impact_true = true
+            } else {
+                saw_impact_false = true
+                assert(w.actors.timer[ai] == 45u16)
+            }
+        }
+    }
+    assert(saw_impact_true)
+    assert(saw_impact_false)
+
+    w.player.throw_power = 65536i32
+    let cmds_boom: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_TNT_BOOM, 1i32, mut cmds_boom))
+    assert(w.player.ammo[AMMO_TNT] == 2i32)
+    assert(w.player.throw_power == 0i32)
+    assert(w.player.weapon_state == 3i8)
+}
+
+test "phase4: Prox 64 arming, Remote 65 owner-checked detonate, and Spray Can 60" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    w.player.ammo[AMMO_PROX] = 3i32
+    w.player.ammo[AMMO_REMOTE] = 3i32
+    w.player.ammo[AMMO_SPRAY] = 600i32
+
+    let cmds_p: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_PROX_THROW, 1i32, mut cmds_p))
+    assert(w.player.ammo[AMMO_PROX] == 2i32)
+
+    let cmds_r: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_REMOTE_THROW, 1i32, mut cmds_r))
+    assert(w.player.ammo[AMMO_REMOTE] == 2i32)
+
+    // Spawn a second remote owned by another actor; detonate must only explode player's remote.
+    let other_owner = spawn_test_cultist(mut w, 400i32, 0i32, -8192i32, 800i32)
+    let other_rem = spawn_remote_actor(mut w, 350i32, 0i32, -4096i32, 0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 }, other_owner)
+    let cmds_det: Vec<WorldCmd> = Vec.new()
+    detonate_remote_bombs(mut w, w.player.sprite_id, mut cmds_det)
+    assert(cmds_det.len() == 1u64)
+    assert(w.actors.is_live(other_rem))
+
+    // Spray can primary fires missile & consumes 4 ammo; throw consumes 288.
+    let cmds_sp: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_SPRAY_FIRE, 1i32, mut cmds_sp))
+    assert(w.player.ammo[AMMO_SPRAY] == 596i32)
+    let cmds_st: Vec<WorldCmd> = Vec.new()
+    assert(dispatch_extra_qav_callback(mut w, assets, CB_SPRAY_THROW, 1i32, mut cmds_st))
+    assert(w.player.ammo[AMMO_SPRAY] == 308i32)
+}
+
+test "phase4: Guns Akimbo 117 requires >=4 shells for Shotgun and cb_id=4 fires 4 shells" {
+    let w = make_box_world(-65536i32, 0i32)
+    let assets = SimAssets.empty()
+    w.player.two_guns_timer = 3600i32
+    w.player.has_weapon[WPN_SHOTGUN.to_u64()] = true
+    w.player.cur_weapon = WPN_SHOTGUN
+
+    w.player.ammo[AMMO_SHELLS] = 3i32
+    assert(!akimbo_active_for(w.player, WPN_SHOTGUN))
+    w.player.ammo[AMMO_SHELLS] = 4i32
+    assert(akimbo_active_for(w.player, WPN_SHOTGUN))
+
+    // cb_id=4 on CB_SHOT_DOUBLE consumes 4 shells.
+    let cmds: Vec<WorldCmd> = Vec.new()
+    dispatch_qav_callback(mut w, assets, CB_SHOT_DOUBLE, 4i32, mut cmds)
+    assert(w.player.ammo[AMMO_SHELLS] == 0i32)
+
+    // Pick up Guns Akimbo item 117 resets two_guns_timer = 3600.
+    w.player.two_guns_timer = 0i32
+    let item_id = w.actors.spawn(
+        0i32, 0i32, 0i32, 0i16, SectorId { raw: 0u16 },
+        STAT_ITEM, ITEM_TWO_GUNS, 2433i16, 0u16, 0i8, 0u8, 16u8, 32u8, 32u8, 0i8, 0i8,
+        XIdx { raw: 0u16 }, 0i32,
+    )
+    let cmds_pu: Vec<WorldCmd> = Vec.new()
+    apply_pickup_item_cmds(mut w, item_id, ITEM_TWO_GUNS, mut cmds_pu)
+    assert(w.player.two_guns_timer == 3600i32)
+}
+
+test "phase4: pack cycling/use (prev, next, use, hotkeys) and MedKit healing" {
+    let w = make_box_world(-65536i32, 0i32)
+    assert(pack_add_item(mut w.player, PACK_MEDKIT))
+    assert(pack_add_item(mut w.player, PACK_CRYSTAL_BALL))
+    assert(pack_add_item(mut w.player, PACK_BEAST_VISION))
+    assert(w.player.pack_item_id == PACK_MEDKIT.to_i32())
+
+    // First next/prev opens strip (pack_item_time=600) without skipping slot 0.
+    pack_next_item(mut w.player)
+    assert(w.player.pack_item_time == 600i32)
+    assert(w.player.pack_item_id == PACK_MEDKIT.to_i32())
+
+    pack_next_item(mut w.player)
+    assert(w.player.pack_item_id == PACK_CRYSTAL_BALL.to_i32())
+    pack_next_item(mut w.player)
+    assert(w.player.pack_item_id == PACK_BEAST_VISION.to_i32())
+    pack_prev_item(mut w.player)
+    assert(w.player.pack_item_id == PACK_CRYSTAL_BALL.to_i32())
+
+    // Use Crystal Ball -> toggles bit 2 and closes selector strip.
+    pack_use_item(mut w.player, PACK_CRYSTAL_BALL)
+    assert((w.player.pack_active_mask & (1u8 << 2u8)) != 0u8)
+    assert(w.player.pack_item_time == 0i32)
+
+    // Hotkey MedKit heals player up to 100 HP (1600 raw) from 70 HP (1120 raw).
+    w.player.hp = 1120i32
+    let cmds: Vec<WorldCmd> = Vec.new()
+    step_player(mut w, make_input(INPUT_USE_MEDKIT), mut cmds)
+    assert(w.player.hp == 1600i32)
+    assert(w.player.pack_amounts[PACK_MEDKIT] == 70u8)
+
+    // Hotkey Beast Vision toggles bit 3 and sets PAL_BEAST.
+    let cmds_bv: Vec<WorldCmd> = Vec.new()
+    step_player(mut w, make_input(INPUT_USE_BEAST_VISION), mut cmds_bv)
+    assert((w.player.pack_active_mask & (1u8 << 3u8)) != 0u8)
+}
+
+test "phase4: Caleb death screams (716/717/718/silent drown), dead_eye_above, and death_roll_rad" {
+    // Default scream (716) for bullet death.
+    let w1 = make_box_world(-65536i32, 0i32)
+    apply_damage_player_typed(mut w1, 2000i32, DMG_BULLET)
+    assert(w1.player.dead)
+    assert(w1.player.msg_id == MSG_DEAD)
+    assert(has_audio_sfx(w1, SFX_PLAYER_DIE_1))
+
+    // Gib scream (717) for high explode damage (>= 9 << 4 = 144).
+    let w2 = make_box_world(-65536i32, 0i32)
+    apply_damage_player_typed(mut w2, 2000i32, DMG_EXPLODE)
+    assert(w2.player.dead)
+    assert(has_audio_sfx(w2, SFX_DIE_GIB))
+
+    // Burn scream (718).
+    let w3 = make_box_world(-65536i32, 0i32)
+    apply_damage_player_typed(mut w3, 2000i32, DMG_BURN)
+    assert(w3.player.dead)
+    assert(has_audio_sfx(w3, SFX_PLAYER_DIE_BURN))
+
+    // Drown produces no scream.
+    let w4 = make_box_world(-65536i32, 0i32)
+    apply_damage_player_typed(mut w4, 2000i32, DMG_DROWN)
+    assert(w4.player.dead)
+    assert(w4.pending_audio.len() == 0u64)
+
+    // dead_eye_above interpolates smoothly toward 0x1000 and death_roll_rad tilts over ticks.
+    let eye0 = dead_eye_above(w1.player)
+    assert(eye0 == EYE_ABOVE_STAND)
+    let cmds: Vec<WorldCmd> = Vec.new()
+    for _t in 0u32..16u32 {
+        step_player(mut w1, make_input(0u32), mut cmds)
+    }
+    let eye_mid = dead_eye_above(w1.player)
+    assert(eye_mid < eye0 && eye_mid > 0x1000i32)
+    assert(w1.player.death_roll_rad != 0.0f32)
+    for _t in 0u32..32u32 {
+        step_player(mut w1, make_input(0u32), mut cmds)
+    }
+    assert(dead_eye_above(w1.player) == 0x1000i32)
+}

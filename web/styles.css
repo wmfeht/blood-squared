@@ -296,53 +296,6 @@ body {
   cursor: grabbing;
 }
 
-.play-hud {
-  position: absolute;
-  inset: auto 0 0 0;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px;
-}
-
-.play-hud[hidden] {
-  display: none;
-}
-
-.play-hud-msg {
-  background: rgba(12, 10, 12, 0.82);
-  border: 1px solid var(--crimson);
-  color: #ffd7dc;
-  border-radius: 4px;
-  padding: 4px 10px;
-  font-size: 12px;
-}
-
-.play-hud-msg[hidden] {
-  display: none;
-}
-
-.play-hud-bar {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 10px;
-  background: rgba(12, 10, 12, 0.78);
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--text);
-}
-
-.play-hud-bar[hidden] {
-  display: none;
-}
-
 /* Drop Overlay */
 .drop-overlay {
   position: absolute;

@@ -2,6 +2,7 @@
 
 import { createGlAtlas } from "./gl_atlas.js";
 import { createGlQav } from "./gl_qav.js";
+import { createGlTrans } from "./gl_trans.js";
 import {
   DEPTH_CLEAR_FRAG_SRC,
   DEPTH_CLEAR_VERT_SRC,
@@ -40,7 +41,7 @@ function mat4Perspective(fovy, aspect, near, far) {
   ]);
 }
 
-function mat4LookDir(eye, yaw, pitch) {
+function mat4LookDirRoll(eye, yaw, pitch, rollRad = 0) {
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
   const cp = Math.cos(pitch);
@@ -48,12 +49,28 @@ function mat4LookDir(eye, yaw, pitch) {
   const fx = sy * cp;
   const fy = sp;
   const fz = -cy * cp;
-  const rx = cy;
-  const ry = 0;
-  const rz = sy;
-  const ux = ry * fz - rz * fy;
-  const uy = rz * fx - rx * fz;
-  const uz = rx * fy - ry * fx;
+  let rx = cy;
+  let ry = 0;
+  let rz = sy;
+  let ux = ry * fz - rz * fy;
+  let uy = rz * fx - rx * fz;
+  let uz = rx * fy - ry * fx;
+  if (rollRad !== 0) {
+    const cr = Math.cos(rollRad);
+    const sr = Math.sin(rollRad);
+    const nrx = rx * cr + ux * sr;
+    const nry = ry * cr + uy * sr;
+    const nrz = rz * cr + uz * sr;
+    const nux = ux * cr - rx * sr;
+    const nuy = uy * cr - ry * sr;
+    const nuz = uz * cr - rz * sr;
+    rx = nrx;
+    ry = nry;
+    rz = nrz;
+    ux = nux;
+    uy = nuy;
+    uz = nuz;
+  }
   const dotR = -(rx * eye[0] + ry * eye[1] + rz * eye[2]);
   const dotU = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
   const dotF = fx * eye[0] + fy * eye[1] + fz * eye[2];
@@ -63,6 +80,10 @@ function mat4LookDir(eye, yaw, pitch) {
     rz, uz, -fz, 0,
     dotR, dotU, dotF, 1,
   ]);
+}
+
+function mat4LookDir(eye, yaw, pitch) {
+  return mat4LookDirRoll(eye, yaw, pitch, 0);
 }
 
 function mat4Mul(a, b) {
@@ -114,6 +135,16 @@ export function createGlRenderer(canvas) {
 
   const atlas = createGlAtlas(gl);
   const qav = createGlQav(gl, atlas);
+  const trans = createGlTrans(gl);
+
+  const sectorFxTex = gl.createTexture();
+  const sectorFxZeros = new Uint8Array(1024 * 4);
+  gl.bindTexture(gl.TEXTURE_2D, sectorFxTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8UI, 1024, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, sectorFxZeros);
 
   const mainProg = createProgram(gl, MAIN_VERT_SRC, MAIN_FRAG_SRC, "main");
   const skyProg = createProgram(gl, SKY_VERT_SRC, SKY_FRAG_SRC, "sky");
@@ -126,6 +157,8 @@ export function createGlRenderer(canvas) {
   const mainLoc = {
     viewProj: gl.getUniformLocation(mainProg, "u_view_proj"),
     view: gl.getUniformLocation(mainProg, "u_view"),
+    sectorFx: gl.getUniformLocation(mainProg, "u_sector_fx"),
+    isSprite: gl.getUniformLocation(mainProg, "u_is_sprite"),
     atlas: gl.getUniformLocation(mainProg, "u_atlas"),
     tileMeta: gl.getUniformLocation(mainProg, "u_tile_meta"),
     plu: gl.getUniformLocation(mainProg, "u_plu"),
@@ -311,39 +344,54 @@ export function createGlRenderer(canvas) {
     }
   }
 
-  function bindMainUniforms(view, viewProj, clipEnabled, clipPlane) {
-    gl.useProgram(mainProg);
-    gl.uniformMatrix4fv(mainLoc.viewProj, false, viewProj);
-    gl.uniformMatrix4fv(mainLoc.view, false, view);
-    gl.uniform1i(mainLoc.atlas, 0);
-    gl.uniform1i(mainLoc.tileMeta, 1);
-    gl.uniform1i(mainLoc.plu, 2);
-    gl.uniform1i(mainLoc.pal, 3);
-    gl.uniform1i(mainLoc.atlasLayers, atlas.getAtlasLayers());
-    gl.uniform1f(mainLoc.globalVis, globalVis);
-    gl.uniform1f(mainLoc.visScale, DEFAULT_VIS_SCALE);
-    gl.uniform1i(mainLoc.curPal, curPal);
-    gl.uniform1i(mainLoc.clipEnabled, clipEnabled ? 1 : 0);
-    gl.uniform4f(mainLoc.clipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
+  function bindMainUniforms(view, viewProj, clipEnabled, clipPlane, useIdx, useTrans) {
+    const prog = useIdx ? trans.mainProg : mainProg;
+    const loc = useIdx ? trans.mainLoc : mainLoc;
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(loc.viewProj, false, viewProj);
+    gl.uniformMatrix4fv(loc.view, false, view);
+    gl.uniform1i(loc.sectorFx, 5);
+    gl.uniform1i(loc.isSprite, 0);
+    gl.uniform1i(loc.atlas, 0);
+    gl.uniform1i(loc.tileMeta, 1);
+    gl.uniform1i(loc.plu, 2);
+    gl.uniform1i(loc.atlasLayers, atlas.getAtlasLayers());
+    gl.uniform1f(loc.globalVis, globalVis);
+    gl.uniform1f(loc.visScale, DEFAULT_VIS_SCALE);
+    gl.uniform1i(loc.clipEnabled, clipEnabled ? 1 : 0);
+    gl.uniform4f(loc.clipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
+    if (useIdx) {
+      gl.uniform1i(loc.trans, 4);
+      gl.uniform1i(loc.backdrop, 6);
+      gl.uniform1i(loc.useTrans, useTrans ? 1 : 0);
+    } else {
+      gl.uniform1i(loc.pal, 3);
+      gl.uniform1i(loc.curPal, curPal);
+    }
+    return loc;
   }
 
-  function bindSkyUniforms(viewProj, camPos, clipEnabled, clipPlane) {
-    gl.useProgram(skyProg);
-    gl.uniformMatrix4fv(skyLoc.viewProj, false, viewProj);
-    gl.uniform1i(skyLoc.atlas, 0);
-    gl.uniform1i(skyLoc.tileMeta, 1);
-    gl.uniform1i(skyLoc.pal, 3);
-    gl.uniform1i(skyLoc.atlasLayers, atlas.getAtlasLayers());
-    gl.uniform1i(skyLoc.curPal, curPal);
-    gl.uniform3f(skyLoc.camPos, camPos[0], camPos[1], camPos[2]);
-    gl.uniform1i(skyLoc.skyLog, skyLog);
-    gl.uniform1iv(skyLoc.skyOffsets, skyOffsets);
-    gl.uniform1f(skyLoc.skyVScale, SKY_V_SCALE);
-    gl.uniform1i(skyLoc.clipEnabled, clipEnabled ? 1 : 0);
-    gl.uniform4f(skyLoc.clipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
+  function bindSkyUniforms(viewProj, camPos, clipEnabled, clipPlane, useIdx) {
+    const prog = useIdx ? trans.skyProg : skyProg;
+    const loc = useIdx ? trans.skyLoc : skyLoc;
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(loc.viewProj, false, viewProj);
+    gl.uniform1i(loc.atlas, 0);
+    gl.uniform1i(loc.tileMeta, 1);
+    gl.uniform1i(loc.atlasLayers, atlas.getAtlasLayers());
+    if (!useIdx) {
+      gl.uniform1i(loc.pal, 3);
+      gl.uniform1i(loc.curPal, curPal);
+    }
+    gl.uniform3f(loc.camPos, camPos[0], camPos[1], camPos[2]);
+    gl.uniform1i(loc.skyLog, skyLog);
+    gl.uniform1iv(loc.skyOffsets, skyOffsets);
+    gl.uniform1f(loc.skyVScale, SKY_V_SCALE);
+    gl.uniform1i(loc.clipEnabled, clipEnabled ? 1 : 0);
+    gl.uniform4f(loc.clipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
   }
 
-  function drawWorldStack(wasm, stackId, camPos, yaw, view, viewProj, clipEnabled, clipPlane, includeTransNow) {
+  function drawWorldStack(wasm, stackId, camPos, yaw, view, viewProj, clipEnabled, clipPlane, includeTransNow, useIdx) {
     const sp = wasm.sceneBuildSprites(camPos[0], camPos[1], camPos[2], yaw, stackId);
     const hasSp = sp && sp.totalVerts > 0;
     if (hasSp) uploadSprites(sp.bytes);
@@ -355,44 +403,64 @@ export function createGlRenderer(canvas) {
     gl.cullFace(gl.BACK);
     gl.frontFace(gl.CCW);
 
-    bindMainUniforms(view, viewProj, clipEnabled, clipPlane);
+    const loc = bindMainUniforms(view, viewProj, clipEnabled, clipPlane, useIdx, false);
     drawStackPass(stackId, PASS_OPAQUE);
 
     if (hasSp && sp.opaqueVerts > 0) {
+      gl.uniform1i(loc.isSprite, 1);
       gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(spriteVao);
       gl.drawArrays(gl.TRIANGLES, 0, sp.opaqueVerts);
       gl.enable(gl.CULL_FACE);
+      gl.uniform1i(loc.isSprite, 0);
     }
 
     gl.depthFunc(gl.LEQUAL);
-    bindSkyUniforms(viewProj, camPos, clipEnabled, clipPlane);
+    bindSkyUniforms(viewProj, camPos, clipEnabled, clipPlane, useIdx);
     drawStackPass(stackId, PASS_SKY);
     gl.depthFunc(gl.LESS);
 
     if (includeTransNow) {
-      drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, false);
+      drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, false, useIdx);
     }
     return sp;
   }
 
-  function drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, reuploadSprites) {
-    bindMainUniforms(view, viewProj, clipEnabled, clipPlane);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  function drawTransStack(stackId, sp, view, viewProj, clipEnabled, clipPlane, reuploadSprites, useIdx) {
+    if (useIdx) {
+      trans.copyBackdrop();
+    } else {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+    const loc = bindMainUniforms(view, viewProj, clipEnabled, clipPlane, useIdx, useIdx);
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
 
     drawStackPass(stackId, PASS_TRANS);
     if (sp && sp.transVerts > 0) {
       if (reuploadSprites) uploadSprites(sp.bytes);
+      gl.uniform1i(loc.isSprite, 1);
       gl.bindVertexArray(spriteVao);
       gl.drawArrays(gl.TRIANGLES, sp.opaqueVerts, sp.transVerts);
+      gl.uniform1i(loc.isSprite, 0);
     }
 
-    gl.disable(gl.BLEND);
+    if (!useIdx) gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
+  }
+
+  function updateSectorFx(fxData) {
+    if (disposed) return;
+    gl.bindTexture(gl.TEXTURE_2D, sectorFxTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (fxData && fxData.bytes && fxData.count > 0) {
+      const n = Math.min(1024, fxData.count | 0);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, n, 1, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, fxData.bytes.subarray(0, n * 4));
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, 1, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, sectorFxZeros);
+    }
   }
 
   function drawScreenTint(tint) {
@@ -452,28 +520,40 @@ export function createGlRenderer(canvas) {
 
     atlas.updateTileAnims(Math.floor(timeSec * 120));
     atlas.bindTextures();
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, sectorFxTex);
 
+    const rollRad = cam.roll || 0;
     const proj = mat4Perspective(FOV_Y_RAD, fboWidth / fboHeight, NEAR_Z, FAR_Z);
     const camPos = [cam.x, cam.y, cam.z];
-    const view = mat4LookDir(camPos, cam.yaw, cam.pitch);
+    const view = mat4LookDirRoll(camPos, cam.yaw, cam.pitch, rollRad);
     const viewProj = mat4Mul(proj, view);
     const noClip = [0, 0, 0, 0];
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, fboWidth, fboHeight);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.disable(gl.STENCIL_TEST);
-    gl.stencilMask(0xff);
-    gl.colorMask(true, true, true, true);
-    gl.depthMask(true);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
-    gl.clearColor(0.05, 0.04, 0.05, 1.0);
-    gl.clearStencil(0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    const useIdx = trans.ensure(fboWidth, fboHeight, fboDepthStencil);
+    const activeMaskProg = useIdx ? trans.maskProg : maskProg;
+    const activeMaskVpLoc = useIdx ? trans.maskViewProjLoc : maskViewProjLoc;
+    const activeDepthClearProg = useIdx ? trans.depthClearProg : depthClearProg;
+
+    if (useIdx) {
+      trans.beginFrame(0);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, fboWidth, fboHeight);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.STENCIL_TEST);
+      gl.stencilMask(0xff);
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+      gl.clearColor(0.05, 0.04, 0.05, 1.0);
+      gl.clearStencil(0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    }
 
     // Defer curStack translucent surfaces until after ROR passes so portals never double-draw them.
-    const mainSp = drawWorldStack(wasm, curStack, camPos, cam.yaw, view, viewProj, false, noClip, false);
+    const mainSp = drawWorldStack(wasm, curStack, camPos, cam.yaw, view, viewProj, false, noClip, false, useIdx);
 
     const activeLinks = rorLinks.filter((l) => l.srcStack === curStack && l.capCount > 0);
     const step7Sp = activeLinks.length > 0 && mainSp && mainSp.transVerts > 0
@@ -489,8 +569,8 @@ export function createGlRenderer(canvas) {
         gl.depthMask(false);
         gl.depthFunc(gl.LESS);
         gl.enable(gl.CULL_FACE);
-        gl.useProgram(maskProg);
-        gl.uniformMatrix4fv(maskViewProjLoc, false, viewProj);
+        gl.useProgram(activeMaskProg);
+        gl.uniformMatrix4fv(activeMaskVpLoc, false, viewProj);
         gl.bindVertexArray(passVaos[PASS_ROR_CAP]);
         gl.drawArrays(gl.TRIANGLES, link.capStart, link.capCount);
 
@@ -499,7 +579,7 @@ export function createGlRenderer(canvas) {
         gl.depthMask(true);
         gl.depthFunc(gl.ALWAYS);
         gl.disable(gl.CULL_FACE);
-        gl.useProgram(depthClearProg);
+        gl.useProgram(activeDepthClearProg);
         gl.bindVertexArray(depthClearVao);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -516,9 +596,9 @@ export function createGlRenderer(canvas) {
         const clipPlane = link.direction === 0
           ? [0, -1, 0, link.clipY + CLIP_EPS]
           : [0, 1, 0, -link.clipY + CLIP_EPS];
-        const viewShifted = mat4LookDir(camShifted, cam.yaw, cam.pitch);
+        const viewShifted = mat4LookDirRoll(camShifted, cam.yaw, cam.pitch, rollRad);
         const viewProjShifted = mat4Mul(proj, viewShifted);
-        drawWorldStack(wasm, link.dstStack, camShifted, cam.yaw, viewShifted, viewProjShifted, true, clipPlane, true);
+        drawWorldStack(wasm, link.dstStack, camShifted, cam.yaw, viewShifted, viewProjShifted, true, clipPlane, true, useIdx);
 
         gl.stencilFunc(gl.EQUAL, link.linkId, 0xff);
         gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
@@ -527,8 +607,8 @@ export function createGlRenderer(canvas) {
         gl.depthMask(true);
         gl.depthFunc(gl.ALWAYS);
         gl.enable(gl.CULL_FACE);
-        gl.useProgram(maskProg);
-        gl.uniformMatrix4fv(maskViewProjLoc, false, viewProj);
+        gl.useProgram(activeMaskProg);
+        gl.uniformMatrix4fv(activeMaskVpLoc, false, viewProj);
         gl.bindVertexArray(passVaos[PASS_ROR_CAP]);
         gl.drawArrays(gl.TRIANGLES, link.capStart, link.capCount);
         gl.colorMask(true, true, true, true);
@@ -538,9 +618,13 @@ export function createGlRenderer(canvas) {
       gl.colorMask(true, true, true, true);
       gl.depthFunc(gl.LESS);
       gl.depthMask(true);
-      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, true);
+      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, true, useIdx);
     } else {
-      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, false);
+      drawTransStack(curStack, step7Sp, view, viewProj, false, noClip, false, useIdx);
+    }
+
+    if (useIdx) {
+      trans.resolveTo(fbo, depthClearVao, curPal);
     }
     if (qavQuads && qavQuads.length > 0) {
       qav.draw(qavQuads, curPal);
@@ -589,6 +673,8 @@ export function createGlRenderer(canvas) {
     gl.deleteProgram(maskProg);
     gl.deleteProgram(depthClearProg);
     gl.deleteProgram(tintProg);
+    gl.deleteTexture(sectorFxTex);
+    trans.dispose();
     qav.dispose();
     atlas.dispose();
   }
@@ -599,6 +685,7 @@ export function createGlRenderer(canvas) {
     uploadScene,
     refreshSceneBuffers,
     syncDirtyScene,
+    updateSectorFx,
     render,
     clearScene,
     dispose,
@@ -615,6 +702,7 @@ export function createGlRenderer(canvas) {
       animTileCount: atlas.getAnimTileCount(),
       sceneStats,
       rorLinkCount: rorLinks.length,
+      indexedTrans: trans.isSupported(),
     }),
   };
 }

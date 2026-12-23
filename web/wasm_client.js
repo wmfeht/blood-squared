@@ -1,6 +1,7 @@
-// WASM client encapsulating Blood's 31 exported b2_* entry points with an opaque session handle.
+// WASM client encapsulating Blood's 34 exported b2_* entry points with an opaque session handle.
 
 import {
+  AMBIENT_OUT_BYTES,
   AUDIO_EVENT_BYTES,
   AUDIO_MAX_BATCH,
   B2_ERR_BUFFER_TOO_SMALL,
@@ -15,6 +16,8 @@ import {
   REQUIRED_RUNTIME_EXPORTS,
   ROR_LINK_BYTES,
   SCENE_VERTEX_BYTES,
+  SECTOR_FX_ENTRY_BYTES,
+  SECTOR_FX_OUT_BYTES,
   SFX_META_BYTES,
   SFX_META_LEN,
   SKY_INFO_MAX_BYTES,
@@ -28,6 +31,7 @@ import {
   WASM_ALIGN,
   compileWasmModule,
   createBufferHelpers,
+  decodeAmbientState,
   decodeAudioEvents,
   decodeDirtyRanges,
   decodeDrawRanges,
@@ -57,6 +61,9 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   let audioPtr = 0;
   let qavPtr = 0;
   let sfxMetaPtr = 0;
+  let ambientPtr = 0;
+  let sectorFxPtr = 0;
+  let sectorFxJsBuf = new Uint8Array(SECTOR_FX_OUT_BYTES);
   let spriteJsBuf = new Uint8Array(0);
   let ready = false;
   let dead = false;
@@ -75,6 +82,8 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     audioPtr = 0;
     qavPtr = 0;
     sfxMetaPtr = 0;
+    ambientPtr = 0;
+    sectorFxPtr = 0;
     if (onTrap) onTrap(err);
   }
 
@@ -144,6 +153,8 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     let nextAudioPtr = 0;
     let nextQavPtr = 0;
     let nextSfxMetaPtr = 0;
+    let nextAmbientPtr = 0;
+    let nextSectorFxPtr = 0;
     try {
       nextHandle = exports.b2_open(width, height);
       if (typeof nextHandle !== "bigint" || nextHandle === 0n) {
@@ -156,11 +167,15 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
       nextAudioPtr = allocBytes(AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
       nextQavPtr = allocBytes(QAV_OUT_BYTES);
       nextSfxMetaPtr = allocBytes(SFX_META_BYTES);
+      nextAmbientPtr = allocBytes(AMBIENT_OUT_BYTES);
+      nextSectorFxPtr = allocBytes(SECTOR_FX_OUT_BYTES);
     } catch (err) {
       if (err instanceof WebAssembly.RuntimeError) {
         markDead(err);
       } else if (!dead && nextHandle !== 0n) {
         try {
+          if (nextSectorFxPtr !== 0) freeBytes(nextSectorFxPtr, SECTOR_FX_OUT_BYTES);
+          if (nextAmbientPtr !== 0) freeBytes(nextAmbientPtr, AMBIENT_OUT_BYTES);
           if (nextSfxMetaPtr !== 0) freeBytes(nextSfxMetaPtr, SFX_META_BYTES);
           if (nextQavPtr !== 0) freeBytes(nextQavPtr, QAV_OUT_BYTES);
           if (nextAudioPtr !== 0) freeBytes(nextAudioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
@@ -183,6 +198,8 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     audioPtr = nextAudioPtr;
     qavPtr = nextQavPtr;
     sfxMetaPtr = nextSfxMetaPtr;
+    ambientPtr = nextAmbientPtr;
+    sectorFxPtr = nextSectorFxPtr;
     ready = true;
     return true;
   }
@@ -190,6 +207,8 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
   function closeSession() {
     if (!exports || dead || handle === 0n) return;
     try {
+      if (sectorFxPtr !== 0) exports.blood_free(sectorFxPtr, SECTOR_FX_OUT_BYTES);
+      if (ambientPtr !== 0) exports.blood_free(ambientPtr, AMBIENT_OUT_BYTES);
       if (sfxMetaPtr !== 0) exports.blood_free(sfxMetaPtr, SFX_META_BYTES);
       if (qavPtr !== 0) exports.blood_free(qavPtr, QAV_OUT_BYTES);
       if (audioPtr !== 0) exports.blood_free(audioPtr, AUDIO_EVENT_BYTES * AUDIO_MAX_BATCH);
@@ -216,6 +235,8 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     audioPtr = 0;
     qavPtr = 0;
     sfxMetaPtr = 0;
+    ambientPtr = 0;
+    sectorFxPtr = 0;
     ready = false;
   }
 
@@ -501,6 +522,30 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     return callWasm("b2_sim_reset", (e, h) => e.b2_sim_reset(h));
   }
 
+  function resetSkill(skill) {
+    return callWasm("b2_sim_reset_skill", (e, h) => e.b2_sim_reset_skill(h, skill >>> 0));
+  }
+
+  function ambientState() {
+    if (!ready || dead || ambientPtr === 0) return [];
+    return callWasm("b2_sim_ambient_state", (e, h) => {
+      const rc = e.b2_sim_ambient_state(h, ambientPtr, AMBIENT_OUT_BYTES);
+      if (rc <= 0) return [];
+      return decodeAmbientState(e.memory.buffer, ambientPtr, rc);
+    }) ?? [];
+  }
+
+  function sectorFxState() {
+    if (!ready || dead || sectorFxPtr === 0) return null;
+    return callWasm("b2_sector_fx_state", (e, h) => {
+      const rc = e.b2_sector_fx_state(h, sectorFxPtr, SECTOR_FX_OUT_BYTES);
+      if (rc <= 0) return null;
+      const byteLen = rc * SECTOR_FX_ENTRY_BYTES;
+      sectorFxJsBuf.set(new Uint8Array(e.memory.buffer, sectorFxPtr, byteLen), 0);
+      return { count: rc, bytes: sectorFxJsBuf.subarray(0, byteLen) };
+    }) ?? null;
+  }
+
   function simTick({ inputBits = 0, moveFwd = 0, moveSide = 0, yawDelta = 0, pitchDelta = 0 } = {}) {
     if (!ready || dead || hudPtr === 0) return null;
     return callWasm("b2_sim_tick", (e, h) => {
@@ -567,8 +612,11 @@ export function createWasmClient(wasmUrl, width, height, { onTrap, onError } = {
     rorLinks,
     sceneBuildSprites,
     simReset,
+    resetSkill,
     simTick,
     simPopAudio,
+    ambientState,
+    sectorFxState,
     qavQuads,
     isReady: () => ready && !dead && handle !== 0n,
     isDead: () => dead,

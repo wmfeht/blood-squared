@@ -14,6 +14,12 @@ export const INPUT_PREV_WPN = 64;
 export const INPUT_NEXT_WPN = 128;
 export const INPUT_WPN_SLOT_SHIFT = 8;
 export const INPUT_GRANT_TEST_WEAPONS = 4096;
+export const INPUT_PREV_ITEM = 1 << 13;
+export const INPUT_NEXT_ITEM = 1 << 14;
+export const INPUT_USE_ITEM = 1 << 15;
+export const INPUT_USE_MEDKIT = 1 << 16;
+export const INPUT_USE_BEAST_VISION = 1 << 17;
+export const INPUT_USE_CRYSTAL_BALL = 1 << 18;
 
 export const PAN_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
@@ -27,14 +33,18 @@ export const FLY_KEYS = new Set([
 export const PLAY_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
   "Space", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "KeyC",
-  "KeyE", "KeyF", "KeyG", "KeyR", "Digit1", "Digit2", "Digit3", "BracketLeft", "BracketRight",
+  "KeyE", "KeyF", "KeyG", "KeyR", "Enter", "KeyM", "KeyB", "KeyI", "KeyV",
+  "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7",
+  "BracketLeft", "BracketRight",
 ]);
 
 export const CTRL_SAFE_PLAY_KEYS = new Set([
   "ControlLeft", "ControlRight", "KeyW", "KeyA", "KeyS", "KeyD",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space",
   "ShiftLeft", "ShiftRight", "KeyC", "KeyE", "KeyF", "KeyG",
-  "Digit1", "Digit2", "Digit3", "BracketLeft", "BracketRight",
+  "Enter", "KeyM", "KeyB", "KeyI", "KeyV",
+  "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7",
+  "BracketLeft", "BracketRight",
 ]);
 
 export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
@@ -54,6 +64,12 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
   let pendingWeaponSlot = 0;
   let pendingGrantWeapons = false;
   let pendingReset = false;
+  let pendingPrevItem = false;
+  let pendingNextItem = false;
+  let pendingUseItem = false;
+  let pendingUseMedkit = false;
+  let pendingUseBeast = false;
+  let pendingUseCrystal = false;
 
   function requestLock() {
     if (document.pointerLockElement !== glCanvas && glCanvas.requestPointerLock) {
@@ -87,6 +103,12 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     pendingWeaponSlot = 0;
     pendingGrantWeapons = false;
     pendingReset = false;
+    pendingPrevItem = false;
+    pendingNextItem = false;
+    pendingUseItem = false;
+    pendingUseMedkit = false;
+    pendingUseBeast = false;
+    pendingUseCrystal = false;
   }
 
   function clearAll() {
@@ -102,12 +124,16 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     if (isRepeat) return;
     if (code === "KeyE" || code === "KeyF") pendingUse = true;
     else if (code === "Space") pendingJump = true;
-    else if (code === "BracketLeft") pendingPrevWpn = true;
-    else if (code === "BracketRight") pendingNextWpn = true;
-    else if (code === "Digit1") pendingWeaponSlot = 1;
-    else if (code === "Digit2") pendingWeaponSlot = 2;
-    else if (code === "Digit3") pendingWeaponSlot = 3;
-    else if (code === "KeyG") pendingGrantWeapons = true;
+    else if (code === "BracketLeft") pendingPrevItem = true;
+    else if (code === "BracketRight") pendingNextItem = true;
+    else if (code === "Enter") pendingUseItem = true;
+    else if (code === "KeyM") pendingUseMedkit = true;
+    else if (code === "KeyB") pendingUseBeast = true;
+    else if (code === "KeyI" || code === "KeyV") pendingUseCrystal = true;
+    else if (code.startsWith("Digit")) {
+      const slot = code.charCodeAt(5) - 48;
+      if (slot >= 1 && slot <= 7) pendingWeaponSlot = slot;
+    } else if (code === "KeyG") pendingGrantWeapons = true;
     else if (code === "KeyR") pendingReset = true;
   }
 
@@ -145,10 +171,16 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     if (keysHeld.has("ShiftLeft") || keysHeld.has("ShiftRight")) bits |= INPUT_RUN;
     if (pendingPrevWpn) bits |= INPUT_PREV_WPN;
     if (pendingNextWpn) bits |= INPUT_NEXT_WPN;
-    if (pendingWeaponSlot >= 1 && pendingWeaponSlot <= 3) {
+    if (pendingWeaponSlot >= 1 && pendingWeaponSlot <= 7) {
       bits |= pendingWeaponSlot << INPUT_WPN_SLOT_SHIFT;
     }
     if (pendingGrantWeapons) bits |= INPUT_GRANT_TEST_WEAPONS;
+    if (pendingPrevItem) bits |= INPUT_PREV_ITEM;
+    if (pendingNextItem) bits |= INPUT_NEXT_ITEM;
+    if (pendingUseItem) bits |= INPUT_USE_ITEM;
+    if (pendingUseMedkit) bits |= INPUT_USE_MEDKIT;
+    if (pendingUseBeast) bits |= INPUT_USE_BEAST_VISION;
+    if (pendingUseCrystal) bits |= INPUT_USE_CRYSTAL_BALL;
 
     pendingUse = false;
     pendingJump = false;
@@ -156,6 +188,12 @@ export function createInputController(glCanvas, { getMode, onFreeCamLook }) {
     pendingNextWpn = false;
     pendingWeaponSlot = 0;
     pendingGrantWeapons = false;
+    pendingPrevItem = false;
+    pendingNextItem = false;
+    pendingUseItem = false;
+    pendingUseMedkit = false;
+    pendingUseBeast = false;
+    pendingUseCrystal = false;
 
     return {
       inputBits: bits >>> 0,
