@@ -96,6 +96,33 @@ fn sort_keys_back_to_front(mut keys: Vec<SpriteSortKey>) {
     }
 }
 
+fn get_octant_build(x: f64, y: f64) -> u32 {
+    let ax = if x < 0.0f64 { -x } else { x }
+    let ay = if y < 0.0f64 { -y } else { y }
+    let vc = ax - ay
+    let idx = 7i32
+        - (if x < 0.0f64 { 1i32 } else { 0i32 })
+        - (if y < 0.0f64 { 2i32 } else { 0i32 })
+        - (if vc < 0.0f64 { 4i32 } else { 0i32 })
+    if idx == 0i32 {
+        5u32
+    } else if idx == 1i32 {
+        6u32
+    } else if idx == 2i32 {
+        2u32
+    } else if idx == 3i32 {
+        1u32
+    } else if idx == 4i32 {
+        4u32
+    } else if idx == 5i32 {
+        7u32
+    } else if idx == 6i32 {
+        3u32
+    } else {
+        0u32
+    }
+}
+
 fn emit_sprite_quad(
     map: formats.BloodMap,
     ts: formats.TileSet,
@@ -132,11 +159,49 @@ fn emit_sprite_quad(
         return
     }
 
+    let picanm = decode_picanm(ts.tile_picanm(tile_idx))
+    let xflip = (sp.cstat & CSTAT_SPR_XFLIP) != 0u16
+    let view_mode = picanm.extra & 7u32
+    if view_mode == 1u32 || view_mode == 2u32 {
+        let cam_bx = cam_x / XY_SCALE
+        let cam_by = cam_z / XY_SCALE
+        let dx = (cam_bx - sp.x.to_f32()).to_f64()
+        let dy = (cam_by - sp.y.to_f32()).to_f64()
+        let rot_rad = ((128i32 - sp.ang.to_i32()).to_f64() * std.f64.TAU) / 2048.0f64
+        let c = std.f64.cos(rot_rad)
+        let s = std.f64.sin(rot_rad)
+        let rx = dx * c - dy * s
+        let ry = dx * s + dy * c
+        let oct = get_octant_build(rx, ry)
+        if view_mode == 1u32 {
+            if oct <= 4u32 {
+                xflip = false
+            } else {
+                oct = 8u32 - oct
+                xflip = true
+            }
+        }
+        let tc = ts.tile_count()
+        for _k in 0u32..oct {
+            if tile_idx >= tc {
+                break
+            }
+            let cur = decode_picanm(ts.tile_picanm(tile_idx))
+            let next = tile_idx + (cur.num_frames + 1u32)
+            if next >= tc {
+                break
+            }
+            tile_idx = next
+        }
+        dims = ts.tile_dims(tile_idx)
+        if dims.0 == 0u32 || dims.1 == 0u32 {
+            return
+        }
+        picanm = decode_picanm(ts.tile_picanm(tile_idx))
+    }
+
     let tw = dims.0.to_f32()
     let th = dims.1.to_f32()
-    let picanm = decode_picanm(ts.tile_picanm(tile_idx))
-
-    let xflip = (sp.cstat & CSTAT_SPR_XFLIP) != 0u16
     let yflip = (sp.cstat & CSTAT_SPR_YFLIP) != 0u16
     let ycenter = (sp.cstat & CSTAT_SPR_YCENTER) != 0u16
     let align = sp.cstat & CSTAT_SPR_ALIGN_MASK
@@ -159,7 +224,11 @@ fn emit_sprite_quad(
     let h_xy = (th * yr) * 0.25f32
     let h_z = h_xy * 16.0f32
 
-    let sec = map.sectors[sp.sectnum.to_u64()]
+    let spr_sec = sp.sectnum.to_u64()
+    let sec = map.sectors[spr_sec]
+    let use_ceil_shade = (sec.ceiling_stat & CSTAT_SEC_PARALLAX) != 0u16 && (sec.floor_stat & 32768u16) == 0u16
+    let spr_surf = if use_ceil_shade { SURFACE_CEIL } else { SURFACE_FLOOR }
+    let spr_tile = tile_idx.to_i16()
     // Matches NBlood view.cpp:2865-2883: sprites inherit floor shade, or ceiling shade under parallax sky.
     let spr_shade = effective_sprite_shade(sp.shade, sec)
     let tmode = trans_mode_sprite(sp.cstat)
@@ -185,10 +254,10 @@ fn emit_sprite_quad(
         let cx = sp.x.to_f32() + rx * dx_xy
         let cy = sp.y.to_f32() + ry * dx_xy
         let cz = sp.z.to_f32() - dz_build
-        let bl = new_vertex(build_to_gl(cx - rx * hw - fx * hh, cy - ry * hw - fy * hh, cz), u0, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-        let br = new_vertex(build_to_gl(cx + rx * hw - fx * hh, cy + ry * hw - fy * hh, cz), u1, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-        let tr = new_vertex(build_to_gl(cx + rx * hw + fx * hh, cy + ry * hw + fy * hh, cz), u1, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-        let tl = new_vertex(build_to_gl(cx - rx * hw + fx * hh, cy - ry * hw + fy * hh, cz), u0, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+        let bl = new_vertex_sec(build_to_gl(cx - rx * hw - fx * hh, cy - ry * hw - fy * hh, cz), u0, v_bot, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+        let br = new_vertex_sec(build_to_gl(cx + rx * hw - fx * hh, cy + ry * hw - fy * hh, cz), u1, v_bot, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+        let tr = new_vertex_sec(build_to_gl(cx + rx * hw + fx * hh, cy + ry * hw + fy * hh, cz), u1, v_top, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+        let tl = new_vertex_sec(build_to_gl(cx - rx * hw + fx * hh, cy - ry * hw + fy * hh, cz), u0, v_top, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
         let two_sided = (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16
         if tmode != 0u32 {
             push_trans_quad(mut trans_verts, mut trans_keys, dist2, bl, br, tr, tl, two_sided)
@@ -231,10 +300,10 @@ fn emit_sprite_quad(
     let cx = sp.x.to_f32() + rx * dx_xy
     let cy = sp.y.to_f32() + ry * dx_xy
 
-    let bl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_bot), u0, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-    let br = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_bot), u1, v_bot, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-    let tr = new_vertex(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_top), u1, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
-    let tl = new_vertex(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_top), u0, v_top, sp.picnum, sp.pal, tmode, spr_shade, sec.visibility)
+    let bl = new_vertex_sec(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_bot), u0, v_bot, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+    let br = new_vertex_sec(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_bot), u1, v_bot, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+    let tr = new_vertex_sec(build_to_gl(cx + rx * hw_xy, cy + ry * hw_xy, z_top), u1, v_top, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
+    let tl = new_vertex_sec(build_to_gl(cx - rx * hw_xy, cy - ry * hw_xy, z_top), u0, v_top, spr_tile, sp.pal, tmode, spr_sec, spr_surf, spr_shade, sec.visibility)
 
     let two_sided = if facing { true } else { (sp.cstat & CSTAT_SPR_ONE_SIDED) == 0u16 }
     if tmode != 0u32 {
@@ -328,4 +397,67 @@ pub fn build_sprite_quads(
         stack_filter,
         mut out_verts,
     )
+}
+
+test "5-way directional sprite rotation and SceneVertex.flags packing" {
+    let widths = [16i16, 16i16, 16i16, 16i16, 16i16]
+    let heights = [32i16, 32i16, 32i16, 32i16, 32i16]
+    let anims = [1u32 << 28u32, 0u32, 0u32, 0u32, 0u32]
+    let ts = make_art_tileset(widths, heights, anims)?
+
+    let sec = formats.Sector {
+        wall_ptr: 0i16, wall_num: 4i16,
+        ceiling_z: -16384i32, floor_z: 0i32,
+        ceiling_stat: 0u16, floor_stat: 0u16,
+        ceiling_picnum: 0i16, ceiling_heinum: 0i16, ceiling_shade: 0i8, ceiling_pal: 0u8,
+        ceiling_xpanning: 0u8, ceiling_ypanning: 0u8,
+        floor_picnum: 0i16, floor_heinum: 0i16, floor_shade: 0i8, floor_pal: 0u8,
+        floor_xpanning: 0u8, floor_ypanning: 0u8,
+        visibility: 0u8, fogpal: 0u8,
+        lotag: 0i16, hitag: 0i16, extra: -1i16,
+    }
+    let sp = formats.Sprite {
+        x: 0i32, y: 0i32, z: 0i32,
+        cstat: 0u16, picnum: 0i16, shade: 0i8, pal: 0u8, clipdist: 32u8, blend: 0u8,
+        xrepeat: 32u8, yrepeat: 32u8, xoffset: 0i8, yoffset: 0i8,
+        sectnum: 0i16, statnum: 6i16, ang: 0i16, owner: -1i16,
+        xvel: 0i16, yvel: 0i16, zvel: 0i16, lotag: 202i16, hitag: 0i16, extra: -1i16,
+    }
+    let secs: Vec<formats.Sector> = Vec.new()
+    secs.push(sec)
+    let walls: Vec<formats.Wall> = Vec.new()
+    walls.push(formats.Wall { x: -1024i32, y: -1024i32, point2: 1i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: 1024i32, y: -1024i32, point2: 2i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: 1024i32, y: 1024i32, point2: 3i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    walls.push(formats.Wall { x: -1024i32, y: 1024i32, point2: 0i16, next_wall: -1i16, next_sector: -1i16, cstat: 0u16, picnum: 0i16, overpicnum: 0i16, shade: 0i8, pal: 0u8, xrepeat: 8u8, yrepeat: 8u8, xpanning: 0u8, ypanning: 0u8, lotag: 0i16, hitag: 0i16, extra: -1i16 })
+    let sprites: Vec<formats.Sprite> = Vec.new()
+    sprites.push(sp)
+    let m = make_map(move secs, move walls, move sprites)
+    let stack = [0u16]
+    let out: Vec<SceneVertex> = Vec.new()
+
+    // Front (+X in Build -> oct 0, tile 0, unflipped).
+    let _c0 = build_sprite_quads(m, ts, stack, 16.0f32, 0.0f32, 0.0f32, 0.0f32, 0i32, mut out)
+    assert out.len() > 0u64
+    assert out[0].tile_id == 0u32
+    assert out[0].uv[0] == 0.0f32
+    assert ((out[0].flags >> 6u32) & 0xFFFu32) == 0u32
+    assert ((out[0].flags >> 18u32) & 7u32) == SURFACE_FLOOR
+
+    // Right side (+Y in Build -> oct 2, tile 2, unflipped).
+    let _c2 = build_sprite_quads(m, ts, stack, 0.0f32, 0.0f32, 16.0f32, 0.0f32, 0i32, mut out)
+    assert out[0].tile_id == 2u32
+    assert out[0].uv[0] == 0.0f32
+
+    // Left side (-Y in Build -> oct 6 mirrored to 2, tile 2, xflipped).
+    let _c6 = build_sprite_quads(m, ts, stack, 0.0f32, 0.0f32, -16.0f32, 0.0f32, 0i32, mut out)
+    assert out[0].tile_id == 2u32
+    assert out[0].uv[0] == 1.0f32
+
+    // Wall/floor/ceil surface flags packing helper.
+    let wf = pack_sector_flags(pack_flags(3u8, 2u32), 42u64, SURFACE_WALL)
+    assert (wf & 15u32) == 3u32
+    assert ((wf >> 4u32) & 3u32) == 2u32
+    assert ((wf >> 6u32) & 0xFFFu32) == 42u32
+    assert ((wf >> 18u32) & 7u32) == SURFACE_WALL
 }

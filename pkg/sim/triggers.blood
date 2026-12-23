@@ -293,15 +293,44 @@ pub fn handle_fire_event(
     mut cmds: Vec<WorldCmd>,
 ) {
     if tx_id == CHANNEL_LEVEL_EXIT_NORMAL {
+        if !world.player.level_exited {
+            emit_audio(mut world, SFX_END_GAME_MOANS, -1i32, world.player.x, world.player.y, world.player.z, 0u8, 128u8, 0i32)
+        }
+        world.level_exit = true
+        world.player.level_exited = true
+        world.player.secret_exit = false
         cmds.push(WorldCmd.LevelExit { secret: false })
         return
     }
     if tx_id == CHANNEL_LEVEL_EXIT_SECRET {
+        if !world.player.level_exited {
+            emit_audio(mut world, SFX_END_GAME_MOANS, -1i32, world.player.x, world.player.y, world.player.z, 0u8, 128u8, 0i32)
+        }
+        world.level_exit = true
+        world.player.level_exited = true
+        world.player.secret_exit = true
         cmds.push(WorldCmd.LevelExit { secret: true })
         return
     }
+    if tx_id == CHANNEL_SET_TOTAL_SECRETS {
+        if raw_cmd >= CMD_NUMBERIC_MIN {
+            world.secrets_total = (raw_cmd - CMD_NUMBERIC_MIN).to_u16()
+        }
+        return
+    }
     if tx_id == CHANNEL_SECRET_FOUND {
-        world.secret_count = world.secret_count + 1u16
+        if raw_cmd >= CMD_NUMBERIC_MIN {
+            let s_type = raw_cmd - CMD_NUMBERIC_MIN
+            if s_type == 0u8 {
+                world.secrets_found = world.secrets_found + 1u16
+                world.secret_count = world.secret_count + 1u16
+                set_player_msg(mut world, MSG_SECRET, 90u16)
+            } else {
+                world.super_secrets = world.super_secrets + 1u16
+                world.secret_count = world.secret_count + 1u16
+                set_player_msg(mut world, MSG_SUPER_SECRET, 90u16)
+            }
+        }
         return
     }
     if tx_id == 0u16 || tx_id.to_u64() >= MAX_RX_CHANNELS {

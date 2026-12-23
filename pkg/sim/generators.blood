@@ -1,0 +1,241 @@
+namespace sim
+
+const GEN_TRIGGER: i16 = 700i16
+const DRIP_WATER_PIC: i16 = 1128i16
+const DRIP_BLOOD_PIC: i16 = 733i16
+
+pub fn activate_generator(mut world: World, spr_idx: u64, mut cmds: Vec<WorldCmd>) {
+    if spr_idx >= world.actors.len() || !world.actors.alive[spr_idx] {
+        return
+    }
+    let kind = world.actors.kind[spr_idx]
+    let x = world.actors.pos_x[spr_idx]
+    let y = world.actors.pos_y[spr_idx]
+    let z = world.actors.pos_z[spr_idx]
+    let sect = world.actors.sect[spr_idx]
+    if kind == GEN_DRIP_WATER || kind == GEN_DRIP_BLOOD {
+        let bottom = z + sprite_bottom_offset_z(world, spr_idx)
+        let drip_kind = if kind == GEN_DRIP_WATER { THING_DRIP_WATER } else { THING_DRIP_BLOOD }
+        let pic = if kind == GEN_DRIP_WATER { DRIP_WATER_PIC } else { DRIP_BLOOD_PIC }
+        let id = world.actors.spawn(
+            x,
+            y,
+            bottom,
+            0i16,
+            sect,
+            STAT_THING,
+            drip_kind,
+            pic,
+            0u16,
+            -16i8,
+            0u8,
+            8u8,
+            16u8,
+            16u8,
+            0i8,
+            0i8,
+            XIdx { raw: 0u16 },
+            0i32,
+        )
+        let di = id.index.to_u64()
+        world.actors.flags[di] = PHYS_MOVE | PHYS_GRAVITY
+        world.actors.timer[di] = 180u16
+        refresh_actor_tile_dims(mut world, di)
+    } else if kind == GEN_SOUND {
+        let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+        if xi > 0u64 && xi < world.geo.x_sprites.len() {
+            let sfx = world.geo.x_sprites[xi].data2
+            if sfx > 0i32 {
+                cmds.push(WorldCmd.PlaySfx {
+                    sfx_id: sfx,
+                    chan_id: -1i32,
+                    x: x,
+                    y: y,
+                    z: z,
+                    flags: AUDIO_FLAG_3D,
+                    vol: 255u8,
+                    pitch_q16: 0i32,
+                })
+            }
+        }
+    }
+}
+
+/// Handles 700/701/702/708 generators and 711 player one-liners (triggers.cpp:588-626).
+pub fn operate_generator(mut world: World, spr_idx: u64, cmd: u8, causer: SpriteId, mut cmds: Vec<WorldCmd>) -> bool {
+    if spr_idx >= world.actors.len() || !world.actors.alive[spr_idx] {
+        return false
+    }
+    let kind = world.actors.kind[spr_idx]
+    let xi = world.actors.xspr_idx[spr_idx].raw.to_u64()
+    if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+        return false
+    }
+    let xsp = world.geo.x_sprites[xi]
+
+    if kind == SOUND_PLAYER {
+        if world.game_type == GAME_SINGLE_PLAYER && world.player.dead {
+            return true
+        }
+        if xsp.data1 > 0i32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: xsp.data1,
+                chan_id: 1i32,
+                x: world.player.x,
+                y: world.player.y,
+                z: world.player.z,
+                flags: 0u8,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+        return true
+    }
+
+    if kind != GEN_TRIGGER && kind != GEN_DRIP_WATER && kind != GEN_DRIP_BLOOD && kind != GEN_SOUND {
+        return false
+    }
+
+    if cmd == CMD_OFF {
+        let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
+    } else if cmd == CMD_REPEAT {
+        if kind != GEN_TRIGGER {
+            activate_generator(mut world, spr_idx, mut cmds)
+        }
+        if xsp.tx_id > 0u32 {
+            let out_cmd = if xsp.command != 0u32 { xsp.command.to_u8() } else { CMD_ON }
+            cmds.push(WorldCmd.FireEvent {
+                src_type: OBJ_SPRITE,
+                src_idx: spr_idx.to_u16(),
+                tx_id: xsp.tx_id.to_u16(),
+                cmd: out_cmd,
+                causer: causer,
+                delay_ticks: 0u16,
+            })
+        }
+        if xsp.busy_time > 0u16 {
+            let jitter = world.rng.random2(xsp.data1)
+            let delay = clip_low_i32(3i32 * (xsp.busy_time.to_i32() + jitter), 1i32)
+            ev_post(
+                mut world.events,
+                world.tick,
+                delay.to_u32(),
+                OBJ_SPRITE,
+                spr_idx.to_u16(),
+                OBJ_SPRITE,
+                spr_idx.to_u16(),
+                CMD_REPEAT,
+                causer,
+            )
+        }
+    } else if xsp.state == 0u32 {
+        let _ok = set_sprite_state(mut world, spr_idx, 1u32, causer, mut cmds)
+        ev_post(
+            mut world.events,
+            world.tick,
+            0u32,
+            OBJ_SPRITE,
+            spr_idx.to_u16(),
+            OBJ_SPRITE,
+            spr_idx.to_u16(),
+            CMD_REPEAT,
+            causer,
+        )
+    }
+    true
+}
+
+/// Mirrors NBlood SectorStartSound (triggers.cpp:760-780).
+pub fn sector_start_sound(mut world: World, sec_idx: u64, state: u32, mut cmds: Vec<WorldCmd>) {
+    let target = sec_idx.to_u16()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.sect[ai].raw != target {
+            continue
+        }
+        if world.actors.stat[ai] != STAT_DECORATION || world.actors.kind[ai] != SOUND_SECTOR {
+            continue
+        }
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+            continue
+        }
+        let xsp = world.geo.x_sprites[xi]
+        let sfx = if state != 0u32 { xsp.data3 } else { xsp.data1 }
+        if sfx > 0i32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: sfx,
+                chan_id: 0i32,
+                x: world.actors.pos_x[ai],
+                y: world.actors.pos_y[ai],
+                z: world.actors.pos_z[ai],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+    }
+}
+
+/// Mirrors NBlood SectorEndSound (triggers.cpp:783-803).
+pub fn sector_end_sound(mut world: World, sec_idx: u64, state: u32, mut cmds: Vec<WorldCmd>) {
+    let target = sec_idx.to_u16()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.sect[ai].raw != target {
+            continue
+        }
+        if world.actors.stat[ai] != STAT_DECORATION || world.actors.kind[ai] != SOUND_SECTOR {
+            continue
+        }
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+            continue
+        }
+        let xsp = world.geo.x_sprites[xi]
+        let sfx = if state != 0u32 { xsp.data2 } else { xsp.data4.to_i32() }
+        if sfx > 0i32 {
+            cmds.push(WorldCmd.PlaySfx {
+                sfx_id: sfx,
+                chan_id: 0i32,
+                x: world.actors.pos_x[ai],
+                y: world.actors.pos_y[ai],
+                z: world.actors.pos_z[ai],
+                flags: AUDIO_FLAG_3D,
+                vol: 255u8,
+                pitch_q16: 0i32,
+            })
+        }
+    }
+}
+
+test "real E1M1 spr=380 sets secrets_total=11 and secret/exit channels work" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let assets = SimAssets.from_rff(loaded.1)?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+
+        // Level start fires rx=7 on tick 1 -> spr=380 posts CMD_REPEAT -> tx=1 cmd=75 sets secrets_total=11.
+        run_ticks(mut w, assets, 4u32)
+        assert w.secrets_total == 11u16
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        handle_fire_event(mut w, OBJ_SECTOR, 12u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN, w.player.sprite_id, mut cmds)
+        assert w.secrets_found == 1u16
+        assert w.player.msg_id == MSG_SECRET
+
+        handle_fire_event(mut w, OBJ_SECTOR, 154u16, CHANNEL_SECRET_FOUND, CMD_NUMBERIC_MIN + 1u8, w.player.sprite_id, mut cmds)
+        assert w.super_secrets == 1u16
+        assert w.secrets_found == 1u16
+        assert w.player.msg_id == MSG_SUPER_SECRET
+
+        w.pending_audio.clear()
+        handle_fire_event(mut w, OBJ_SPRITE, 0u16, CHANNEL_LEVEL_EXIT_SECRET, CMD_ON, w.player.sprite_id, mut cmds)
+        assert w.player.secret_exit
+        assert w.player.level_exited
+        let saw_moans = for ae in w.pending_audio {
+            if ae.sfx_id == SFX_END_GAME_MOANS { break true }
+        } else { false }
+        assert saw_moans
+    }
+}

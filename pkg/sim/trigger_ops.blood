@@ -97,6 +97,7 @@ fn sector_busy_kind(stype: i16) -> u8 {
 fn start_sector_motion(mut world: World, sec_idx: u64, xi: u64, target_state: u32, causer: SpriteId, mut cmds: Vec<WorldCmd>) {
     let xs = world.geo.x_sectors[xi]
     let stype = world.geo.sectors[sec_idx].lotag
+    sector_start_sound(mut world, sec_idx, target_state, mut cmds)
     if target_state == 1u32 {
         let btime = clip_low_i32((120i32 * xs.busy_time_a.to_i32()) / 10i32, 1i32)
         if xs.busy_time_a == 0u16 {
@@ -344,30 +345,8 @@ pub fn tr_trigger_sprite(mut world: World, spr_idx: u64, raw_cmd: u8, causer: Sp
         let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
         cmds.push(WorldCmd.DespawnActor { target: id })
     } else if kind == THING_OBJECT_GIB || kind == THING_OBJECT_EXPLODE {
-        let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
         let _ok = set_sprite_state(mut world, spr_idx, 0u32, causer, mut cmds)
-        if xsp.data4 > 0u32 {
-            cmds.push(WorldCmd.PlaySfx {
-                sfx_id: xsp.data4.to_i32(),
-                chan_id: -1i32,
-                x: world.actors.pos_x[spr_idx],
-                y: world.actors.pos_y[spr_idx],
-                z: world.actors.pos_z[spr_idx],
-                flags: AUDIO_FLAG_3D,
-                vol: 255u8,
-                pitch_q16: 0i32,
-            })
-        }
-        if xsp.drop_msg > 0u32 {
-            cmds.push(WorldCmd.SpawnDrop {
-                kind: xsp.drop_msg.to_i16(),
-                x: world.actors.pos_x[spr_idx],
-                y: world.actors.pos_y[spr_idx],
-                z: world.actors.pos_z[spr_idx],
-                sect: world.actors.sect[spr_idx],
-            })
-        }
-        cmds.push(WorldCmd.DespawnActor { target: id })
+        act_activate_gib_object(mut world, spr_idx, mut cmds)
     } else {
         operate_sprite(mut world, spr_idx, raw_cmd, OBJ_SPRITE, spr_idx.to_u16(), causer, mut cmds)
     }
@@ -409,7 +388,15 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
 
     let kind = world.actors.kind[spr_idx]
     let id = SpriteId { index: spr_idx.to_u16(), gen: world.actors.gen[spr_idx] }
-    if kind == THING_TNT_BARREL {
+    if operate_generator(mut world, spr_idx, cmd, causer, mut cmds) {
+        return
+    }
+    if kind == THING_TNT_BARREL
+        || kind == THING_ARMED_PROX_BOMB
+        || kind == THING_ARMED_REMOTE_BOMB
+        || kind == THING_ARMED_TNT_BUNDLE
+        || kind == THING_ARMED_TNT_STICK
+        || kind == THING_ARMED_SPRAY {
         cmds.push(WorldCmd.ExplodeSprite { target: id, causer: causer })
         return
     }
@@ -437,19 +424,7 @@ pub fn operate_sprite(mut world: World, spr_idx: u64, cmd: u8, src_type: u8, src
             xsp.state ^ 1u32
         }
         if set_sprite_state(mut world, spr_idx, ns, causer, mut cmds) {
-            if xsp.data4 > 0u32 {
-                cmds.push(WorldCmd.PlaySfx {
-                    sfx_id: xsp.data4.to_i32(),
-                    chan_id: -1i32,
-                    x: world.actors.pos_x[spr_idx],
-                    y: world.actors.pos_y[spr_idx],
-                    z: world.actors.pos_z[spr_idx],
-                    flags: AUDIO_FLAG_3D,
-                    vol: 255u8,
-                    pitch_q16: 0i32,
-                })
-            }
-            cmds.push(WorldCmd.DespawnActor { target: id })
+            act_activate_gib_object(mut world, spr_idx, mut cmds)
         }
         return
     }

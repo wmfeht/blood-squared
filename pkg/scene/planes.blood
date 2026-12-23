@@ -111,9 +111,10 @@ fn push_plane_tri(
     let uv1 = plane_uv(map, sec, stat, heinum, xpan, ypan, p1.x, p1.y, dims.0, dims.1)
     let uv2 = plane_uv(map, sec, stat, heinum, xpan, ypan, p2.x, p2.y, dims.0, dims.1)
 
-    out.push(new_vertex(build_to_gl(p0.x.to_f32(), p0.y.to_f32(), z0.to_f32()), uv0.0, uv0.1, picnum, pal, 0u32, shade, sec.visibility))
-    out.push(new_vertex(build_to_gl(p1.x.to_f32(), p1.y.to_f32(), z1.to_f32()), uv1.0, uv1.1, picnum, pal, 0u32, shade, sec.visibility))
-    out.push(new_vertex(build_to_gl(p2.x.to_f32(), p2.y.to_f32(), z2.to_f32()), uv2.0, uv2.1, picnum, pal, 0u32, shade, sec.visibility))
+    let surf = if is_floor { SURFACE_FLOOR } else { SURFACE_CEIL }
+    out.push(new_vertex_sec(build_to_gl(p0.x.to_f32(), p0.y.to_f32(), z0.to_f32()), uv0.0, uv0.1, picnum, pal, 0u32, sec_idx, surf, shade, sec.visibility))
+    out.push(new_vertex_sec(build_to_gl(p1.x.to_f32(), p1.y.to_f32(), z1.to_f32()), uv1.0, uv1.1, picnum, pal, 0u32, sec_idx, surf, shade, sec.visibility))
+    out.push(new_vertex_sec(build_to_gl(p2.x.to_f32(), p2.y.to_f32(), z2.to_f32()), uv2.0, uv2.1, picnum, pal, 0u32, sec_idx, surf, shade, sec.visibility))
 }
 
 pub fn emit_sector_floor(

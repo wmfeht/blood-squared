@@ -1,0 +1,111 @@
+namespace sim
+
+pub const MAX_AMBIENT_CHANNELS: u64 = 64u64
+
+pub fn init_ambience(mut world: World) {
+    world.ambient_channels.clear()
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_AMBIENCE {
+            continue
+        }
+        world.actors.ai_timer[ai] = -1i32
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+            continue
+        }
+        let xsp = world.geo.x_sprites[xi]
+        if xsp.data1 >= xsp.data2 || xsp.data3 <= 0i32 {
+            continue
+        }
+        // Map XSprite records start with state=1 and busy=0 until trInit sets busy.
+        if xsp.state != 0u32 && (xsp.busy & 0xFFFFu32) == 0u32 {
+            world.geo.x_sprites[xi].busy = 65536u32
+        }
+        let sfx_id = xsp.data3
+        let found: i32 = -1i32
+        for ci in 0u64..world.ambient_channels.len() {
+            if world.ambient_channels[ci].sfx_id == sfx_id {
+                found = ci.to_i32()
+                break
+            }
+        }
+        if found < 0i32 {
+            if world.ambient_channels.len() >= MAX_AMBIENT_CHANNELS {
+                continue
+            }
+            found = world.ambient_channels.len().to_i32()
+            world.ambient_channels.push(AmbientChannel { sfx_id: sfx_id, vol: 0i32 })
+        }
+        world.actors.ai_timer[ai] = found
+    }
+}
+
+/// Mirrors NBlood ambProcess (asound.cpp:51-95) without its at4=0 latch bug.
+pub fn step_ambience(mut world: World) {
+    let nc = world.ambient_channels.len()
+    for ci in 0u64..nc {
+        world.ambient_channels[ci].vol = 0i32
+    }
+    if world.player.level_exited || nc == 0u64 {
+        return
+    }
+    let px = world.player.x
+    let py = world.player.y
+    let pz = world.player.z
+    let na = world.actors.len()
+    for ai in 0u64..na {
+        if !world.actors.alive[ai] || world.actors.stat[ai] != STAT_AMBIENCE {
+            continue
+        }
+        let ch_i = world.actors.ai_timer[ai]
+        if ch_i < 0i32 || ch_i.to_u64() >= nc {
+            continue
+        }
+        let xi = world.actors.xspr_idx[ai].raw.to_u64()
+        if xi == 0u64 || xi >= world.geo.x_sprites.len() {
+            continue
+        }
+        let xsp = world.geo.x_sprites[xi]
+        if xsp.state == 0u32 || xsp.data1 >= xsp.data2 {
+            continue
+        }
+        let dx = (world.actors.pos_x[ai] - px) >> 4i32
+        let dy = (world.actors.pos_y[ai] - py) >> 4i32
+        let dz = (world.actors.pos_z[ai] - pz) >> 8i32
+        let d2 = dx.to_i64() * dx.to_i64() + dy.to_i64() * dy.to_i64() + dz.to_i64() * dz.to_i64()
+        let dist = std.f64.sqrt(d2.to_f64()).to_i32()
+        let vs = clip_high_i32(mulscale16(xsp.data4.to_i32(), xsp.busy.to_i32()), 127i32)
+        let t = clip_range_i32(scale_range_i32(dist, xsp.data1, xsp.data2, vs, 0i32), 0i32, vs)
+        let ci = ch_i.to_u64()
+        world.ambient_channels[ci].vol = clip_high_i32(world.ambient_channels[ci].vol + t, 127i32)
+    }
+}
+
+test "real E1M1 ambience deduplicates 9 channels and respects rx=110/111 toggle" {
+    provide { std.sys.SystemFs } {
+        let loaded = load_real_e1m1()?
+        let w = World.from_map_skill(move loaded.0, 2u8, GAME_SINGLE_PLAYER)
+        init_ambience(mut w)
+        assert w.ambient_channels.len() == 9u64
+
+        // Move player onto spr=264 (rx=110, sfx=32 fire, starts OFF) and spr=265 (rx=111, sfx=27 rain2, starts OFF).
+        w.player.x = w.actors.pos_x[265]
+        w.player.y = w.actors.pos_y[265]
+        w.player.z = w.actors.pos_z[265]
+        step_ambience(mut w)
+        let rain_ch = w.actors.ai_timer[265].to_u64()
+        assert w.ambient_channels[rain_ch].sfx_id == 27i32
+        assert w.ambient_channels[rain_ch].vol == 0i32
+
+        let cmds: Vec<WorldCmd> = Vec.new()
+        handle_fire_event(mut w, OBJ_SYSTEM, 0u16, 111u16, CMD_ON, SPRITE_NONE, mut cmds)
+        step_ambience(mut w)
+        assert w.ambient_channels[rain_ch].vol == 50i32
+
+        // Exiting mutes all looping ambient channels.
+        w.player.level_exited = true
+        step_ambience(mut w)
+        assert w.ambient_channels[rain_ch].vol == 0i32
+    }
+}
