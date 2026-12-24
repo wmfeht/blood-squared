@@ -37,7 +37,7 @@ const DOM_IDS = {
   musicVolume: "music-volume", musicMuteBtn: "music-mute-btn", musicReadout: "music-readout",
   musicTrackSelect: "music-track-select",
   playMapBadge: "play-map-badge", playSkillSelect: "play-skill-select", playAimSelect: "play-aim-select",
-  playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
+  playResGroup: "play-res-group", playResetBtn: "play-reset-btn", playGrantBtn: "play-grant-btn",
   playFps: "play-stat-fps", playHp: "play-stat-hp", playAmmo: "play-stat-ammo",
   playWeapon: "play-stat-weapon", playKeys: "play-stat-keys", playSector: "play-stat-sector",
   playMsg: "play-stat-msg", playAudio: "play-stat-audio",
@@ -76,7 +76,7 @@ const state = {
   mapLoaded: false, mapName: "", mapStats: null,
   camX: 0, camY: 0, zoomQ8: DEFAULT_ZOOM_Q8,
   cam3d: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-  camStack: 0, sfxMuted: false, musicMuted: false,
+  camStack: 0, nativeRes: true, sfxMuted: false, musicMuted: false,
   dragging: false, dragPointerId: null, dragLastX: 0, dragLastY: 0, dragDepth: 0,
   tileIdx: 0, tileScale: 1,
 };
@@ -107,6 +107,7 @@ function ensureGlRenderer() {
   if (glInitError) return null;
   try {
     glRenderer = createGlRenderer(dom.glCanvas);
+    glRenderer.setNativeRes(state.nativeRes);
     return glRenderer;
   } catch (err) {
     glInitError = errText(err);
@@ -289,10 +290,13 @@ function update3dUI() {
   for (const btn of dom.glPalGroup.querySelectorAll(".preset-btn")) {
     btn.classList.toggle("is-active", Number(btn.dataset.pal) === activePal);
   }
-  const isNative = Boolean(glRenderer?.isNativeRes());
+  const isNative = glRenderer ? glRenderer.isNativeRes() : state.nativeRes;
   dom.glCanvas.classList.toggle("is-native", isNative);
-  for (const btn of dom.glResGroup.querySelectorAll(".seg-btn")) {
-    btn.classList.toggle("is-active", (btn.dataset.res === "native") === isNative);
+  for (const group of [dom.glResGroup, dom.playResGroup]) {
+    if (!group) continue;
+    for (const btn of group.querySelectorAll(".seg-btn")) {
+      btn.classList.toggle("is-active", (btn.dataset.res === "native") === isNative);
+    }
   }
   if (state.mode === "3d") {
     const resLabel = isNative ? `${dom.glCanvas.width}×${dom.glCanvas.height}` : `${FB_WIDTH}×${FB_HEIGHT}`;
@@ -418,7 +422,7 @@ function setMode(nextMode) {
   dom.playHud.hidden = !isPlay;
 
   if (isPlay) {
-    dom.controlHint.textContent = "Click to lock · WASD move · LMB/RMB fire · E/F use · Space jump · C crouch · 1-7 wpns · [/] Enter M/B/I pack · R reset";
+    dom.controlHint.textContent = "Click to lock · WASD move · LMB/RMB fire · E/F use · Space jump · C crouch · 1-7 wpns · [/] Enter M/B/I pack";
     syncGlResources(!glRenderer?.isSceneReady());
     if (state.mapLoaded && state.rffLoaded && glRenderer?.isSceneReady()) {
       playLoop.startSession();
@@ -427,11 +431,11 @@ function setMode(nextMode) {
     }
     update3dUI();
   } else if (is3d) {
-    dom.controlHint.textContent = "Click canvas for Pointer Lock (or drag) · WASD/Arrows move · Space/Shift fly · R reset";
+    dom.controlHint.textContent = "Click canvas for Pointer Lock (or drag) · WASD/Arrows move · Space/Shift fly";
     syncGlResources(!glRenderer?.isSceneReady());
     update3dUI();
   } else if (isMap) {
-    dom.controlHint.textContent = "Drag to pan · Scroll to zoom · WASD / Arrows · +/− zoom · R reset camera";
+    dom.controlHint.textContent = "Drag to pan · Scroll to zoom · WASD / Arrows · +/− zoom";
     updateMapUI();
   } else {
     dom.controlHint.textContent = "Left / Right arrows to browse tiles · Enter tile index · Toggle Skip empty";
@@ -684,6 +688,12 @@ function bindAudioControls() {
   }
 }
 
+function setRenderResolution(isNative) {
+  state.nativeRes = Boolean(isNative);
+  glRenderer?.setNativeRes(state.nativeRes);
+  update3dUI();
+}
+
 function bindEvents() {
   const openPicker = () => { dom.fileInput.value = ""; dom.fileInput.click(); };
   dom.tabPlay.addEventListener("click", () => setMode("play"));
@@ -727,12 +737,13 @@ function bindEvents() {
     ensureGlRenderer()?.setPal(Number(btn.dataset.pal) || 0);
     update3dUI();
   });
-  dom.glResGroup.addEventListener("click", (e) => {
+  const onResClick = (e) => {
     const btn = e.target.closest(".seg-btn");
     if (!btn?.dataset.res) return;
-    ensureGlRenderer()?.setNativeRes(btn.dataset.res === "native");
-    update3dUI();
-  });
+    setRenderResolution(btn.dataset.res === "native");
+  };
+  dom.glResGroup.addEventListener("click", onResClick);
+  dom.playResGroup?.addEventListener("click", onResClick);
 
   input.bindPointerEvents();
 
@@ -801,9 +812,6 @@ function bindEvents() {
       if (FLY_KEYS.has(e.code)) {
         e.preventDefault();
         input.keysHeld.add(e.code);
-      } else if (e.code === "KeyR") {
-        e.preventDefault();
-        resetCamera3d();
       }
       return;
     }
@@ -822,9 +830,6 @@ function bindEvents() {
     } else if (e.key === "+" || e.key === "=" || e.key === "-" || e.key === "_") {
       e.preventDefault();
       zoomAroundCanvasPoint(e.key === "+" || e.key === "=" ? 1.25 : 0.8, FB_WIDTH / 2, FB_HEIGHT / 2);
-    } else if (e.code === "KeyR") {
-      e.preventDefault();
-      resetCamera();
     }
   });
   window.addEventListener("keyup", (e) => input.keysHeld.delete(e.code));

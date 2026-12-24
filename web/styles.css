@@ -109,12 +109,6 @@ body {
   letter-spacing: 0;
 }
 
-.brand-sub {
-  font-size: 12px;
-  color: var(--text-dim);
-  letter-spacing: 0.02em;
-}
-
 .mode-tabs {
   display: inline-flex;
   background: var(--bg-input);
@@ -827,9 +821,5 @@ body {
 @media (max-width: 560px) {
   .app {
     padding: 10px;
-  }
-
-  .brand-sub {
-    display: none;
   }
 }

@@ -12,7 +12,6 @@
     <header class="topbar">
       <div class="brand">
         <h1 class="brand-title">BLOOD<span class="brand-sup">2</span></h1>
-        <span class="brand-sub">Phase 4 · Full E1M1</span>
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Viewer mode">
@@ -80,7 +79,7 @@
       <main class="stage">
         <div class="canvas-frame" id="canvas-frame">
           <canvas id="screen" width="640" height="480" aria-label="Blood 2D framebuffer"></canvas>
-          <canvas id="gl-screen" width="640" height="480" hidden aria-label="Blood 3D WebGL2 viewport"></canvas>
+          <canvas id="gl-screen" class="is-native" width="640" height="480" hidden aria-label="Blood 3D WebGL2 viewport"></canvas>
 
           <div id="play-hud" class="play-hud mono" hidden aria-live="polite">
             <div class="play-hud-top">
@@ -115,9 +114,9 @@
               </dl>
               <p id="intermission-super" class="intermission-super" hidden>YOU FOUND A SUPER SECRET!</p>
               <button id="intermission-restart-btn" class="btn btn-primary" type="button">
-                Play Again (Enter / Space / R)
+                Play Again (Enter / Space)
               </button>
-              <p class="intermission-hint">Press Enter, Space, or R to restart at the selected skill.</p>
+              <p class="intermission-hint">Press Enter or Space to restart at the selected skill.</p>
             </div>
           </div>
 
@@ -138,7 +137,7 @@
 
         <div class="stage-footer">
           <span id="control-hint" class="stage-hint">
-            Drag to pan · Scroll to zoom · WASD / Arrows · +/− zoom · R reset camera
+            Drag to pan · Scroll to zoom · WASD / Arrows · +/− zoom
           </span>
           <span id="stage-readout" class="stage-readout mono">640×480</span>
         </div>
@@ -222,9 +221,17 @@
             </select>
           </div>
 
+          <div class="field-group">
+            <span class="field-label">Resolution</span>
+            <div class="segmented" id="play-res-group" role="group" aria-label="Render resolution">
+              <button type="button" class="seg-btn is-active" data-res="native">Native</button>
+              <button type="button" class="seg-btn" data-res="crisp">640×480</button>
+            </div>
+          </div>
+
           <div class="btn-row">
-            <button id="play-reset-btn" class="btn btn-small btn-secondary" type="button" title="Reset level (R)">
-              Reset (R)
+            <button id="play-reset-btn" class="btn btn-small btn-secondary" type="button" title="Reset level">
+              Reset
             </button>
             <button id="play-grant-btn" class="btn btn-small btn-primary" type="button" title="Grant test weapons (G)">
               Grant Weapons (G)
@@ -276,12 +283,12 @@
           </div>
 
           <div class="toolbar-row">
-            <button id="gl-reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera (R)">
-              Reset (R)
+            <button id="gl-reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera">
+              Reset
             </button>
             <div class="segmented" id="gl-res-group" role="group" aria-label="Render resolution">
-              <button type="button" class="seg-btn is-active" data-res="crisp">640×480</button>
-              <button type="button" class="seg-btn" data-res="native">Native</button>
+              <button type="button" class="seg-btn is-active" data-res="native">Native</button>
+              <button type="button" class="seg-btn" data-res="crisp">640×480</button>
             </div>
           </div>
 
@@ -375,8 +382,8 @@
               <span id="zoom-readout" class="mono zoom-readout">0.063 px/u</span>
               <button id="zoom-in-btn" class="btn btn-small btn-ghost" type="button" title="Zoom in (+)">+</button>
             </div>
-            <button id="reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera (R)">
-              Reset (R)
+            <button id="reset-cam-btn" class="btn btn-small btn-secondary" type="button" title="Reset camera">
+              Reset
             </button>
           </div>
 

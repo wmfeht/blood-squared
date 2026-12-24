@@ -33,7 +33,7 @@ export const FLY_KEYS = new Set([
 export const PLAY_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
   "Space", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "KeyC",
-  "KeyE", "KeyF", "KeyG", "KeyR", "Enter", "KeyM", "KeyB", "KeyI", "KeyV",
+  "KeyE", "KeyF", "KeyG", "Enter", "KeyM", "KeyB", "KeyI", "KeyV",
   "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7",
   "BracketLeft", "BracketRight",
 ]);
@@ -134,7 +134,6 @@ export function createInputController(glCanvas, { getMode, getAutoAim = () => 0,
       const slot = code.charCodeAt(5) - 48;
       if (slot >= 1 && slot <= 7) pendingWeaponSlot = slot;
     } else if (code === "KeyG") pendingGrantWeapons = true;
-    else if (code === "KeyR") pendingReset = true;
   }
 
   function queueGrantWeapons() {

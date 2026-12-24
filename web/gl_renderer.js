@@ -206,7 +206,7 @@ export function createGlRenderer(canvas) {
   let fboDepthStencil = null;
   let fboWidth = 0;
   let fboHeight = 0;
-  let nativeRes = false;
+  let nativeRes = true;
 
   let curPal = 0;
   let globalVis = DEFAULT_GLOBAL_VIS;
